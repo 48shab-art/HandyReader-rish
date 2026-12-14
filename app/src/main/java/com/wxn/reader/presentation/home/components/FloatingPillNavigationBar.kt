@@ -12,6 +12,7 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkHorizontally
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -31,6 +32,7 @@ import androidx.compose.material.icons.outlined.Home
 import androidx.compose.material.icons.outlined.MenuBook
 import androidx.compose.material.icons.outlined.Person
 import androidx.compose.material.icons.rounded.Home
+import androidx.compose.material.icons.rounded.KeyboardArrowUp
 import androidx.compose.material.icons.rounded.Person
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -39,18 +41,20 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
-import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.boundsInRoot
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.res.stringResource
@@ -80,6 +84,9 @@ fun FloatingPillNavigationBar(
     selectedTabRow: Int,
     onTabSelected: (Int) -> Unit,
     onLibrarySwipeUp: () -> Unit,
+    onPillBoundsChanged: (Rect) -> Unit = {},
+    onLibraryTabBoundsChanged: (Rect) -> Unit = {},
+    morphProgressProvider: () -> Float = { 0f },
     modifier: Modifier = Modifier,
 ) {
     val homeLabel = stringResource(R.string.home)
@@ -119,41 +126,106 @@ fun FloatingPillNavigationBar(
             .padding(horizontal = 16.dp, vertical = 14.dp),
         contentAlignment = Alignment.Center,
     ) {
-        Surface(
-            shape = CircleShape,
-            color = MaterialTheme.colorScheme.surfaceContainerHigh,
-            tonalElevation = 4.dp,
-            shadowElevation = 10.dp,
-            border = BorderStroke(
-                width = 1.dp,
-                color = MaterialTheme.colorScheme.outlineVariant.copy(
-                    alpha = if (isLightTheme) 0.55f else 0.35f
-                ),
-            ),
+        Box(
+            modifier = Modifier.onGloballyPositioned { coords ->
+                onPillBoundsChanged(coords.boundsInRoot())
+            },
         ) {
-            Row(
-                modifier = Modifier
-                    .padding(horizontal = 10.dp, vertical = 8.dp)
-                    .animateContentSize(
-                        animationSpec = spring(
-                            dampingRatio = Spring.DampingRatioMediumBouncy,
-                            stiffness = Spring.StiffnessMediumLow,
-                        )
+            Surface(
+                shape = CircleShape,
+                color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                tonalElevation = 4.dp,
+                shadowElevation = 10.dp,
+                border = BorderStroke(
+                    width = 1.dp,
+                    color = MaterialTheme.colorScheme.outlineVariant.copy(
+                        alpha = if (isLightTheme) 0.55f else 0.35f
                     ),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalAlignment = Alignment.CenterVertically,
+                ),
+                modifier = Modifier.graphicsLayer {
+                    val clampedMorph = morphProgressProvider().coerceIn(0f, 1f)
+                    alpha = (1f - clampedMorph * 2.6f).coerceIn(0f, 1f)
+                    val pillScale = 1f - clampedMorph * 0.05f
+                    scaleX = pillScale
+                    scaleY = pillScale
+                },
             ) {
-                tabs.forEach { tab ->
-                    FloatingPillTabItem(
-                        tab = tab,
-                        isSelected = selectedTabRow == tab.index,
-                        isLightTheme = isLightTheme,
-                        extraAccessibilityLabel = if (tab.index == 1) libraryOptionsCd else null,
-                        onClick = { onTabSelected(tab.index) },
-                        onSwipeUp = if (tab.index == 1) onLibrarySwipeUp else null,
-                    )
+                Row(
+                    modifier = Modifier
+                        .padding(horizontal = 10.dp, vertical = 8.dp)
+                        .animateContentSize(
+                            animationSpec = spring(
+                                dampingRatio = Spring.DampingRatioMediumBouncy,
+                                stiffness = Spring.StiffnessMediumLow,
+                            )
+                        ),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    tabs.forEach { tab ->
+                        Box(
+                            modifier = if (tab.index == 1) {
+                                Modifier.onGloballyPositioned { coords ->
+                                    onLibraryTabBoundsChanged(coords.boundsInRoot())
+                                }
+                            } else {
+                                Modifier
+                            },
+                        ) {
+                            FloatingPillTabItem(
+                                tab = tab,
+                                isSelected = selectedTabRow == tab.index,
+                                isLightTheme = isLightTheme,
+                                extraAccessibilityLabel = if (tab.index == 1) libraryOptionsCd else null,
+                                onClick = { onTabSelected(tab.index) },
+                                onSwipeUp = if (tab.index == 1) onLibrarySwipeUp else null,
+                            )
+                        }
+                    }
                 }
             }
+        }
+    }
+}
+
+/**
+ * Subtle, dismissible one-time tooltip pill shown above the Library tab
+ * to teach the upward swipe gesture for Sort, Filter & Layout.
+ */
+@Composable
+fun LibrarySwipeHintPill(
+    onDismiss: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    Surface(
+        shape = CircleShape,
+        color = MaterialTheme.colorScheme.inverseSurface,
+        contentColor = MaterialTheme.colorScheme.inverseOnSurface,
+        shadowElevation = 6.dp,
+        tonalElevation = 2.dp,
+        modifier = modifier
+            .clip(CircleShape)
+            .clickable(onClick = onDismiss),
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            Icon(
+                imageVector = Icons.Rounded.KeyboardArrowUp,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.inverseOnSurface,
+                modifier = Modifier.size(16.dp),
+            )
+            Text(
+                text = stringResource(R.string.library_swipe_hint),
+                style = MaterialTheme.typography.labelMedium,
+                fontWeight = FontWeight.Medium,
+                maxLines = 1,
+                softWrap = false,
+                overflow = TextOverflow.Ellipsis,
+            )
         }
     }
 }

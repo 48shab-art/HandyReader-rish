@@ -36,8 +36,8 @@ fun HomeOverviewPanel(
     val heatmapData by viewModel.heatmapData.collectAsStateWithLifecycle()
     val layoutDirection = LocalLayoutDirection.current
     val navBarBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
-    val bottomContentPadding = (contentPadding.calculateBottomPadding() + 16.dp)
-        .coerceAtLeast(110.dp + navBarBottom)
+    val bottomContentPadding = (contentPadding.calculateBottomPadding() + 32.dp)
+        .coerceAtLeast(132.dp + navBarBottom)
 
     LazyColumn(
         contentPadding = PaddingValues(

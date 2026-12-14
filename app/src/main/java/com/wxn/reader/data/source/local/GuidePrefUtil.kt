@@ -21,6 +21,7 @@ class GuidePrefUtil @Inject constructor(context: Context) {
         val IS_HOME_FAB_GUIDE_SHOWN = booleanPreferencesKey("is_home_fab_guide_shown")
         val IS_SEARCH_FAB_GUIDE_SHOWN = booleanPreferencesKey("is_search_fab_guide_shown")
         val IS_AUTO_READ_FAB_GUIDE_SHOWN = booleanPreferencesKey("is_auto_read_fab_guide_shown")
+        val IS_LIBRARY_SWIPE_HINT_SHOWN = booleanPreferencesKey("is_library_swipe_hint_shown")
         val IS_PER_BOOK_OVERRIDE_TIP_SHOWN = booleanPreferencesKey("is_per_book_override_tip_shown")
         val NEEDS_LEGACY_CACHE_CLEANUP = booleanPreferencesKey("needs_legacy_cache_cleanup")
         val OPDS_FIRST_CHOICE_MADE = booleanPreferencesKey("opds_first_choice_made")
@@ -35,6 +36,7 @@ class GuidePrefUtil @Inject constructor(context: Context) {
             isHomeFabGuideShown = preferences[IS_HOME_FAB_GUIDE_SHOWN] ?: false,
             isSearchFabGuideShown = preferences[IS_SEARCH_FAB_GUIDE_SHOWN] ?: false,
             isAutoReadFabGuideShown = preferences[IS_AUTO_READ_FAB_GUIDE_SHOWN] ?: false,
+            isLibrarySwipeHintShown = preferences[IS_LIBRARY_SWIPE_HINT_SHOWN] ?: false,
             needsLegacyCacheCleanup = preferences[NEEDS_LEGACY_CACHE_CLEANUP] ?: true,
             hasOpdsFirstDownloadChoiceMade = preferences[OPDS_FIRST_CHOICE_MADE] ?: false,
             opdsDownloadLocation = preferences[OPDS_DOWNLOAD_LOCATION] ?: "app_internal",
@@ -49,6 +51,16 @@ class GuidePrefUtil @Inject constructor(context: Context) {
     suspend fun setHomeFabGuideShown() {
         dataStore.edit { preferences ->
             preferences[IS_HOME_FAB_GUIDE_SHOWN] = true
+        }
+    }
+
+    suspend fun isLibrarySwipeHintShown(): Boolean {
+        return guidePrefsFlow.first().isLibrarySwipeHintShown
+    }
+
+    suspend fun setLibrarySwipeHintShown() {
+        dataStore.edit { preferences ->
+            preferences[IS_LIBRARY_SWIPE_HINT_SHOWN] = true
         }
     }
 

@@ -3,6 +3,7 @@ package com.wxn.reader.presentation.home
 import android.app.Application
 import android.content.Context
 import android.provider.DocumentsContract
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.documentfile.provider.DocumentFile
 import androidx.lifecycle.AndroidViewModel
@@ -176,13 +177,22 @@ class HomeViewModel
     private val _showFabGuide = MutableStateFlow<Boolean?>(null)
     val showFabGuide: StateFlow<Boolean?> = _showFabGuide.asStateFlow()
 
+    private val _showLibrarySwipeHint = MutableStateFlow<Boolean?>(null)
+    val showLibrarySwipeHint: StateFlow<Boolean?> = _showLibrarySwipeHint.asStateFlow()
+
     var showLibraryOptionsModal = mutableStateOf(false)
     var libraryOptionsInitialTab = mutableStateOf(LibraryOptionsTab.SORT)
+    var libraryOptionsOpenRequestId = mutableIntStateOf(0)
     var showMetadataModal = mutableStateOf(false)
 
     fun openLibraryOptions(tab: LibraryOptionsTab = LibraryOptionsTab.SORT) {
         libraryOptionsInitialTab.value = tab
+        libraryOptionsOpenRequestId.intValue += 1
         showLibraryOptionsModal.value = true
+    }
+
+    fun dismissLibraryOptions() {
+        showLibraryOptionsModal.value = false
     }
 
     private val _reselectBookId = MutableStateFlow<Long?>(null)
@@ -429,6 +439,9 @@ class HomeViewModel
                     viewModelScope.launch {
                         _showFabGuide.value = !guidePrefUtil.isHomeFabGuideShown()
                     }
+                }
+                launch {
+                    _showLibrarySwipeHint.value = !guidePrefUtil.isLibrarySwipeHintShown()
                 }
             }
         }
@@ -776,6 +789,14 @@ class HomeViewModel
         _showFabGuide.value = false
         viewModelScope.launch {
             guidePrefUtil.setHomeFabGuideShown()
+        }
+    }
+
+    fun markLibrarySwipeHintShown() {
+        if (_showLibrarySwipeHint.value == false) return
+        _showLibrarySwipeHint.value = false
+        viewModelScope.launch {
+            guidePrefUtil.setLibrarySwipeHintShown()
         }
     }
 

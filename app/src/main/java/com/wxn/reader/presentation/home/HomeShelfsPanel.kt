@@ -38,7 +38,6 @@ import com.wxn.reader.navigation.LocalNavController
 import com.wxn.reader.navigation.buildReaderRoute
 import com.wxn.reader.presentation.bookDetails.components.EditMetadataModal
 import com.wxn.reader.presentation.home.components.GridLayout
-import com.wxn.reader.presentation.home.components.LibraryOptionsModal
 import com.wxn.reader.presentation.home.components.ListLayout
 import com.wxn.reader.presentation.sharedComponents.Shelves
 import com.wxn.reader.presentation.sharedComponents.dialogs.AddShelfDialog
@@ -56,8 +55,6 @@ fun HomeShelfsPanel(
     val selectedBooks by viewModel.selectedBooks.collectAsStateWithLifecycle()
     val appPreferences by viewModel.appPreferences.collectAsStateWithLifecycle()
 
-    var showLibraryOptionsModal by viewModel.showLibraryOptionsModal
-    val libraryOptionsInitialTab by viewModel.libraryOptionsInitialTab
     var showMetadataModal by viewModel.showMetadataModal
 
     var showAddShelfDialog by remember { mutableStateOf(false) }
@@ -113,14 +110,6 @@ fun HomeShelfsPanel(
             }
         }
 
-        if (showLibraryOptionsModal) {
-            LibraryOptionsModal(
-                appPreferences = appPreferences!!,
-                viewModel = viewModel,
-                initialTab = libraryOptionsInitialTab,
-                onDismiss = { showLibraryOptionsModal = false },
-            )
-        }
         var fullBookForEdit by remember { mutableStateOf<Book?>(null) }
         LaunchedEffect(showMetadataModal, selectedBooks) {
             val books = selectedBooks

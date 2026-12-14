@@ -4,6 +4,7 @@ data class GuidePreferences (
     val isHomeFabGuideShown: Boolean = false,
     val isSearchFabGuideShown: Boolean = false,
     val isAutoReadFabGuideShown: Boolean = false,
+    val isLibrarySwipeHintShown: Boolean = false,
     val needsLegacyCacheCleanup: Boolean = true,
     val hasOpdsFirstDownloadChoiceMade: Boolean = false,
     val opdsDownloadLocation: String = "app_internal",

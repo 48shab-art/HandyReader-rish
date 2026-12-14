@@ -89,8 +89,8 @@ fun CustomTopAppBar(
     selectionMode: Boolean,
     selectAll: () -> Unit,
     appPreferences: AppPreferences,
-    toggleLayoutModal: () -> Unit,
-    toggleSortFilterModal: () -> Unit,
+    onOpenLayoutOptions: () -> Unit,
+    onOpenFilterOptions: () -> Unit,
     totalBooks: Int,
     currentShelfBookCount: Int,
     toggleSearchMode: () -> Unit,
@@ -178,7 +178,7 @@ fun CustomTopAppBar(
                     ) {
                         IconButton(
                             onClick = {
-                                toggleSortFilterModal()
+                                onOpenFilterOptions()
                             }) {
                             Icon(
                                 imageVector = Icons.Filled.FilterList,
@@ -189,7 +189,7 @@ fun CustomTopAppBar(
                     IconButton(
     //                    enabled = !isAddingBook,
                         onClick = {
-                        toggleLayoutModal()
+                        onOpenLayoutOptions()
                     }) {
                         Icon(
                             if (appPreferences.homeLayout == Layout.Grid || appPreferences.homeLayout == Layout.CoverOnly) Icons.Outlined.GridView

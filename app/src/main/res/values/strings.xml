@@ -1052,6 +1052,7 @@
     <string name="update_download_started">Download started. Tap the notification when it finishes to install</string>
     <string name="layout_tab">Layout</string>
     <string name="cd_library_options">Library options</string>
+    <string name="library_swipe_hint">Swipe up for Sort, Filter &amp; Layout</string>
     <string name="mine_section_preferences">Preferences</string>
     <string name="mine_section_support">Support &amp; Info</string>
 </resources>

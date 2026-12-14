@@ -59,6 +59,7 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -66,17 +67,24 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.boundsInRoot
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.platform.LocalClipboard
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Popup
 import androidx.compose.ui.window.PopupProperties
@@ -93,7 +101,9 @@ import com.wxn.reader.navigation.navigateToScreen
 import com.wxn.reader.presentation.home.components.CustomSearchBar
 import com.wxn.reader.presentation.home.components.DeleteConfirmDialog
 import com.wxn.reader.presentation.home.components.FloatingPillNavigationBar
+import com.wxn.reader.presentation.home.components.LibraryOptionsModal
 import com.wxn.reader.presentation.home.components.LibraryOptionsTab
+import com.wxn.reader.presentation.home.components.LibrarySwipeHintPill
 import com.wxn.reader.presentation.home.components.SelectionFabMenu
 import com.wxn.reader.presentation.home.components.ShelfPickerDialog
 import com.wxn.reader.presentation.home.components.CustomTopAppBar
@@ -105,6 +115,7 @@ import com.wxn.reader.presentation.home.states.ImportProgressState
 import com.wxn.reader.ui.theme.M3Motion
 import kotlinx.coroutines.delay
 import com.wxn.reader.util.PurchaseHelper
+import kotlin.math.roundToInt
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -141,6 +152,10 @@ fun HomeScreen(
         }
     }
     val showFabGuide by viewModel.showFabGuide.collectAsStateWithLifecycle()
+    val showLibrarySwipeHint by viewModel.showLibrarySwipeHint.collectAsStateWithLifecycle()
+    val showLibraryOptionsModal by viewModel.showLibraryOptionsModal
+    val libraryOptionsInitialTab by viewModel.libraryOptionsInitialTab
+    val libraryOptionsOpenRequestId by viewModel.libraryOptionsOpenRequestId
 
     val reselectBookId by viewModel.reselectBookId.collectAsStateWithLifecycle()
     val reselectBookFileType by viewModel.reselectBookFileType.collectAsStateWithLifecycle()
@@ -439,6 +454,10 @@ fun HomeScreen(
         fabExpanded = false
     }
 
+    BackHandler(enabled = showLibraryOptionsModal) {
+        viewModel.dismissLibraryOptions()
+    }
+
     LaunchedEffect(selectionMode, searchMode, selectedTabRow, selectedTab) {
         fabExpanded = false
         selectionFabExpanded = selectionMode
@@ -485,7 +504,22 @@ fun HomeScreen(
 
 
     if (appPreferences != null) {
-        Box(modifier = Modifier.fillMaxSize()) {
+        var rootSize by remember { mutableStateOf(IntSize.Zero) }
+        var rootTopLeftInRoot by remember { mutableStateOf(Offset.Zero) }
+        var pillBoundsInRoot by remember { mutableStateOf(Rect.Zero) }
+        var libraryTabBoundsInRoot by remember { mutableStateOf(Rect.Zero) }
+        val libraryOptionsMorphProgress = remember { mutableFloatStateOf(0f) }
+
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .onGloballyPositioned { coords ->
+                    rootTopLeftInRoot = coords.positionInRoot()
+                }
+                .onSizeChanged { size ->
+                    rootSize = size
+                },
+        ) {
             PageBackground(viewModel)
 
             Scaffold(
@@ -547,10 +581,10 @@ fun HomeScreen(
                                     viewModel.selectAllBooks(books)
                                 },
                                 appPreferences = appPreferences!!,
-                                toggleLayoutModal = {
+                                onOpenLayoutOptions = {
                                     viewModel.openLibraryOptions(LibraryOptionsTab.LAYOUT)
                                 },
-                                toggleSortFilterModal = {
+                                onOpenFilterOptions = {
                                     viewModel.openLibraryOptions(LibraryOptionsTab.FILTER)
                                 },
                                 totalBooks = books.size,
@@ -574,11 +608,19 @@ fun HomeScreen(
                                 viewModel.updateCurrentTabRow(tabIndex)
                             },
                             onLibrarySwipeUp = {
+                                viewModel.markLibrarySwipeHintShown()
                                 if (selectedTabRow != 1) {
                                     viewModel.updateCurrentTabRow(1)
                                 }
                                 viewModel.openLibraryOptions(LibraryOptionsTab.SORT)
                             },
+                            onPillBoundsChanged = { bounds ->
+                                pillBoundsInRoot = bounds
+                            },
+                            onLibraryTabBoundsChanged = { bounds ->
+                                libraryTabBoundsInRoot = bounds
+                            },
+                            morphProgressProvider = { libraryOptionsMorphProgress.floatValue },
                         )
                     }
                 },
@@ -795,6 +837,63 @@ fun HomeScreen(
                     Text(data.visuals.message, maxLines = 2)
                 }
             }
+
+            // One-time subtle swipe-up hint pill anchored directly above the Library tab
+            val isSwipeHintVisible = showLibrarySwipeHint == true &&
+                !selectionMode &&
+                !fabExpanded &&
+                !showLibraryOptionsModal &&
+                selectedTabRow >= 0 &&
+                pillBoundsInRoot != Rect.Zero &&
+                libraryTabBoundsInRoot != Rect.Zero &&
+                rootSize != IntSize.Zero
+
+            if (pillBoundsInRoot != Rect.Zero && libraryTabBoundsInRoot != Rect.Zero && rootSize != IntSize.Zero) {
+                val hintDensity = LocalDensity.current
+                val hintGapPx = with(hintDensity) { 10.dp.toPx() }
+                val rootBottomInRoot = rootTopLeftInRoot.y + rootSize.height
+                val rootCenterXInRoot = rootTopLeftInRoot.x + rootSize.width / 2f
+                val hintBottomOffsetPx = (rootBottomInRoot - pillBoundsInRoot.top + hintGapPx)
+                    .roundToInt()
+                    .coerceAtLeast(0)
+                val maxHorizShift = (rootSize.width / 6f).roundToInt()
+                val hintHorizontalOffsetPx = (libraryTabBoundsInRoot.center.x - rootCenterXInRoot)
+                    .roundToInt()
+                    .coerceIn(-maxHorizShift, maxHorizShift)
+
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.BottomCenter)
+                        .offset { IntOffset(hintHorizontalOffsetPx, -hintBottomOffsetPx) },
+                ) {
+                    AnimatedVisibility(
+                        visible = isSwipeHintVisible,
+                        enter = fadeIn(tween(260, easing = FastOutSlowInEasing)) +
+                            slideInVertically(tween(260, easing = FastOutSlowInEasing)) { it / 3 },
+                        exit = fadeOut(tween(180)) +
+                            slideOutVertically(tween(180)) { it / 3 },
+                    ) {
+                        LibrarySwipeHintPill(
+                            onDismiss = { viewModel.markLibrarySwipeHintShown() },
+                        )
+                    }
+                }
+            }
+
+            LibraryOptionsModal(
+                visible = showLibraryOptionsModal,
+                openRequestId = libraryOptionsOpenRequestId,
+                appPreferences = appPreferences!!,
+                viewModel = viewModel,
+                sourceBoundsInRoot = pillBoundsInRoot,
+                initialTab = libraryOptionsInitialTab,
+                onMorphProgress = { progress ->
+                    libraryOptionsMorphProgress.floatValue = progress
+                },
+                onDismiss = {
+                    viewModel.dismissLibraryOptions()
+                },
+            )
 
             //目录导入书籍时，全屏遮罩显示加载进度
             ImportOverlay(
