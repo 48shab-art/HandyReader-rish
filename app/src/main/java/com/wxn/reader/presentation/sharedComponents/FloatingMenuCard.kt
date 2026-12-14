@@ -38,7 +38,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalConfiguration
@@ -123,7 +123,7 @@ fun FloatingMenuCard(
         .coerceAtLeast(220.dp)
     val maxCardHeight = minOf(screenHeightDp * maxHeightFraction, availableHeight)
 
-    val liftDistancePx = with(density) { 24.dp.toPx() }
+    val liftDistancePx = with(density) { 12.dp.toPx() }
     val dismissThresholdPx = with(density) { 64.dp.toPx() }
     val cardShape = RoundedCornerShape(28.dp)
 
@@ -137,9 +137,9 @@ fun FloatingMenuCard(
                 .graphicsLayer {
                     val clampedP = progress.value.coerceIn(0f, 1f)
                     val dragFade = (1f - (dragOffsetAnim.value / 500f)).coerceIn(0f, 1f)
-                    alpha = 0.36f * clampedP * dragFade
+                    alpha = 0.16f * clampedP * dragFade
                 }
-                .background(Color.Black)
+                .background(MaterialTheme.colorScheme.scrim)
                 .pointerInput(Unit) {
                     detectTapGestures { onDismiss() }
                 },
@@ -173,11 +173,11 @@ fun FloatingMenuCard(
                     .graphicsLayer {
                         val p = progress.value
                         val clampedP = p.coerceIn(0f, 1f)
-                        alpha = clampedP
-                        val scale = 0.94f + 0.06f * clampedP
-                        scaleX = scale
-                        scaleY = scale
-                        translationY = (1f - p) * liftDistancePx + dragOffsetAnim.value * clampedP
+                        transformOrigin = TransformOrigin(0.5f, 1f)
+                        alpha = (clampedP / 0.35f).coerceIn(0f, 1f)
+                        scaleX = 0.88f + 0.12f * clampedP
+                        scaleY = 0.80f + 0.20f * p.coerceAtLeast(0f)
+                        translationY = (1f - clampedP) * liftDistancePx + dragOffsetAnim.value * clampedP
                     }
                     .pointerInput(Unit) {
                         detectTapGestures { }

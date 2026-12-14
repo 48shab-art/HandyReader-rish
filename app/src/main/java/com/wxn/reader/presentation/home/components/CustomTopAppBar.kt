@@ -6,17 +6,28 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.defaultMinSize
+import androidx.compose.foundation.layout.displayCutout
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBars
+import androidx.compose.foundation.layout.union
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
@@ -58,12 +69,17 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.DpOffset
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -74,11 +90,66 @@ import com.wxn.base.bean.Book
 import com.wxn.reader.data.model.Layout
 import com.wxn.reader.domain.model.Shelf
 import com.wxn.reader.presentation.home.HomeViewModel
-import com.wxn.reader.presentation.sharedComponents.AppTopAppBar
 import com.wxn.reader.presentation.sharedComponents.dialogs.DeleteShelfDialog
 import com.wxn.reader.util.ImageUtils
 import com.wxn.reader.util.PermissionHandler
 import java.io.File
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+fun SeamlessSplitHeaderRow(
+    modifier: Modifier = Modifier,
+    content: @Composable () -> Unit,
+) {
+    Row(
+        modifier = modifier
+            .fillMaxWidth()
+            .windowInsetsPadding(
+                WindowInsets.statusBars
+                    .union(WindowInsets.displayCutout)
+                    .only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal)
+            )
+            .padding(horizontal = 16.dp, vertical = 10.dp)
+            .defaultMinSize(minHeight = 44.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.SpaceBetween,
+    ) {
+        content()
+    }
+}
+
+@Composable
+fun HeaderCircleIconButton(
+    icon: ImageVector,
+    contentDescription: String,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    enabled: Boolean = true,
+) {
+    val isLightTheme = MaterialTheme.colorScheme.surface.luminance() > 0.5f
+    val borderColor = MaterialTheme.colorScheme.outlineVariant.copy(
+        alpha = if (isLightTheme) 0.50f else 0.30f
+    )
+    Surface(
+        onClick = onClick,
+        enabled = enabled,
+        shape = CircleShape,
+        color = MaterialTheme.colorScheme.surfaceContainerHigh,
+        contentColor = MaterialTheme.colorScheme.onSurface,
+        tonalElevation = 4.dp,
+        shadowElevation = 6.dp,
+        border = BorderStroke(1.dp, borderColor),
+        modifier = modifier.size(42.dp),
+    ) {
+        Box(contentAlignment = Alignment.Center) {
+            Icon(
+                imageVector = icon,
+                contentDescription = contentDescription,
+                modifier = Modifier.size(20.dp),
+            )
+        }
+    }
+}
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -102,153 +173,169 @@ fun CustomTopAppBar(
     var shelfToRemove by remember { mutableStateOf<Shelf?>(null) }
     val isAddingBook by viewModel.isAddingBooks.collectAsState()
     val selectedTabRow by viewModel.selectedTabRow.collectAsState()
+    val isLightTheme = MaterialTheme.colorScheme.surface.luminance() > 0.5f
+    val pillBorderColor = MaterialTheme.colorScheme.outlineVariant.copy(
+        alpha = if (isLightTheme) 0.50f else 0.30f
+    )
 
-    AppTopAppBar(
-        title = {
-            if (selectionMode) {
+    SeamlessSplitHeaderRow {
+        // Left side: selection close + count OR screen title + optional count chip
+        if (selectionMode && selectedTabRow == 1) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                modifier = Modifier.weight(1f),
+            ) {
+                HeaderCircleIconButton(
+                    icon = Icons.Default.Close,
+                    contentDescription = stringResource(R.string.cd_exit_selection_mode),
+                    onClick = { viewModel.clearBookSelection() },
+                )
                 Text(
                     text = stringResource(R.string.selected, selectedBooks.size.toString()),
                     style = MaterialTheme.typography.titleLarge,
                     fontWeight = FontWeight.SemiBold,
+                    color = MaterialTheme.colorScheme.onBackground,
                     maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
                 )
-            } else {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Text(
-                        text = when (selectedTabRow) {
-                            1 -> stringResource(R.string.library)
-                            2 -> stringResource(R.string.mine)
-                            else -> stringResource(R.string.app_name)
-                        },
-                        style = MaterialTheme.typography.headlineSmall,
-                        fontWeight = FontWeight.Bold,
-                        maxLines = 1,
-                    )
-                    AnimatedVisibility(visible = appPreferences.showEntries && selectedTabRow == 1) {
-                        Surface(
-                            shape = CircleShape,
-                            color = MaterialTheme.colorScheme.secondaryContainer,
-                            contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
-                        ) {
-                            Text(
-                                text = when (selectedTab) {
-                                    0 -> "$totalBooks"
-                                    else -> "$currentShelfBookCount"
-                                },
-                                maxLines = 1,
-                                style = MaterialTheme.typography.labelMedium,
-                                fontWeight = FontWeight.SemiBold,
-                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 3.dp),
-                            )
-                        }
+            }
+        } else {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                modifier = Modifier.weight(1f),
+            ) {
+                Text(
+                    text = when (selectedTabRow) {
+                        1 -> stringResource(R.string.library)
+                        2 -> stringResource(R.string.mine)
+                        else -> stringResource(R.string.app_name)
+                    },
+                    style = MaterialTheme.typography.headlineSmall,
+                    fontWeight = FontWeight.Bold,
+                    color = MaterialTheme.colorScheme.onBackground,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                AnimatedVisibility(visible = appPreferences.showEntries && selectedTabRow == 1) {
+                    Surface(
+                        shape = CircleShape,
+                        color = MaterialTheme.colorScheme.secondaryContainer,
+                        contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
+                    ) {
+                        Text(
+                            text = when (selectedTab) {
+                                0 -> "$totalBooks"
+                                else -> "$currentShelfBookCount"
+                            },
+                            maxLines = 1,
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.SemiBold,
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 3.dp),
+                        )
                     }
                 }
             }
-        },
-        actions = {
-            if (selectedTabRow == 1) {
-                if (selectionMode) {
-                    IconButton(onClick = {
-                        selectAll()
-                    }) {
-                        Icon(
-                            imageVector = Icons.Filled.SelectAll,
-                            contentDescription = stringResource(R.string.cd_select_all)
-                        )
-                    }
-                } else {
-                    IconButton(
-    //                    enabled = !isAddingBook,
-                        onClick = {
-                        toggleSearchMode()
-                    }) {
-                        Icon(
-                            imageVector = Icons.Filled.Search,
-                            contentDescription = stringResource(R.string.cd_search_books)
-                        )
-                    }
-                    BadgedBox(
-                        badge = {
-                           if(appPreferences.readingStatus.isNotEmpty() || appPreferences.fileTypes.isNotEmpty()) Badge()
-                        }
-                    ) {
-                        IconButton(
-                            onClick = {
-                                onOpenFilterOptions()
-                            }) {
-                            Icon(
-                                imageVector = Icons.Filled.FilterList,
-                                contentDescription = stringResource(R.string.cd_sort_filter_books)
-                            )
-                        }
-                    }
-                    IconButton(
-    //                    enabled = !isAddingBook,
-                        onClick = {
-                        onOpenLayoutOptions()
-                    }) {
-                        Icon(
-                            if (appPreferences.homeLayout == Layout.Grid || appPreferences.homeLayout == Layout.CoverOnly) Icons.Outlined.GridView
-                            else Icons.Outlined.ViewAgenda,
-                            contentDescription = stringResource(R.string.cd_change_layout)
-                        )
-                    }
-                }
-            } else if (selectedTabRow == 2) {
-                IconButton(
-                    enabled = !isAddingBook,
-                    onClick = {
-                        dropdownMenuExpanded = !dropdownMenuExpanded
-                    },
-                    modifier = Modifier.onSizeChanged { size ->
-                        dropdownMenuOffset.value = DpOffset((size.width / 5).dp, 0.dp)
-                    }
+        }
+
+        // Right side: Library compact 3-icon capsule pill / Select-All circle / Mine detached menu circle
+        if (selectedTabRow == 1) {
+            if (selectionMode) {
+                HeaderCircleIconButton(
+                    icon = Icons.Filled.SelectAll,
+                    contentDescription = stringResource(R.string.cd_select_all),
+                    onClick = selectAll,
+                )
+            } else {
+                Surface(
+                    shape = CircleShape,
+                    color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                    contentColor = MaterialTheme.colorScheme.onSurface,
+                    tonalElevation = 4.dp,
+                    shadowElevation = 6.dp,
+                    border = BorderStroke(1.dp, pillBorderColor),
                 ) {
-                    Icon(
-                        imageVector = Icons.Filled.MoreVert,
-                        contentDescription = stringResource(R.string.cd_more_actions))
+                    Row(
+                        modifier = Modifier.padding(horizontal = 4.dp, vertical = 3.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(2.dp),
+                    ) {
+                        CapsuleHeaderIconButton(
+                            icon = Icons.Filled.Search,
+                            contentDescription = stringResource(R.string.cd_search_books),
+                            onClick = toggleSearchMode,
+                        )
+                        val hasActiveFilters = appPreferences.readingStatus.isNotEmpty() ||
+                            appPreferences.fileTypes.isNotEmpty()
+                        Box(contentAlignment = Alignment.Center) {
+                            BadgedBox(
+                                badge = {
+                                    if (hasActiveFilters) {
+                                        Badge()
+                                    }
+                                },
+                            ) {
+                                CapsuleHeaderIconButton(
+                                    icon = Icons.Filled.FilterList,
+                                    contentDescription = stringResource(R.string.cd_sort_filter_books),
+                                    onClick = onOpenFilterOptions,
+                                )
+                            }
+                        }
+                        CapsuleHeaderIconButton(
+                            icon = if (appPreferences.homeLayout == Layout.Grid || appPreferences.homeLayout == Layout.CoverOnly) {
+                                Icons.Outlined.GridView
+                            } else {
+                                Icons.Outlined.ViewAgenda
+                            },
+                            contentDescription = stringResource(R.string.cd_change_layout),
+                            onClick = onOpenLayoutOptions,
+                        )
+                    }
                 }
+            }
+        } else if (selectedTabRow == 2) {
+            Box {
+                HeaderCircleIconButton(
+                    icon = Icons.Filled.MoreVert,
+                    contentDescription = stringResource(R.string.cd_more_actions),
+                    enabled = !isAddingBook,
+                    onClick = { dropdownMenuExpanded = !dropdownMenuExpanded },
+                    modifier = Modifier.onSizeChanged { size ->
+                        dropdownMenuOffset.value = DpOffset((size.width / 5).dp, 4.dp)
+                    },
+                )
                 DropdownMenu(
                     expanded = dropdownMenuExpanded,
-                    onDismissRequest = {
-                        dropdownMenuExpanded = false
-                    },
-                    offset = dropdownMenuOffset.value
+                    onDismissRequest = { dropdownMenuExpanded = false },
+                    offset = dropdownMenuOffset.value,
                 ) {
                     val shelfForMenu = if (selectedTab != 0) shelves.getOrNull(selectedTab - 1) else null
                     if (shelfForMenu != null) {
                         DropdownMenuItem(
                             onClick = {
-                                // Show confirmation dialog
                                 shelfToRemove = shelfForMenu
                                 showConfirmDialog = true
                                 dropdownMenuExpanded = false
                             },
                             text = {
                                 Row(
-                                    modifier = Modifier
-                                        .fillMaxWidth(),
+                                    modifier = Modifier.fillMaxWidth(),
                                     verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.SpaceBetween,
                                 ) {
                                     Text(
-                                        stringResource(
-                                            R.string.remove_shelf,
-                                            shelfForMenu.name
-                                        ),
-                                        color = MaterialTheme.colorScheme.error
+                                        stringResource(R.string.remove_shelf, shelfForMenu.name),
+                                        color = MaterialTheme.colorScheme.error,
                                     )
                                     Icon(
                                         imageVector = Icons.Outlined.Delete,
                                         contentDescription = stringResource(R.string.cd_delete_shelf),
-                                        tint = MaterialTheme.colorScheme.error
+                                        tint = MaterialTheme.colorScheme.error,
                                     )
                                 }
-                            }
+                            },
                         )
                     }
 
@@ -257,18 +344,8 @@ fun CustomTopAppBar(
                     }
                 }
             }
-        },
-        navigationIcon = {
-            if (selectionMode && selectedTabRow == 1) {
-                IconButton(onClick = { viewModel.clearBookSelection() }) {
-                    Icon(
-                        imageVector = Icons.Default.Close,
-                        contentDescription = stringResource(R.string.cd_exit_selection_mode),
-                    )
-                }
-            }
-        },
-    )
+        }
+    }
 
     // Show confirmation dialog
     if (showConfirmDialog && shelfToRemove != null) {
@@ -284,6 +361,31 @@ fun CustomTopAppBar(
                 shelfToRemove = null
             }
         )
+    }
+}
+
+@Composable
+private fun CapsuleHeaderIconButton(
+    icon: ImageVector,
+    contentDescription: String,
+    onClick: () -> Unit,
+) {
+    Surface(
+        onClick = onClick,
+        shape = CircleShape,
+        color = Color.Transparent,
+        contentColor = MaterialTheme.colorScheme.onSurfaceVariant,
+        modifier = Modifier
+            .size(38.dp)
+            .semantics { this.contentDescription = contentDescription },
+    ) {
+        Box(contentAlignment = Alignment.Center) {
+            Icon(
+                imageVector = icon,
+                contentDescription = null,
+                modifier = Modifier.size(20.dp),
+            )
+        }
     }
 }
 
@@ -474,9 +576,8 @@ fun CustomSearchBar(
         onValueChange = onQueryChange,
         modifier = Modifier
             .fillMaxWidth()
-            .padding(end = 16.dp)
             .background(
-                color = MaterialTheme.colorScheme.surface,
+                color = MaterialTheme.colorScheme.surfaceContainerHigh,
                 shape = RoundedCornerShape(50.dp)
             ),
         placeholder = { Text(stringResource(R.string.search_books)) },

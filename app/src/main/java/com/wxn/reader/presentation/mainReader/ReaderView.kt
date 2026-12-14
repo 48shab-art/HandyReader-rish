@@ -15,6 +15,8 @@ import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -60,7 +62,6 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.platform.LocalContext
@@ -116,6 +117,7 @@ import com.wxn.reader.presentation.bookReader.components.modals.readbglist.ReadB
 import com.wxn.reader.presentation.bookReader.components.toolbars.BottomToolbar
 import com.wxn.reader.presentation.bookReader.components.toolbars.TopToolbar
 import com.wxn.reader.presentation.shareQuoteCard.ShareQuoteCardDialog
+import com.wxn.reader.ui.theme.M3Motion
 import com.wxn.reader.util.TopPopupPositionProvider
 import kotlinx.coroutines.launch
 
@@ -357,18 +359,6 @@ fun ReaderView(
 
             NavigationLoadingOverlay(visible = navigationLoading.isLoading)
 
-            val readerPageBgColor = remember(readerPreferences.backgroundColor) {
-                readerPreferences.backgroundColor.toComposeColor()
-            }
-            AnimatedVisibility(
-                visible = areToolbarsVisible,
-                enter = fadeIn(animationSpec = tween(durationMillis = 220)),
-                exit = fadeOut(animationSpec = tween(durationMillis = 180)),
-                modifier = Modifier.fillMaxSize(),
-            ) {
-                ReaderOverlayEdgeFades(pageBackgroundColor = readerPageBgColor)
-            }
-
             val canQuickEdit = remember(book?.fileType, book?.filePath) {
                 book?.let { b ->
                     val ft = FileType.stringToFileType(b.fileType)
@@ -381,10 +371,30 @@ fun ReaderView(
                 } ?: false
             }
 
+            val readerTextColor = remember(readerPreferences.textColor) {
+                readerPreferences.textColor.toComposeColor()
+            }
+
             AnimatedVisibility(
                 visible = areToolbarsVisible,
-                enter = fadeIn(animationSpec = tween(durationMillis = 220)),
-                exit = fadeOut(animationSpec = tween(durationMillis = 180)),
+                enter = slideInVertically(
+                    animationSpec = tween(
+                        durationMillis = 260,
+                        easing = M3Motion.EmphasizedDecelerate,
+                    ),
+                    initialOffsetY = { -it },
+                ) + fadeIn(
+                    animationSpec = tween(durationMillis = M3Motion.Duration.SHORT),
+                ),
+                exit = slideOutVertically(
+                    animationSpec = tween(
+                        durationMillis = 180,
+                        easing = M3Motion.EmphasizedAccelerate,
+                    ),
+                    targetOffsetY = { -it },
+                ) + fadeOut(
+                    animationSpec = tween(durationMillis = M3Motion.Duration.SHORT),
+                ),
             ) {
                 TopToolbar(
                     isBookmarked = isBookmarked,
@@ -392,6 +402,7 @@ fun ReaderView(
                     book = book,
                     bookTitle = book?.title,
                     currentChapter = curChapterName,
+                    readerTextColor = readerTextColor,
                     bookmark = {
                         if (isBookmarked) {
                             viewModel.deleteBookmark()
@@ -1054,49 +1065,6 @@ fun ReaderView(
                 }
             )
         }
-    }
-}
-
-@OptIn(ExperimentalLayoutApi::class)
-@Composable
-private fun ReaderOverlayEdgeFades(
-    pageBackgroundColor: Color,
-) {
-    val topSafeInset = WindowInsets.statusBarsIgnoringVisibility
-        .union(WindowInsets.displayCutout)
-        .asPaddingValues()
-        .calculateTopPadding()
-    val bottomSafeInset = WindowInsets.navigationBarsIgnoringVisibility
-        .asPaddingValues()
-        .calculateBottomPadding()
-
-    Box(modifier = Modifier.fillMaxSize()) {
-        Box(
-            modifier = Modifier
-                .align(Alignment.TopCenter)
-                .fillMaxWidth()
-                .height(topSafeInset + 104.dp)
-                .background(
-                    brush = Brush.verticalGradient(
-                        0.0f to pageBackgroundColor.copy(alpha = 0.96f),
-                        0.52f to pageBackgroundColor.copy(alpha = 0.72f),
-                        1.0f to Color.Transparent,
-                    )
-                )
-        )
-        Box(
-            modifier = Modifier
-                .align(Alignment.BottomCenter)
-                .fillMaxWidth()
-                .height(bottomSafeInset + 148.dp)
-                .background(
-                    brush = Brush.verticalGradient(
-                        0.0f to Color.Transparent,
-                        0.46f to pageBackgroundColor.copy(alpha = 0.72f),
-                        1.0f to pageBackgroundColor.copy(alpha = 0.96f),
-                    )
-                )
-        )
     }
 }
 

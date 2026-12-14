@@ -109,7 +109,8 @@ import com.wxn.reader.presentation.home.components.LibrarySwipeHintPill
 import com.wxn.reader.presentation.home.components.SelectionFabMenu
 import com.wxn.reader.presentation.home.components.ShelfPickerDialog
 import com.wxn.reader.presentation.home.components.CustomTopAppBar
-import com.wxn.reader.presentation.sharedComponents.AppTopAppBar
+import com.wxn.reader.presentation.home.components.HeaderCircleIconButton
+import com.wxn.reader.presentation.home.components.SeamlessSplitHeaderRow
 import com.wxn.reader.presentation.home.components.ImportOverlay
 import com.wxn.reader.presentation.home.components.LibraryFabSpeedDialMenu
 import com.wxn.reader.presentation.home.components.LibraryInlineAddFab
@@ -466,6 +467,13 @@ fun HomeScreen(
         selectionFabExpanded = selectionMode
     }
 
+    LaunchedEffect(selectedTabRow) {
+        if (selectedTabRow != 1 && searchMode) {
+            searchMode = false
+            viewModel.updateSearchQuery("")
+        }
+    }
+
     val lastOpenBookRoute by viewModel.openLastBookRoute.collectAsStateWithLifecycle()
 
     val getDirectoryPermissionLauncher =
@@ -535,50 +543,40 @@ fun HomeScreen(
             Scaffold(
                 topBar = {
                     if (selectedTabRow == 0) {
-                        AppTopAppBar(
-                            modifier = Modifier.fillMaxWidth(),
-                            title = {
-                                Text(
-                                    text = stringResource(R.string.home),
-                                    style = MaterialTheme.typography.headlineSmall,
-                                    fontWeight = FontWeight.Bold,
-                                )
-                            },
-                            actions = {
-                                IconButton(
-                                    onClick = {
-                                        navController.navigate(Screens.StatisticsScreen.route)
-                                    }
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Outlined.QueryStats,
-                                        contentDescription = stringResource(R.string.statistics),
-                                    )
-                                }
-                            },
-                        )
-                    } else {
+                        SeamlessSplitHeaderRow {
+                            Text(
+                                text = stringResource(R.string.home),
+                                style = MaterialTheme.typography.headlineSmall,
+                                fontWeight = FontWeight.Bold,
+                                color = MaterialTheme.colorScheme.onBackground,
+                            )
+                            HeaderCircleIconButton(
+                                icon = Icons.Outlined.QueryStats,
+                                contentDescription = stringResource(R.string.statistics),
+                                onClick = {
+                                    navController.navigate(Screens.StatisticsScreen.route)
+                                },
+                            )
+                        }
+                    } else if (selectedTabRow == 1 || selectedTabRow == 2) {
                         AnimatedVisibility(
-                            visible = searchMode,
+                            visible = selectedTabRow == 1 && searchMode,
                             enter = slideInHorizontally(initialOffsetX = { it }),
                             exit = slideOutHorizontally(targetOffsetX = { it })
                         ) {
-                            AppTopAppBar(
-                                modifier = Modifier.fillMaxWidth(),
-                                title = {
-                                    CustomSearchBar(
-                                        query = searchQuery,
-                                        onQueryChange = { viewModel.updateSearchQuery(it) },
-                                        onClose = {
-                                            searchMode = false
-                                            viewModel.updateSearchQuery("")
-                                        }
-                                    )
-                                }
-                            )
+                            SeamlessSplitHeaderRow {
+                                CustomSearchBar(
+                                    query = searchQuery,
+                                    onQueryChange = { viewModel.updateSearchQuery(it) },
+                                    onClose = {
+                                        searchMode = false
+                                        viewModel.updateSearchQuery("")
+                                    }
+                                )
+                            }
                         }
                         AnimatedVisibility(
-                            visible = !searchMode,
+                            visible = !(selectedTabRow == 1 && searchMode),
                             enter = slideInHorizontally(initialOffsetX = { -it }),
                             exit = slideOutHorizontally(targetOffsetX = { -it })
                         ) {
@@ -777,7 +775,7 @@ fun HomeScreen(
                         }
                     }
                     val scrimAlpha by animateFloatAsState(
-                        targetValue = if (fabExpanded) 0.4f else 0f,
+                        targetValue = if (fabExpanded) 0.18f else 0f,
                         animationSpec = tween(durationMillis = 300),
                         label = "scrimAlpha"
                     )
@@ -785,7 +783,7 @@ fun HomeScreen(
                         Box(
                             modifier = Modifier
                                 .fillMaxSize()
-                                .background(Color.Black.copy(alpha = scrimAlpha))
+                                .background(MaterialTheme.colorScheme.scrim.copy(alpha = scrimAlpha))
                                 .pointerInput(Unit) {
                                     detectTapGestures {
                                         if (!selectionMode) {

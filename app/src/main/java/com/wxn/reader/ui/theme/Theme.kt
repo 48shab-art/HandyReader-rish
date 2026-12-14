@@ -20,6 +20,7 @@ import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.wxn.reader.BookApplication
 import com.wxn.reader.data.model.AppTheme
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.toArgb
 
 
@@ -75,21 +76,20 @@ fun ReadTheme(
         }
         val animatedScheme = lerpColorScheme(animFrom, targetScheme, progress.value)
 
-        // System bars (P2.8). Judge icon appearance from the surface luminance (N3: memoized, and
-        // only applied once the animation settles so we don't repaint system bars every frame).
-        // 底色统一用 surfaceContainer，与 TopToolbar / BottomToolbar / 首页 NavigationBar 的容器色对齐，
-        // 确保系统栏与各栏背景在所有主题下无缝衔接（N3: memoized，且仅在动画结束后写入，避免逐帧重绘）。
-        val barsColor = animatedScheme.surfaceContainer
-        val surfaceIsLight = remember(barsColor) { luminance(barsColor) > 0.5f }
+        // System bars (P2.8). Keep bars transparent so edge-to-edge seamless headers and floating
+        // navigation pills sit directly over each screen's background without a tinted system strip.
+        val backgroundIsLight = remember(animatedScheme.background) {
+            luminance(animatedScheme.background) > 0.5f
+        }
         if (!view.isInEditMode) {
-            LaunchedEffect(progress.value >= 1f) {
+            LaunchedEffect(progress.value >= 1f, backgroundIsLight) {
                 if (progress.value >= 1f) {
                     activity?.window?.let { window ->
-                        window.statusBarColor = barsColor.toArgb()
-                        window.navigationBarColor = barsColor.toArgb()
+                        window.statusBarColor = Color.Transparent.toArgb()
+                        window.navigationBarColor = Color.Transparent.toArgb()
                         WindowCompat.getInsetsController(window, view).apply {
-                            isAppearanceLightStatusBars = surfaceIsLight
-                            isAppearanceLightNavigationBars = surfaceIsLight
+                            isAppearanceLightStatusBars = backgroundIsLight
+                            isAppearanceLightNavigationBars = backgroundIsLight
                         }
                     }
                 }
