@@ -24,13 +24,12 @@ jobs:
           distribution: 'temurin'
           cache: gradle
 
-      - name: Setup Android SDK
-        uses: android-actions/setup-android@v3
-
       - name: Install Android SDK, CMake, and NDK
         run: |
-          yes | sdkmanager --licenses > /dev/null || true
-          sdkmanager --install \
+          SDK_ROOT="${ANDROID_HOME:-/usr/local/lib/android/sdk}"
+          SDKMANAGER="$SDK_ROOT/cmdline-tools/latest/bin/sdkmanager"
+          yes | "$SDKMANAGER" --licenses > /dev/null || true
+          "$SDKMANAGER" --install \
             "platform-tools" \
             "platforms;android-36" \
             "build-tools;36.0.0" \
@@ -39,8 +38,8 @@ jobs:
 
           # Project modules (app, mobi, jp2forandroid, bookread) pin
           # ndkVersion = "29.0.13599879 rc2", while sdkmanager installs "29.0.13599879".
-          NDK_SRC="$ANDROID_HOME/ndk/29.0.13599879"
-          NDK_RC2="$ANDROID_HOME/ndk/29.0.13599879 rc2"
+          NDK_SRC="$SDK_ROOT/ndk/29.0.13599879"
+          NDK_RC2="$SDK_ROOT/ndk/29.0.13599879 rc2"
           if [ -d "$NDK_SRC" ]; then
             rm -rf "$NDK_RC2"
             cp -a "$NDK_SRC" "$NDK_RC2"
