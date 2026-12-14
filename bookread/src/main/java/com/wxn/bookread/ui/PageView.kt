@@ -606,7 +606,7 @@ class PageView : FrameLayout, IDataSource, PageCallback {
         val curPage = dataProvider?.pageFactory?.currentPage
         val textLines = curPage?.textLines.orEmpty()
         var clickLine: TextLine? = null
-        val clickY = startY - curPage.headerHeightPx()
+        val clickY = startY - this.curPage.headerHeightPx()
         val clickX = startX
         for (line in textLines) {
             val (lineStartX, lineEndX) = line.textChars.visualSpan() ?: continue
