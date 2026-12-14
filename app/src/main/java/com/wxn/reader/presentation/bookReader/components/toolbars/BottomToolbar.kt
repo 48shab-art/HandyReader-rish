@@ -290,14 +290,17 @@ fun BottomToolbar(
                 ) {
                     Row(
                         modifier = Modifier
-                            .padding(horizontal = 8.dp, vertical = 6.dp)
+                            .padding(
+                                horizontal = if (canEdit) 9.dp else 16.dp,
+                                vertical = 6.dp,
+                            )
                             .animateContentSize(
                                 animationSpec = spring(
                                     dampingRatio = Spring.DampingRatioMediumBouncy,
                                     stiffness = Spring.StiffnessMediumLow,
                                 )
                             ),
-                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        horizontalArrangement = Arrangement.spacedBy(if (canEdit) 6.dp else 14.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         ReaderPillActionButton(
@@ -395,13 +398,13 @@ private fun ReaderPillActionButton(
         color = containerColor,
         contentColor = contentColor,
         modifier = Modifier
-            .defaultMinSize(minWidth = 50.dp)
+            .defaultMinSize(minWidth = 54.dp)
             .height(50.dp)
             .semantics { this.contentDescription = label },
     ) {
         Column(
             modifier = Modifier
-                .padding(horizontal = if (isActive) 13.dp else 8.dp)
+                .padding(horizontal = if (isActive) 15.dp else 9.dp)
                 .animateContentSize(
                     animationSpec = spring(
                         dampingRatio = Spring.DampingRatioMediumBouncy,

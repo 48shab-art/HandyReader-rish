@@ -62,6 +62,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.platform.LocalContext
@@ -358,6 +359,33 @@ fun ReaderView(
             val curChapterName by viewModel.curChapterName.collectAsStateWithLifecycle()
 
             NavigationLoadingOverlay(visible = navigationLoading.isLoading)
+
+            val rawPageBgColor = remember(readerPreferences.backgroundColor) {
+                readerPreferences.backgroundColor.toComposeColor()
+            }
+            val readerPageBgColor = if (rawPageBgColor == Color.Unspecified || rawPageBgColor.alpha == 0f) {
+                MaterialTheme.colorScheme.surface
+            } else {
+                rawPageBgColor.copy(alpha = 1f)
+            }
+            AnimatedVisibility(
+                visible = areToolbarsVisible,
+                enter = fadeIn(
+                    animationSpec = tween(
+                        durationMillis = 260,
+                        easing = M3Motion.EmphasizedDecelerate,
+                    )
+                ),
+                exit = fadeOut(
+                    animationSpec = tween(
+                        durationMillis = 180,
+                        easing = M3Motion.EmphasizedAccelerate,
+                    )
+                ),
+                modifier = Modifier.fillMaxSize(),
+            ) {
+                ReaderOverlayEdgeFades(pageBackgroundColor = readerPageBgColor)
+            }
 
             val canQuickEdit = remember(book?.fileType, book?.filePath) {
                 book?.let { b ->
@@ -1065,6 +1093,54 @@ fun ReaderView(
                 }
             )
         }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun ReaderOverlayEdgeFades(
+    pageBackgroundColor: Color,
+) {
+    val topSafeInset = WindowInsets.statusBarsIgnoringVisibility
+        .union(WindowInsets.displayCutout)
+        .asPaddingValues()
+        .calculateTopPadding()
+    val bottomSafeInset = WindowInsets.navigationBarsIgnoringVisibility
+        .asPaddingValues()
+        .calculateBottomPadding()
+
+    val topFadeHeight = (topSafeInset + 86.dp).coerceAtLeast(116.dp)
+    val bottomFadeHeight = (bottomSafeInset + 150.dp).coerceAtLeast(168.dp)
+
+    Box(modifier = Modifier.fillMaxSize()) {
+        Box(
+            modifier = Modifier
+                .align(Alignment.TopCenter)
+                .fillMaxWidth()
+                .height(topFadeHeight)
+                .background(
+                    brush = Brush.verticalGradient(
+                        0.0f to pageBackgroundColor.copy(alpha = 0.95f),
+                        0.50f to pageBackgroundColor.copy(alpha = 0.82f),
+                        0.80f to pageBackgroundColor.copy(alpha = 0.36f),
+                        1.0f to pageBackgroundColor.copy(alpha = 0f),
+                    )
+                )
+        )
+        Box(
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .fillMaxWidth()
+                .height(bottomFadeHeight)
+                .background(
+                    brush = Brush.verticalGradient(
+                        0.0f to pageBackgroundColor.copy(alpha = 0f),
+                        0.20f to pageBackgroundColor.copy(alpha = 0.36f),
+                        0.50f to pageBackgroundColor.copy(alpha = 0.82f),
+                        1.0f to pageBackgroundColor.copy(alpha = 0.95f),
+                    )
+                )
+        )
     }
 }
 
