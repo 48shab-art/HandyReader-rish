@@ -16,6 +16,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.wxn.reader.data.model.AppPreferences
@@ -31,7 +32,8 @@ fun GridLayout(
     viewModel: HomeViewModel,
     isLoading: Boolean,
     appPreferences: AppPreferences,
-    openBook: (Book) -> Unit
+    openBook: (Book) -> Unit,
+    bottomPadding: Dp = 0.dp,
 ) {
     val navController = LocalNavController.current
     val context = LocalContext.current
@@ -52,7 +54,12 @@ fun GridLayout(
     LazyVerticalGrid(
         userScrollEnabled = !isAddingBook,
         columns = GridCells.Fixed(appPreferences.gridCount),
-        contentPadding = PaddingValues(10.dp),
+        contentPadding = PaddingValues(
+            start = 12.dp,
+            top = 12.dp,
+            end = 12.dp,
+            bottom = 12.dp + bottomPadding,
+        ),
         horizontalArrangement = Arrangement.spacedBy(horizontalSpacing),
         verticalArrangement = Arrangement.spacedBy(verticalSpacing),
         modifier = Modifier.fillMaxSize(),

@@ -93,15 +93,15 @@ fun ReadingHeatmap(
                         if (cellIndex < leadingBlanks) {
                             // 窗口起点之前(更早的日期)的对齐占位,不推进日期,
                             // 仅用于把窗口起点对齐到它真实的星期几那一行。
-                            Box(
-                                modifier = Modifier
-                                    .size(20.dp)
-                                    .padding(1.dp)
-                                    .background(
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.05f),
-                                        shape = RoundedCornerShape(2.dp)
-                                    )
-                            )
+                                Box(
+                                    modifier = Modifier
+                                        .size(20.dp)
+                                        .padding(1.5.dp)
+                                        .background(
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.05f),
+                                            shape = RoundedCornerShape(4.dp)
+                                        )
+                                )
                         } else {
                             val currentDate = calendar.timeInMillis
                             if (currentDate <= currentCalendar.timeInMillis) {
@@ -114,20 +114,20 @@ fun ReadingHeatmap(
                                 Box(
                                     modifier = Modifier
                                         .size(20.dp)
-                                        .padding(1.dp)
+                                        .padding(1.5.dp)
                                         .background(
                                             color = getColorForReadingTime(readingTime),
-                                            shape = RoundedCornerShape(2.dp)
+                                            shape = RoundedCornerShape(4.dp)
                                         )
                                 )
                             } else {
                                 Box(
                                     modifier = Modifier
                                         .size(20.dp)
-                                        .padding(1.dp)
+                                        .padding(1.5.dp)
                                         .background(
                                             color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.05f),
-                                            shape = RoundedCornerShape(2.dp)
+                                            shape = RoundedCornerShape(4.dp)
                                         )
                                 )
                             }

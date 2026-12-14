@@ -10,6 +10,7 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.navigation.NavHostController
@@ -26,7 +27,8 @@ fun ListLayout(
     viewModel: HomeViewModel,
     isLoading: Boolean,
     appPreferences: AppPreferences,
-    openBook: (Book) -> Unit
+    openBook: (Book) -> Unit,
+    bottomPadding: Dp = 0.dp,
 ) {
     val navController: NavHostController = LocalNavController.current
     val context = LocalContext.current
@@ -37,7 +39,12 @@ fun ListLayout(
 
     LazyColumn(
         userScrollEnabled = !isAddingBook,
-        contentPadding = PaddingValues(vertical = 16.dp, horizontal = 16.dp),
+        contentPadding = PaddingValues(
+            start = 16.dp,
+            top = 16.dp,
+            end = 16.dp,
+            bottom = 16.dp + bottomPadding,
+        ),
         verticalArrangement = Arrangement.spacedBy(12.dp),
         modifier = Modifier.fillMaxSize()
     ) {

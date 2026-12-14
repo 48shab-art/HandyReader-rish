@@ -20,6 +20,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
@@ -44,6 +45,7 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextField
 import androidx.compose.material3.TextFieldDefaults
@@ -60,6 +62,7 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.DpOffset
 import androidx.compose.ui.unit.dp
@@ -103,42 +106,33 @@ fun CustomTopAppBar(
     AppTopAppBar(
         title = {
             if (selectionMode) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Text("${selectedBooks.size}")
-                }
+                Text(
+                    text = stringResource(R.string.selected, selectedBooks.size.toString()),
+                    style = MaterialTheme.typography.titleLarge,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1,
+                )
             } else {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Text(
-                        text =
-                          when(selectedTabRow) {
-                              1 -> stringResource(R.string.library)
-                              2 -> stringResource(R.string.mine)
-                              else -> stringResource(R.string.app_name)
-                          }
-//                            when (selectedTab) {
-//                            0 -> if (appPreferences.showEntries) "uRead " else "uRead"
-//                            else -> shelves.getOrNull(selectedTab - 1)?.name ?: "Unknown Shelf"
-//                        }
-                        ,
+                        text = when (selectedTabRow) {
+                            1 -> stringResource(R.string.library)
+                            2 -> stringResource(R.string.mine)
+                            else -> stringResource(R.string.app_name)
+                        },
+                        style = MaterialTheme.typography.headlineSmall,
+                        fontWeight = FontWeight.Bold,
                         maxLines = 1,
-//                        modifier = Modifier.weight(1f),
-//                        style = MaterialTheme.typography.titleMedium
                     )
                     AnimatedVisibility(visible = appPreferences.showEntries && selectedTabRow == 1) {
-                        Box(
-                            modifier = Modifier
-                                .weight(1f)
-                                .background(
-                                    color = Color.LightGray.copy(alpha = 0.3f),
-                                    shape = RoundedCornerShape(4.dp)
-                                )
-                                .padding(horizontal = 8.dp, vertical = 2.dp)
+                        Surface(
+                            shape = CircleShape,
+                            color = MaterialTheme.colorScheme.secondaryContainer,
+                            contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
                         ) {
                             Text(
                                 text = when (selectedTab) {
@@ -146,8 +140,9 @@ fun CustomTopAppBar(
                                     else -> "$currentShelfBookCount"
                                 },
                                 maxLines = 1,
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = MaterialTheme.colorScheme.onSurface
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.SemiBold,
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 3.dp),
                             )
                         }
                     }
@@ -224,11 +219,12 @@ fun CustomTopAppBar(
                     },
                     offset = dropdownMenuOffset.value
                 ) {
-                    if (selectedTab != 0) {
+                    val shelfForMenu = if (selectedTab != 0) shelves.getOrNull(selectedTab - 1) else null
+                    if (shelfForMenu != null) {
                         DropdownMenuItem(
                             onClick = {
                                 // Show confirmation dialog
-                                shelfToRemove = shelves[selectedTab - 1]
+                                shelfToRemove = shelfForMenu
                                 showConfirmDialog = true
                                 dropdownMenuExpanded = false
                             },
@@ -242,7 +238,7 @@ fun CustomTopAppBar(
                                     Text(
                                         stringResource(
                                             R.string.remove_shelf,
-                                            shelves[selectedTab - 1].name
+                                            shelfForMenu.name
                                         ),
                                         color = MaterialTheme.colorScheme.error
                                     )
@@ -263,9 +259,14 @@ fun CustomTopAppBar(
             }
         },
         navigationIcon = {
-//            IconButton(onClick =  openDrawer ) {
-//                Icon(Icons.Default.Menu, contentDescription = "Menu")
-//            }
+            if (selectionMode && selectedTabRow == 1) {
+                IconButton(onClick = { viewModel.clearBookSelection() }) {
+                    Icon(
+                        imageVector = Icons.Default.Close,
+                        contentDescription = stringResource(R.string.cd_exit_selection_mode),
+                    )
+                }
+            }
         },
     )
 

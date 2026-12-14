@@ -5,6 +5,7 @@ import android.net.Uri
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
@@ -16,6 +17,7 @@ import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.slideOutVertically
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.detectTapGestures
@@ -35,19 +37,16 @@ import androidx.compose.foundation.layout.wrapContentHeight
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.rounded.MenuBook
-import androidx.compose.material.icons.filled.Home
-import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.outlined.ErrorOutline
+import androidx.compose.material.icons.outlined.QueryStats
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.NavigationBar
-import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Snackbar
 import androidx.compose.material3.SnackbarHost
@@ -76,7 +75,7 @@ import androidx.compose.ui.platform.LocalClipboard
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Popup
@@ -93,6 +92,8 @@ import com.wxn.reader.navigation.buildReaderRoute
 import com.wxn.reader.navigation.navigateToScreen
 import com.wxn.reader.presentation.home.components.CustomSearchBar
 import com.wxn.reader.presentation.home.components.DeleteConfirmDialog
+import com.wxn.reader.presentation.home.components.FloatingPillNavigationBar
+import com.wxn.reader.presentation.home.components.LibraryOptionsTab
 import com.wxn.reader.presentation.home.components.SelectionFabMenu
 import com.wxn.reader.presentation.home.components.ShelfPickerDialog
 import com.wxn.reader.presentation.home.components.CustomTopAppBar
@@ -101,6 +102,7 @@ import com.wxn.reader.presentation.home.components.HomeFloatingActionButton
 import com.wxn.reader.presentation.home.components.ImportOverlay
 import com.wxn.reader.presentation.home.overview.HomeOverviewPanel
 import com.wxn.reader.presentation.home.states.ImportProgressState
+import com.wxn.reader.ui.theme.M3Motion
 import kotlinx.coroutines.delay
 import com.wxn.reader.util.PurchaseHelper
 
@@ -396,8 +398,6 @@ fun HomeScreen(
     val selectedBooks by viewModel.selectedBooks.collectAsStateWithLifecycle()
     val selectionMode by viewModel.selectionMode.collectAsStateWithLifecycle()
 
-    var showLayoutModal by viewModel.showLayoutModal
-    var showSortModal by viewModel.showSortModal
     var showMetadataModal by viewModel.showMetadataModal
 
     var showSelectDirectoryDialog by remember { mutableStateOf(false) }
@@ -493,7 +493,25 @@ fun HomeScreen(
                     if (selectedTabRow == 0) {
                         AppTopAppBar(
                             modifier = Modifier.fillMaxWidth(),
-                            title = { Text(stringResource(R.string.home)) }
+                            title = {
+                                Text(
+                                    text = stringResource(R.string.home),
+                                    style = MaterialTheme.typography.headlineSmall,
+                                    fontWeight = FontWeight.Bold,
+                                )
+                            },
+                            actions = {
+                                IconButton(
+                                    onClick = {
+                                        navController.navigate(Screens.StatisticsScreen.route)
+                                    }
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Outlined.QueryStats,
+                                        contentDescription = stringResource(R.string.statistics),
+                                    )
+                                }
+                            },
                         )
                     } else {
                         AnimatedVisibility(
@@ -529,8 +547,12 @@ fun HomeScreen(
                                     viewModel.selectAllBooks(books)
                                 },
                                 appPreferences = appPreferences!!,
-                                toggleLayoutModal = { showLayoutModal = true },
-                                toggleSortFilterModal = { showSortModal = true },
+                                toggleLayoutModal = {
+                                    viewModel.openLibraryOptions(LibraryOptionsTab.LAYOUT)
+                                },
+                                toggleSortFilterModal = {
+                                    viewModel.openLibraryOptions(LibraryOptionsTab.FILTER)
+                                },
                                 totalBooks = books.size,
                                 currentShelfBookCount = booksInShelf.size,
                                 toggleSearchMode = {
@@ -542,43 +564,23 @@ fun HomeScreen(
                 },
                 bottomBar = {
                     AnimatedVisibility(
-                        visible = !selectionMode,
+                        visible = !selectionMode && selectedTabRow >= 0,
                         enter = fadeIn() + slideInVertically(initialOffsetY = { it }),
                         exit = fadeOut() + slideOutVertically(targetOffsetY = { it }),
                     ) {
-                        NavigationBar(
-                            containerColor = MaterialTheme.colorScheme.surfaceContainer
-                        ) {
-                            NavigationBarItem(
-                                icon = { Icon(Icons.Default.Home, contentDescription = null) },
-                                label = { Text(
-                                    stringResource(R.string.home),
-                                    textAlign = TextAlign.Center
-                                ) },
-                                selected = selectedTabRow == 0,
-                                onClick = { viewModel.updateCurrentTabRow(0) }
-                            )
-                            NavigationBarItem(
-                                icon = { Icon(Icons.AutoMirrored.Rounded.MenuBook, contentDescription = null) },
-                                label = { Text(stringResource(R.string.library),
-                                    textAlign = TextAlign.Center)
-                                        },
-                                selected = selectedTabRow == 1,
-                                onClick = { viewModel.updateCurrentTabRow(1) }
-                            )
-                            NavigationBarItem(
-                                icon = {
-                                    Icon(Icons.Default.Person, contentDescription = null)
-                                },
-                                label = { Text(stringResource(R.string.mine),
-                                    textAlign = TextAlign.Center)
-                                        },
-                                selected = selectedTabRow == 2,
-                                onClick = { viewModel.updateCurrentTabRow(2) }
-                            )
-                        }
+                        FloatingPillNavigationBar(
+                            selectedTabRow = selectedTabRow,
+                            onTabSelected = { tabIndex ->
+                                viewModel.updateCurrentTabRow(tabIndex)
+                            },
+                            onLibrarySwipeUp = {
+                                if (selectedTabRow != 1) {
+                                    viewModel.updateCurrentTabRow(1)
+                                }
+                                viewModel.openLibraryOptions(LibraryOptionsTab.SORT)
+                            },
+                        )
                     }
-
                 },
                 floatingActionButton = {
                     if (selectedTabRow == 1) {
@@ -684,40 +686,72 @@ fun HomeScreen(
                         ) {
                             CircularProgressIndicator()
                         }
-                    } else if (selectedTabRow == 0) {
-                        var isBookOpen by rememberSaveable { mutableStateOf(false) }
-                        LaunchedEffect(isBookOpen) {
-                            if (isBookOpen) {
-                                delay(500)
-                                isBookOpen = false
+                    } else {
+                        AnimatedContent(
+                            targetState = selectedTabRow,
+                            transitionSpec = {
+                                val forward = targetState > initialState
+                                (slideInHorizontally(
+                                    animationSpec = tween(
+                                        durationMillis = M3Motion.Duration.MEDIUM,
+                                        easing = M3Motion.EmphasizedDecelerate,
+                                    ),
+                                    initialOffsetX = { fullWidth ->
+                                        if (forward) fullWidth else -fullWidth
+                                    },
+                                ) + fadeIn(
+                                    animationSpec = tween(durationMillis = M3Motion.Duration.MEDIUM)
+                                )) togetherWith (slideOutHorizontally(
+                                    animationSpec = tween(
+                                        durationMillis = M3Motion.Duration.MEDIUM,
+                                        easing = M3Motion.EmphasizedDecelerate,
+                                    ),
+                                    targetOffsetX = { fullWidth ->
+                                        if (forward) -fullWidth else fullWidth
+                                    },
+                                ) + fadeOut(
+                                    animationSpec = tween(durationMillis = M3Motion.Duration.SHORT)
+                                ))
+                            },
+                            label = "homeTabSlideTransition",
+                        ) { tabRow ->
+                            when (tabRow) {
+                                0 -> {
+                                    var isBookOpen by rememberSaveable { mutableStateOf(false) }
+                                    LaunchedEffect(isBookOpen) {
+                                        if (isBookOpen) {
+                                            delay(500)
+                                            isBookOpen = false
+                                        }
+                                    }
+                                    HomeOverviewPanel(
+                                        contentPadding = innerPadding,
+                                        onOpenBook = { book ->
+                                            if (!isBookOpen && viewModel.openBookWithAccessCheck(book)) {
+                                                isBookOpen = true
+                                                val route = buildReaderRoute(
+                                                    book.id,
+                                                    book.fileType,
+                                                    book.filePath,
+                                                    book.coverImage,
+                                                    title = book.title,
+                                                    author = book.author,
+                                                )
+                                                navController.navigate(route)
+                                            }
+                                        },
+                                        onImportClick = {
+                                            viewModel.updateCurrentTabRow(1)
+                                        },
+                                        onNavigateToStatistics = {
+                                            navController.navigate(Screens.StatisticsScreen.route)
+                                        },
+                                    )
+                                }
+                                1 -> HomeShelfsPanel(innerPadding, pagerState, viewModel)
+                                2 -> HomeMinePanel(innerPadding, viewModel)
                             }
                         }
-                        HomeOverviewPanel(
-                            contentPadding = innerPadding,
-                            onOpenBook = { book ->
-                                if (!isBookOpen && viewModel.openBookWithAccessCheck(book)) {
-                                    isBookOpen = true
-                                    val route = buildReaderRoute(book.id,
-                                        book.fileType,
-                                        book.filePath,
-                                        book.coverImage,
-                                        title = book.title,
-                                        author = book.author,
-                                    )
-                                    navController.navigate(route)
-                                }
-                            },
-                            onImportClick = {
-                                viewModel.updateCurrentTabRow(1)
-                            },
-                            onNavigateToStatistics = {
-                                navController.navigate(Screens.StatisticsScreen.route)
-                            },
-                        )
-                    } else if (selectedTabRow == 1) {
-                        HomeShelfsPanel(innerPadding, pagerState, viewModel)
-                    } else if (selectedTabRow == 2) {
-                        HomeMinePanel(innerPadding, viewModel)
                     }
                     val scrimAlpha by animateFloatAsState(
                         targetValue = if (fabExpanded) 0.4f else 0f,
@@ -747,7 +781,7 @@ fun HomeScreen(
                 modifier = Modifier
                     .align(Alignment.BottomCenter)
                     .navigationBarsPadding()
-                    .padding(bottom = 88.dp)  // Bottom navigation的高度 + 8dp的间隔
+                    .padding(bottom = 96.dp) // 悬浮胶囊高度 + 间距
             ) { data ->
                 Snackbar(
                     action = {

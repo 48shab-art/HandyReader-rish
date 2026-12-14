@@ -7,6 +7,8 @@ import androidx.compose.animation.slideInVertically
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.calculateEndPadding
+import androidx.compose.foundation.layout.calculateStartPadding
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
@@ -20,7 +22,10 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.navigation.NavHostController
 import com.wxn.base.bean.Book
@@ -30,9 +35,8 @@ import com.wxn.reader.navigation.LocalNavController
 import com.wxn.reader.navigation.buildReaderRoute
 import com.wxn.reader.presentation.bookDetails.components.EditMetadataModal
 import com.wxn.reader.presentation.home.components.GridLayout
-import com.wxn.reader.presentation.home.components.LayoutModal
+import com.wxn.reader.presentation.home.components.LibraryOptionsModal
 import com.wxn.reader.presentation.home.components.ListLayout
-import com.wxn.reader.presentation.home.components.SortFilterModal
 import com.wxn.reader.presentation.sharedComponents.Shelves
 import com.wxn.reader.presentation.sharedComponents.dialogs.AddShelfDialog
 
@@ -49,18 +53,24 @@ fun HomeShelfsPanel(
     val selectedBooks by viewModel.selectedBooks.collectAsStateWithLifecycle()
     val appPreferences by viewModel.appPreferences.collectAsStateWithLifecycle()
 
-    var showLayoutModal by viewModel.showLayoutModal
-    var showSortModal by viewModel.showSortModal
+    var showLibraryOptionsModal by viewModel.showLibraryOptionsModal
+    val libraryOptionsInitialTab by viewModel.libraryOptionsInitialTab
     var showMetadataModal by viewModel.showMetadataModal
 
     var showAddShelfDialog by remember { mutableStateOf(false) }
     var newShelfName by remember { mutableStateOf("") }
 
     if (appPreferences != null) {
+        val layoutDirection = LocalLayoutDirection.current
+        val bottomInsetPadding = innerPadding.calculateBottomPadding()
         Column(
             modifier = Modifier
                 .fillMaxSize()
-                .padding(innerPadding)
+                .padding(
+                    start = innerPadding.calculateStartPadding(layoutDirection),
+                    top = innerPadding.calculateTopPadding(),
+                    end = innerPadding.calculateEndPadding(layoutDirection),
+                )
         ) {
             Shelves(
                 appPreferences = appPreferences!!,
@@ -87,7 +97,10 @@ fun HomeShelfsPanel(
                     Column {
                         when (index) {
                             else -> {
-                                HomeMainPanel(viewModel)
+                                HomeMainPanel(
+                                    viewModel = viewModel,
+                                    bottomPadding = bottomInsetPadding,
+                                )
                             }
                         }
                     }
@@ -95,18 +108,12 @@ fun HomeShelfsPanel(
             }
         }
 
-        if (showLayoutModal) {
-            LayoutModal(
+        if (showLibraryOptionsModal) {
+            LibraryOptionsModal(
                 appPreferences = appPreferences!!,
                 viewModel = viewModel,
-                onDismiss = { showLayoutModal = false },
-            )
-        }
-        if (showSortModal) {
-            SortFilterModal(
-                appPreferences = appPreferences!!,
-                viewModel = viewModel,
-                onDismiss = { showSortModal = false },
+                initialTab = libraryOptionsInitialTab,
+                onDismiss = { showLibraryOptionsModal = false },
             )
         }
         var fullBookForEdit by remember { mutableStateOf<Book?>(null) }
@@ -145,7 +152,10 @@ fun HomeShelfsPanel(
 }
 
 @Composable
-fun HomeMainPanel(viewModel: HomeViewModel) {
+fun HomeMainPanel(
+    viewModel: HomeViewModel,
+    bottomPadding: Dp = 0.dp,
+) {
     val appPreferences by viewModel.appPreferences.collectAsStateWithLifecycle()
     val selectionMode by viewModel.selectionMode.collectAsStateWithLifecycle()
     val isAddingBooks by viewModel.isAddingBooks.collectAsStateWithLifecycle()
@@ -204,6 +214,7 @@ fun HomeMainPanel(viewModel: HomeViewModel) {
                     isLoading = isAddingBooks,
                     appPreferences = appPreferences!!,
                     openBook = ::openBook,
+                    bottomPadding = bottomPadding,
                 )
             }
         } else {
@@ -222,7 +233,8 @@ fun HomeMainPanel(viewModel: HomeViewModel) {
                     viewModel = viewModel,
                     isLoading = isAddingBooks,
                     appPreferences = appPreferences!!,
-                    openBook = ::openBook
+                    openBook = ::openBook,
+                    bottomPadding = bottomPadding,
                 )
             }
         }

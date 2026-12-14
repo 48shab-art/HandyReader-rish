@@ -1050,4 +1050,8 @@
     <string name="update_error_server">Update service is temporarily unavailable. Try again later</string>
     <string name="update_unsupported_abi">In-app updates aren\'t supported on this device architecture. Please download the latest version from our website</string>
     <string name="update_download_started">Download started. Tap the notification when it finishes to install</string>
+    <string name="layout_tab">Layout</string>
+    <string name="cd_library_options">Library options</string>
+    <string name="mine_section_preferences">Preferences</string>
+    <string name="mine_section_support">Support &amp; Info</string>
 </resources>

@@ -1,0 +1,38 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+
+    <!-- Top book: spine on left, open right (within 66dp safe zone: x=24..84, y=24..84) -->
+    <path
+        android:fillColor="#FF000000"
+        android:pathData="M80,24 L33,24 A9,9 0 0,0 33,42 L80,42 A2.2,2.2 0 0,0 80,37.6 L33,37.6 A4.6,4.6 0 0,1 33,28.4 L80,28.4 A2.2,2.2 0 0,0 80,24 Z" />
+
+    <!-- Middle book: spine on right, open left, with knockout gap for bookmark ribbon -->
+    <path
+        android:fillColor="#FF000000"
+        android:pathData="M28,45 L75,45 A9,9 0 0,1 75,63 L68.6,63 L68.6,58.6 L75,58.6 A4.6,4.6 0 0,0 75,49.4 L28,49.4 A2.2,2.2 0 0,1 28,45 Z" />
+    <path
+        android:fillColor="#FF000000"
+        android:pathData="M28,58.6 L58.4,58.6 L58.4,63 L28,63 A2.2,2.2 0 0,1 28,58.6 Z" />
+
+    <!-- Middle book page line -->
+    <path
+        android:fillColor="#FF000000"
+        android:pathData="M34.3,52.7 L73,52.7 A1.3,1.3 0 0,1 73,55.3 L34.3,55.3 A1.3,1.3 0 0,1 34.3,52.7 Z" />
+
+    <!-- Hanging bookmark ribbon -->
+    <path
+        android:fillColor="#FF000000"
+        android:pathData="M60,55.3 L67,55.3 L67,73.5 L63.5,70.2 L60,73.5 Z" />
+
+    <!-- Bottom book: spine on left, open right, with knockout gap for bookmark ribbon -->
+    <path
+        android:fillColor="#FF000000"
+        android:pathData="M58.4,66 L33,66 A9,9 0 0,0 33,84 L80,84 A2.2,2.2 0 0,0 80,79.6 L33,79.6 A4.6,4.6 0 0,1 33,70.4 L58.4,70.4 Z" />
+    <path
+        android:fillColor="#FF000000"
+        android:pathData="M68.6,66 L80,66 A2.2,2.2 0 0,1 80,70.4 L68.6,70.4 Z" />
+</vector>

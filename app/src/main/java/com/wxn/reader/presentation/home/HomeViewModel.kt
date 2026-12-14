@@ -36,6 +36,7 @@ import com.wxn.reader.domain.use_case.shelves.RemoveBooksFromShelfUseCase
 import com.wxn.reader.domain.use_case.shelves.RemoveShelfUseCase
 import com.wxn.reader.navigation.buildReaderRoute
 import androidx.compose.material3.SnackbarDuration
+import com.wxn.reader.presentation.home.components.LibraryOptionsTab
 import com.wxn.reader.presentation.home.states.ImportProgressState
 import com.wxn.reader.ui.theme.stringResource
 import com.wxn.reader.util.DocumentUtil
@@ -175,9 +176,14 @@ class HomeViewModel
     private val _showFabGuide = MutableStateFlow<Boolean?>(null)
     val showFabGuide: StateFlow<Boolean?> = _showFabGuide.asStateFlow()
 
-    var showLayoutModal = mutableStateOf(false)
-    var showSortModal = mutableStateOf(false)
+    var showLibraryOptionsModal = mutableStateOf(false)
+    var libraryOptionsInitialTab = mutableStateOf(LibraryOptionsTab.SORT)
     var showMetadataModal = mutableStateOf(false)
+
+    fun openLibraryOptions(tab: LibraryOptionsTab = LibraryOptionsTab.SORT) {
+        libraryOptionsInitialTab.value = tab
+        showLibraryOptionsModal.value = true
+    }
 
     private val _reselectBookId = MutableStateFlow<Long?>(null)
     val reselectBookId: StateFlow<Long?> = _reselectBookId.asStateFlow()
