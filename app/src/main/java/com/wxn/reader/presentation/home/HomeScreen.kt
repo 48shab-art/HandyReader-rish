@@ -781,7 +781,7 @@ fun HomeScreen(
                 modifier = Modifier
                     .align(Alignment.BottomCenter)
                     .navigationBarsPadding()
-                    .padding(bottom = 96.dp) // 悬浮胶囊高度 + 间距
+                    .padding(bottom = 110.dp) // 悬浮胶囊高度 + 间距
             ) { data ->
                 Snackbar(
                     action = {

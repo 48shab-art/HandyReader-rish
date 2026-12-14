@@ -47,6 +47,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
@@ -59,6 +60,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.wxn.reader.R
 
 private data class FloatingNavTab(
@@ -108,11 +110,13 @@ fun FloatingPillNavigationBar(
         )
     }
 
+    val isLightTheme = MaterialTheme.colorScheme.surface.luminance() > 0.5f
+
     Box(
         modifier = modifier
             .fillMaxWidth()
             .navigationBarsPadding()
-            .padding(horizontal = 24.dp, vertical = 14.dp),
+            .padding(horizontal = 16.dp, vertical = 14.dp),
         contentAlignment = Alignment.Center,
     ) {
         Surface(
@@ -122,25 +126,28 @@ fun FloatingPillNavigationBar(
             shadowElevation = 10.dp,
             border = BorderStroke(
                 width = 1.dp,
-                color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f),
+                color = MaterialTheme.colorScheme.outlineVariant.copy(
+                    alpha = if (isLightTheme) 0.55f else 0.35f
+                ),
             ),
         ) {
             Row(
                 modifier = Modifier
-                    .padding(horizontal = 6.dp, vertical = 6.dp)
+                    .padding(horizontal = 10.dp, vertical = 8.dp)
                     .animateContentSize(
                         animationSpec = spring(
                             dampingRatio = Spring.DampingRatioMediumBouncy,
                             stiffness = Spring.StiffnessMediumLow,
                         )
                     ),
-                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 tabs.forEach { tab ->
                     FloatingPillTabItem(
                         tab = tab,
                         isSelected = selectedTabRow == tab.index,
+                        isLightTheme = isLightTheme,
                         extraAccessibilityLabel = if (tab.index == 1) libraryOptionsCd else null,
                         onClick = { onTabSelected(tab.index) },
                         onSwipeUp = if (tab.index == 1) onLibrarySwipeUp else null,
@@ -155,6 +162,7 @@ fun FloatingPillNavigationBar(
 private fun FloatingPillTabItem(
     tab: FloatingNavTab,
     isSelected: Boolean,
+    isLightTheme: Boolean,
     extraAccessibilityLabel: String?,
     onClick: () -> Unit,
     onSwipeUp: (() -> Unit)?,
@@ -174,7 +182,11 @@ private fun FloatingPillTabItem(
 
     val containerColor by animateColorAsState(
         targetValue = if (isSelected) {
-            MaterialTheme.colorScheme.primaryContainer
+            if (isLightTheme) {
+                MaterialTheme.colorScheme.primary
+            } else {
+                MaterialTheme.colorScheme.primaryContainer
+            }
         } else {
             Color.Transparent
         },
@@ -184,7 +196,11 @@ private fun FloatingPillTabItem(
 
     val contentColor by animateColorAsState(
         targetValue = if (isSelected) {
-            MaterialTheme.colorScheme.onPrimaryContainer
+            if (isLightTheme) {
+                MaterialTheme.colorScheme.onPrimary
+            } else {
+                MaterialTheme.colorScheme.onPrimaryContainer
+            }
         } else {
             MaterialTheme.colorScheme.onSurfaceVariant
         },
@@ -245,7 +261,7 @@ private fun FloatingPillTabItem(
             .graphicsLayer {
                 translationY = animatedDragY
             }
-            .height(44.dp)
+            .height(54.dp)
             .clip(CircleShape)
             .selectable(
                 selected = isSelected,
@@ -262,7 +278,7 @@ private fun FloatingPillTabItem(
     ) {
         Row(
             modifier = Modifier
-                .padding(horizontal = if (isSelected) 18.dp else 14.dp)
+                .padding(horizontal = if (isSelected) 22.dp else 16.dp)
                 .animateContentSize(
                     animationSpec = spring(
                         dampingRatio = Spring.DampingRatioMediumBouncy,
@@ -277,7 +293,7 @@ private fun FloatingPillTabItem(
                 contentDescription = null,
                 tint = contentColor,
                 modifier = Modifier
-                    .size(22.dp)
+                    .size(26.dp)
                     .graphicsLayer {
                         scaleX = iconScale
                         scaleY = iconScale
@@ -298,11 +314,13 @@ private fun FloatingPillTabItem(
                 ),
             ) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    Spacer(modifier = Modifier.width(8.dp))
+                    Spacer(modifier = Modifier.width(10.dp))
                     Text(
                         text = tab.label,
-                        style = MaterialTheme.typography.labelLarge,
-                        fontWeight = FontWeight.SemiBold,
+                        style = MaterialTheme.typography.labelLarge.copy(
+                            fontSize = 14.sp,
+                            fontWeight = FontWeight.SemiBold,
+                        ),
                         maxLines = 1,
                         softWrap = false,
                         overflow = TextOverflow.Ellipsis,

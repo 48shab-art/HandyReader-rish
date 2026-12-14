@@ -2,8 +2,11 @@ package com.wxn.reader.presentation.home.overview
 
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.calculateEndPadding
 import androidx.compose.foundation.layout.calculateStartPadding
+import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -32,13 +35,16 @@ fun HomeOverviewPanel(
     val recentToggle by viewModel.recentToggle.collectAsStateWithLifecycle()
     val heatmapData by viewModel.heatmapData.collectAsStateWithLifecycle()
     val layoutDirection = LocalLayoutDirection.current
+    val navBarBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
+    val bottomContentPadding = (contentPadding.calculateBottomPadding() + 16.dp)
+        .coerceAtLeast(110.dp + navBarBottom)
 
     LazyColumn(
         contentPadding = PaddingValues(
             start = contentPadding.calculateStartPadding(layoutDirection),
             top = contentPadding.calculateTopPadding() + 12.dp,
             end = contentPadding.calculateEndPadding(layoutDirection),
-            bottom = contentPadding.calculateBottomPadding() + 20.dp,
+            bottom = bottomContentPadding,
         ),
         verticalArrangement = Arrangement.spacedBy(16.dp),
     ) {
