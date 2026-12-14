@@ -36,6 +36,8 @@ import com.wxn.base.util.launchIO
 import com.wxn.base.util.launchMain
 import com.wxn.bookparser.BookParserEngine
 import com.wxn.bookparser.TextParser
+import com.wxn.bookparser.domain.file.BookCacheManager
+import com.wxn.bookparser.parser.txt.TxtCharsetDetector
 import com.wxn.bookread.data.model.InfoBarSlots
 import com.wxn.bookread.data.model.InfoBarSpec
 import com.wxn.bookread.data.model.config.ConfigReadingProgression
@@ -61,6 +63,7 @@ import com.wxn.reader.presentation.mainReader.autoread.AutoReadViewPolicy
 import com.wxn.reader.presentation.mainReader.autoread.FabDockUiState
 import com.wxn.reader.BookApplication
 import com.wxn.reader.R
+import com.wxn.reader.data.dto.FileType
 import com.wxn.reader.data.dto.PerBookMetaEntity
 import com.wxn.reader.data.dto.ReadingStatus
 import com.wxn.reader.data.model.AppPreferences
@@ -173,6 +176,17 @@ import com.wxn.reader.ui.theme.ReaderThemePresets
 
 enum class SearchSheetState { HIDDEN, EXPANDED, MINIMIZED }
 
+data class QuickEditUiState(
+    val isVisible: Boolean = false,
+    val isLoading: Boolean = false,
+    val isSaving: Boolean = false,
+    val bookTitle: String = "",
+    val fileExtension: String = "md",
+    val initialText: String = "",
+    val initialCursorOffset: Int = 0,
+    val charsetName: String = "UTF-8",
+)
+
 @HiltViewModel
 @Stable
 class MainReadViewModel @Inject constructor(
@@ -246,6 +260,7 @@ class MainReadViewModel @Inject constructor(
     // ★ v12 TXT 统一字节偏移方案（plan-txt-unify-byte-offset.md §3.3.4.2 / §3.5.1）：
     // 用于在 replaceChaptersByBookIdUseCase 后回填 BookEntity.txtCharset。
     private val txtBookMetaStore: com.wxn.bookparser.parser.txt.TxtBookMetaStore,
+    private val txtCharsetDetector: TxtCharsetDetector,
 
     savedStateHandle: SavedStateHandle,
 ) : AndroidViewModel(context), PageViewController.OnClickListener {
@@ -1094,6 +1109,9 @@ class MainReadViewModel @Inject constructor(
     /** 自动阅读 FAB 首次引导（第二轮 P3）：初值由偏好决定；隐藏仅经 dismissAutoReadFabGuide（用户处置） */
     private val _showAutoReadFabGuide = MutableStateFlow(false)
     val showAutoReadFabGuide: StateFlow<Boolean> = _showAutoReadFabGuide.asStateFlow()
+
+    private val _quickEditState = MutableStateFlow(QuickEditUiState())
+    val quickEditState: StateFlow<QuickEditUiState> = _quickEditState.asStateFlow()
 
     data class NavigationLoadingState(
         val isLoading: Boolean = false,
@@ -4615,6 +4633,312 @@ class MainReadViewModel @Inject constructor(
 
     fun updateBrightnessFromSystem(value: Float) {
         _brightness.value = value.coerceIn(0.0f, 1.0f)
+    }
+
+    // ==================== In-App Markdown / TXT Quick Edit (Pass 3.3) ====================
+
+    fun openQuickEdit() {
+        val currentBook = _book.value ?: return
+        val fileType = FileType.stringToFileType(currentBook.fileType)
+        val ext = when (fileType) {
+            FileType.MD -> "md"
+            FileType.TXT -> "txt"
+            else -> currentBook.filePath.substringAfterLast('.', "").substringBefore('?').lowercase()
+        }
+        if (ext != "md" && ext != "txt") return
+
+        hideMenu()
+        stopAutoReadInternal()
+        if (_ttsPlayStatus.value.isPlaying) {
+            pauseTtsPlaying()
+        }
+
+        val currentProgression = _readProgression.value.coerceIn(0.0, 1.0)
+        val currentPageSnippet = pageController.currentPage()?.text
+            ?.lineSequence()
+            ?.map { it.trim() }
+            ?.firstOrNull { it.length >= 8 }
+            ?.take(36)
+
+        _quickEditState.value = QuickEditUiState(
+            isVisible = true,
+            isLoading = true,
+            bookTitle = currentBook.title,
+            fileExtension = ext,
+        )
+
+        viewModelScope.launchIO {
+            try {
+                val uri = resolveBookUri(currentBook.filePath)
+                val bytes = readBytesFromUri(uri)
+                val resolvedCharsetName = resolveQuickEditCharset(currentBook.id, ext, bytes)
+                val charset = runCatching { java.nio.charset.Charset.forName(resolvedCharsetName) }
+                    .getOrDefault(Charsets.UTF_8)
+                val rawText = String(bytes, charset)
+                val initialOffset = findQuickEditInitialOffset(
+                    rawText = rawText,
+                    progression = currentProgression,
+                    snippet = currentPageSnippet,
+                )
+                _quickEditState.value = QuickEditUiState(
+                    isVisible = true,
+                    isLoading = false,
+                    isSaving = false,
+                    bookTitle = currentBook.title,
+                    fileExtension = ext,
+                    initialText = rawText,
+                    initialCursorOffset = initialOffset,
+                    charsetName = charset.name(),
+                )
+            } catch (e: Exception) {
+                Logger.e("MainReadViewModel::openQuickEdit failed: ${e.message}", e)
+                _quickEditState.value = QuickEditUiState()
+                withContext(Dispatchers.Main) {
+                    ToastUtil.show(R.string.quick_edit_load_failed)
+                }
+            }
+        }
+    }
+
+    fun closeQuickEdit() {
+        if (_quickEditState.value.isSaving) return
+        _quickEditState.value = QuickEditUiState()
+    }
+
+    fun saveQuickEditAndReload(updatedText: String) {
+        val state = _quickEditState.value
+        if (!state.isVisible || state.isSaving) return
+        val currentBook = _book.value ?: return
+
+        _quickEditState.value = state.copy(isSaving = true)
+
+        viewModelScope.launchIO {
+            try {
+                val uri = resolveBookUri(currentBook.filePath)
+                val preferredCharset = runCatching { java.nio.charset.Charset.forName(state.charsetName) }
+                    .getOrDefault(Charsets.UTF_8)
+                val canEncodePreferred = runCatching {
+                    preferredCharset.newEncoder().canEncode(updatedText)
+                }.getOrDefault(false)
+                val targetCharset = if (canEncodePreferred) preferredCharset else Charsets.UTF_8
+                val encodedBytes = updatedText.toByteArray(targetCharset)
+
+                writeBytesToUri(uri, encodedBytes)
+
+                // Preserve current reading progress & DB book identity across in-place reload.
+                val savedScrollIndex = pageController.durChapterIndex.coerceAtLeast(0)
+                val savedScrollOffset = pageController.durPageIndex.coerceAtLeast(0)
+                val savedProgress = (_readProgression.value * 100.0).toFloat().coerceIn(0f, 100f)
+
+                if (state.fileExtension == "txt" && targetCharset.name() != state.charsetName) {
+                    runCatching { txtBookMetaStore.updateCharset(currentBook.id, targetCharset.name()) }
+                }
+
+                // Clear old parser & cached file entries so reload reads fresh content even if byte length matches.
+                runCatching { BookHelper.closeBook(context, currentBook, textParser) }
+                BookCacheManager.getInstance()?.invalidateByUri(currentBook.filePath)
+
+                val reparsed = runCatching {
+                    BookHelper.getChapters(context, currentBook.id, currentBook.filePath, textParser)
+                }.getOrNull().orEmpty()
+
+                if (reparsed.isNotEmpty()) {
+                    allChapters.clear()
+                    allChapters.addAll(reparsed)
+                    _showOutChapters.value = reparsed.filter { !it.chapterName.isEmpty() }
+                    runCatching { replaceChaptersByBookIdUseCase(currentBook.id, reparsed) }
+                    if (state.fileExtension == "txt") {
+                        textParser.lastScanCharsetName(currentBook.id)?.let { detectedCharset ->
+                            runCatching { txtBookMetaStore.updateCharset(currentBook.id, detectedCharset) }
+                        }
+                    }
+                }
+
+                val maxChapterIdx = (allChapters.size - 1).coerceAtLeast(0)
+                val restoredChapterIndex = savedScrollIndex.coerceIn(0, maxChapterIdx)
+                val restoredPageIndex = if (restoredChapterIndex == savedScrollIndex) savedScrollOffset else 0
+
+                val freshBook = getBookByIdUseCase(currentBook.id) ?: currentBook
+                val updatedBook = freshBook.copy(
+                    scrollIndex = restoredChapterIndex,
+                    scrollOffset = restoredPageIndex,
+                    progress = savedProgress,
+                )
+                pageController.updateProgressFieldsUseCase(
+                    bookId = updatedBook.id,
+                    lastOpened = System.currentTimeMillis(),
+                    scrollIndex = restoredChapterIndex,
+                    scrollOffset = restoredPageIndex,
+                    progress = savedProgress,
+                )
+                _book.value = updatedBook
+
+                pageProvider.clear()
+                if (_readerPreferences.value.scroll == 6) {
+                    pageProvider.setPendingJump(restoredChapterIndex, restoredPageIndex)
+                }
+
+                pageControllerOwnerToken = pageController.resetBook(updatedBook) { success ->
+                    if (success) {
+                        _uiState.value = BookReaderUiState.LOAD_SUCCESS
+                        _readProgression.value = (savedProgress / 100.0).coerceIn(0.0, 1.0)
+                        _enableTts.value = !pageController.currentPage()?.text.isNullOrEmpty()
+                        loadChapterWords()
+                    } else {
+                        Logger.e("MainReadViewModel::saveQuickEditAndReload: reload failed")
+                    }
+                }
+
+                _quickEditState.value = QuickEditUiState()
+                withContext(Dispatchers.Main) {
+                    ToastUtil.show(R.string.quick_edit_saved)
+                }
+            } catch (se: SecurityException) {
+                Logger.e("MainReadViewModel::saveQuickEditAndReload permission denied: ${se.message}", se)
+                _quickEditState.value = _quickEditState.value.copy(isSaving = false)
+                withContext(Dispatchers.Main) {
+                    ToastUtil.show(R.string.quick_edit_save_permission_denied)
+                }
+            } catch (e: Exception) {
+                Logger.e("MainReadViewModel::saveQuickEditAndReload failed: ${e.message}", e)
+                _quickEditState.value = _quickEditState.value.copy(isSaving = false)
+                withContext(Dispatchers.Main) {
+                    ToastUtil.show(R.string.quick_edit_save_failed)
+                }
+            }
+        }
+    }
+
+    private fun resolveBookUri(filePath: String): Uri {
+        val parsed = Uri.parse(filePath)
+        return if (parsed.scheme.isNullOrEmpty() && filePath.startsWith("/")) {
+            Uri.fromFile(java.io.File(filePath))
+        } else {
+            parsed
+        }
+    }
+
+    private fun readBytesFromUri(uri: Uri): ByteArray {
+        return if (uri.scheme == "file") {
+            val path = uri.path ?: throw java.io.IOException("Missing file path")
+            java.io.File(path).readBytes()
+        } else {
+            context.contentResolver.openInputStream(uri)?.use { it.readBytes() }
+                ?: throw java.io.IOException("Unable to open InputStream for $uri")
+        }
+    }
+
+    private suspend fun resolveQuickEditCharset(bookId: Long, ext: String, bytes: ByteArray): String {
+        if (ext == "txt") {
+            val stored = runCatching { txtBookMetaStore.getCharset(bookId) }.getOrNull()
+            if (!stored.isNullOrEmpty()) return stored
+        }
+        val sample = if (bytes.size > 65536) bytes.copyOf(65536) else bytes
+        return runCatching { txtCharsetDetector.detect(sample).charsetName }
+            .getOrNull()
+            ?.takeIf { it.isNotBlank() }
+            ?: "UTF-8"
+    }
+
+    private fun findQuickEditInitialOffset(
+        rawText: String,
+        progression: Double,
+        snippet: String?,
+    ): Int {
+        if (rawText.isEmpty()) return 0
+        val estimated = (rawText.length * progression).toInt().coerceIn(0, rawText.length)
+        var target = estimated
+
+        if (!snippet.isNullOrBlank()) {
+            val windowStart = (estimated - 8000).coerceAtLeast(0)
+            val windowEnd = (estimated + 8000).coerceAtMost(rawText.length)
+            val windowMatch = rawText.indexOf(snippet, startIndex = windowStart)
+            if (windowMatch in windowStart..windowEnd) {
+                target = windowMatch
+            } else {
+                val globalMatch = rawText.indexOf(snippet)
+                if (globalMatch >= 0) {
+                    target = globalMatch
+                }
+            }
+        }
+
+        if (target > 0) {
+            val lineStart = rawText.lastIndexOf('\n', startIndex = (target - 1).coerceAtLeast(0)) + 1
+            if (target - lineStart in 0..120) {
+                target = lineStart
+            }
+        }
+        return target.coerceIn(0, rawText.length)
+    }
+
+    private fun writeBytesToUri(uri: Uri, bytes: ByteArray) {
+        if (uri.scheme == "file") {
+            val path = uri.path ?: throw java.io.IOException("Missing file path")
+            val file = java.io.File(path)
+            if (file.exists() && !file.canWrite()) {
+                throw SecurityException("File is not writable: $path")
+            }
+            java.io.FileOutputStream(file, false).use { out ->
+                out.write(bytes)
+                out.flush()
+                runCatching { out.fd.sync() }
+            }
+            return
+        }
+
+        // SAF / content:// URI: try "wt" (write+truncate) first; only fall back on provider mode mismatch,
+        // never swallowing SecurityException.
+        try {
+            val pfd = context.contentResolver.openFileDescriptor(uri, "wt")
+            if (pfd != null) {
+                pfd.use { descriptor ->
+                    java.io.FileOutputStream(descriptor.fileDescriptor).use { out ->
+                        out.write(bytes)
+                        out.flush()
+                        runCatching { out.fd.sync() }
+                    }
+                }
+                return
+            }
+        } catch (se: SecurityException) {
+            throw se
+        } catch (e: IllegalArgumentException) {
+            Logger.w("writeBytesToUri: 'wt' openFileDescriptor unsupported, trying fallback: ${e.message}")
+        } catch (e: UnsupportedOperationException) {
+            Logger.w("writeBytesToUri: 'wt' openFileDescriptor unsupported, trying fallback: ${e.message}")
+        }
+
+        try {
+            val pfdRw = context.contentResolver.openFileDescriptor(uri, "rw")
+            if (pfdRw != null) {
+                pfdRw.use { descriptor ->
+                    java.io.FileOutputStream(descriptor.fileDescriptor).use { out ->
+                        out.channel.truncate(0L)
+                        out.write(bytes)
+                        out.flush()
+                        runCatching { out.fd.sync() }
+                    }
+                }
+                return
+            }
+        } catch (se: SecurityException) {
+            throw se
+        } catch (e: IllegalArgumentException) {
+            Logger.w("writeBytesToUri: 'rw' openFileDescriptor unsupported, trying openOutputStream: ${e.message}")
+        } catch (e: UnsupportedOperationException) {
+            Logger.w("writeBytesToUri: 'rw' openFileDescriptor unsupported, trying openOutputStream: ${e.message}")
+        }
+
+        context.contentResolver.openOutputStream(uri, "wt")?.use { out ->
+            out.write(bytes)
+            out.flush()
+            return
+        } ?: context.contentResolver.openOutputStream(uri)?.use { out ->
+            out.write(bytes)
+            out.flush()
+            return
+        } ?: throw java.io.IOException("Unable to open OutputStream for $uri")
     }
 
 }

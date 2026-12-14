@@ -51,6 +51,7 @@ import com.wxn.reader.R
 import com.wxn.reader.navigation.LocalNavController
 import com.wxn.reader.navigation.navigateToHome
 import com.wxn.reader.presentation.bookReader.BookReaderUiState
+import com.wxn.reader.presentation.bookReader.components.QuickEditScreen
 import com.wxn.reader.presentation.sharedComponents.BookCover
 import com.wxn.reader.ui.theme.stringResource
 import com.wxn.reader.presentation.mainReader.autoread.AutoReadFab
@@ -83,13 +84,15 @@ fun MainReadScreen(viewModel: MainReadViewModel = hiltViewModel()) {
     val fabDock by viewModel.fabDock.collectAsStateWithLifecycle()
     val showAutoReadFabGuide by viewModel.showAutoReadFabGuide.collectAsStateWithLifecycle()
     val showTextToolbar by viewModel.showTextToolbar.collectAsStateWithLifecycle()
+    val quickEditState by viewModel.quickEditState.collectAsStateWithLifecycle()
+    val showQuickEdit = quickEditState.isVisible
     val autoReadActive = autoReadState.status != AutoReadStatus.IDLE
-    val showSystemBars by remember {
-        derivedStateOf { showMenu || showReaderUISettings || showReaderSettings }
+    val showSystemBars by remember(showMenu, showReaderUISettings, showReaderSettings, showQuickEdit) {
+        derivedStateOf { showMenu || showReaderUISettings || showReaderSettings || showQuickEdit }
     }
 
     // 自动阅读：弹层（菜单/设置面板/选择工具栏）任一打开即暂停，全部关闭恢复（方案 §7.5，审查 S2/G11）
-    val autoReadOverlayBlocking = showMenu || showReaderSettings || showReaderUISettings || showTextToolbar
+    val autoReadOverlayBlocking = showMenu || showReaderSettings || showReaderUISettings || showTextToolbar || showQuickEdit
     LaunchedEffect(autoReadOverlayBlocking, autoReadActive) {
         if (autoReadActive) viewModel.onAutoReadOverlay(pause = autoReadOverlayBlocking)
     }
@@ -110,7 +113,7 @@ fun MainReadScreen(viewModel: MainReadViewModel = hiltViewModel()) {
     // 自动阅读 Back 优先级（方案 §7.5）：弹窗/菜单/工具栏打开时由各自组件处理；裸 Running 拦截 = 退出自动阅读
     BackHandler(
         enabled = autoReadActive && !showAutoReadSheet && !showMenu &&
-                !showReaderSettings && !showReaderUISettings && !showTextToolbar
+                !showReaderSettings && !showReaderUISettings && !showTextToolbar && !showQuickEdit
     ) {
         viewModel.stopAutoReadByBack()
     }
@@ -148,7 +151,7 @@ fun MainReadScreen(viewModel: MainReadViewModel = hiltViewModel()) {
         // 自动阅读 FAB 层（真机验收第二轮 P2）：全屏容器不消费点击、不拦截触控，
         // 仅 FAB 本体可交互；位置/吸附由 VM 的 fabDock 状态驱动（拖拽/贴边吸附/形变动画）
         val autoReadFabVisible = autoReadActive && !showAutoReadSheet && !showMenu &&
-                !showReaderSettings && !showReaderUISettings && !showTextToolbar
+                !showReaderSettings && !showReaderUISettings && !showTextToolbar && !showQuickEdit
         Box(modifier = Modifier.fillMaxSize()) {
             AutoReadFab(
                 visible = autoReadFabVisible,
@@ -180,6 +183,12 @@ fun MainReadScreen(viewModel: MainReadViewModel = hiltViewModel()) {
                 onDismiss = { viewModel.dismissAutoReadSheet() }
             )
         }
+
+        QuickEditScreen(
+            state = quickEditState,
+            onSave = { updatedText -> viewModel.saveQuickEditAndReload(updatedText) },
+            onDismiss = { viewModel.closeQuickEdit() },
+        )
 
         AnimatedVisibility(
             visible = isLoading,

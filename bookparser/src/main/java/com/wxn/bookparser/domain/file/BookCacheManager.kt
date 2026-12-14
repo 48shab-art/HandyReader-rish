@@ -110,6 +110,24 @@ class BookCacheManager private constructor(val cacheDir: File) {
         return cacheDir.usableSpace >= minBytes
     }
 
+    /**
+     * Deletes any cached copy matching [uriString] so subsequent reads re-copy
+     * from the underlying file (e.g. after in-app editing).
+     */
+    fun invalidateByUri(uriString: String) {
+        val uriHash = Integer.toHexString(uriString.hashCode())
+        val marker = "_${uriHash}_"
+        cacheDir.listFiles()?.filter { it.isFile && it.name.contains(marker) }?.forEach { file ->
+            val size = parseSizeFromFileName(file.name) ?: file.length()
+            if (file.delete()) {
+                totalSize.addAndGet(-size)
+            }
+        }
+        if (totalSize.get() < 0) {
+            calibrateTotalSize()
+        }
+    }
+
     private fun evictIfNeeded() {
         val current = totalSize.get()
         if (current <= MAX_CACHE_SIZE) return

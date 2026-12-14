@@ -1062,4 +1062,18 @@
     <string name="cd_toggle_bookmark">Toggle bookmark</string>
     <string name="cd_previous_page">Previous page</string>
     <string name="cd_next_page">Next page</string>
+    <string name="quick_edit">Quick Edit</string>
+    <string name="quick_edit_chapter"># Chapter</string>
+    <string name="quick_edit_bold">**B**</string>
+    <string name="quick_edit_italic">*I*</string>
+    <string name="quick_edit_scene_break">---</string>
+    <string name="quick_edit_save">Save</string>
+    <string name="quick_edit_discard_title">Discard changes?</string>
+    <string name="quick_edit_discard_message">You have unsaved edits. Discard your changes and return to the reader?</string>
+    <string name="quick_edit_discard">Discard</string>
+    <string name="quick_edit_keep_editing">Keep Editing</string>
+    <string name="quick_edit_saved">Saved and reloaded</string>
+    <string name="quick_edit_load_failed">Could not load file for editing</string>
+    <string name="quick_edit_save_failed">Failed to save changes to file</string>
+    <string name="quick_edit_save_permission_denied">Cannot write to this file (read-only access)</string>
 </resources>

@@ -81,6 +81,7 @@ import com.wxn.bookread.ui.AutoReadTouchListener
 import com.wxn.bookread.ui.PageView
 import com.wxn.bookread.ui.TextPageFactory
 import com.wxn.reader.R
+import com.wxn.reader.data.dto.FileType
 import com.wxn.reader.navigation.LocalNavController
 import com.wxn.reader.navigation.Screens
 import com.wxn.reader.presentation.bookReader.BookReaderUiState
@@ -348,6 +349,18 @@ fun ReaderView(
 
             NavigationLoadingOverlay(visible = navigationLoading.isLoading)
 
+            val canQuickEdit = remember(book?.fileType, book?.filePath) {
+                book?.let { b ->
+                    val ft = FileType.stringToFileType(b.fileType)
+                    if (ft == FileType.MD || ft == FileType.TXT) {
+                        true
+                    } else {
+                        val ext = b.filePath.substringAfterLast('.', "").substringBefore('?').lowercase()
+                        ext == "md" || ext == "txt"
+                    }
+                } ?: false
+            }
+
             AnimatedVisibility(
                 visible = areToolbarsVisible,
                 enter = fadeIn() + slideInVertically(initialOffsetY = { -it }),
@@ -359,6 +372,8 @@ fun ReaderView(
                     book = book,
                     bookTitle = book?.title,
                     currentChapter = curChapterName,
+                    canEdit = canQuickEdit,
+                    onEditClick = { viewModel.openQuickEdit() },
                     bookmark = {
                         if (isBookmarked) {
                             viewModel.deleteBookmark()
