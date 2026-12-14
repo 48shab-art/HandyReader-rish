@@ -1,5 +1,6 @@
 package com.wxn.reader.presentation.bookReader.components.drawers
 
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
