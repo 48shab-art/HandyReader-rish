@@ -20,15 +20,12 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.Icon
-import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
@@ -42,6 +39,7 @@ import com.wxn.reader.data.dto.FileType.Companion.stringToFileType
 import com.wxn.reader.data.dto.ReadingStatus
 import com.wxn.reader.presentation.sharedComponents.BookCover
 import com.wxn.reader.presentation.statistics.components.formatReadingTimeShort
+import com.wxn.reader.ui.theme.WavyLinearProgressIndicator
 
 @Composable
 fun HeroReadingCard(
@@ -200,14 +198,14 @@ private fun HeroProgressSection(book: Book) {
         color = MaterialTheme.colorScheme.primary,
     )
     Spacer(Modifier.height(6.dp))
-    LinearProgressIndicator(
-        progress = { (book.progress / 100f).coerceIn(0f, 1f) },
-        strokeCap = StrokeCap.Round,
+    WavyLinearProgressIndicator(
+        progress = (book.progress / 100f).coerceIn(0f, 1f),
+        color = MaterialTheme.colorScheme.primary,
         trackColor = MaterialTheme.colorScheme.surfaceContainerHighest,
-        modifier = Modifier
-            .fillMaxWidth()
-            .height(6.dp)
-            .clip(CircleShape),
+        strokeWidth = 4.5.dp,
+        waveAmplitude = 2.2.dp,
+        inactiveTrackHeight = 8.dp,
+        modifier = Modifier.fillMaxWidth(),
     )
 }
 

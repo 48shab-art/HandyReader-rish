@@ -1,6 +1,7 @@
 package com.wxn.reader.ui.theme
 
 import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.Orientation
 import androidx.compose.foundation.gestures.detectTapGestures
@@ -12,6 +13,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.requiredSize
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.SliderColors
 import androidx.compose.material3.SliderDefaults
@@ -27,6 +29,10 @@ import kotlinx.coroutines.delay
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.StrokeJoin
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalLayoutDirection
@@ -70,6 +76,7 @@ fun Slider(
     colors: SliderColors = SliderDefaults.colors(),
     thumbSize: Dp = 20.dp,
     trackHeight: Dp = 4.dp,
+    wavyActiveTrack: Boolean = false,
 ) {
     val rangeStart = valueRange.start
     val rangeEnd = valueRange.endInclusive
@@ -205,51 +212,114 @@ fun Slider(
                 ),
             contentAlignment = Alignment.CenterStart
         ) {
-            // inactive track（满宽）
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(trackHeight)
-                    .background(inactiveTrackColor, CircleShape)
-            )
-            // active track：宽度 = thumb 中心位置（thumbSize/2 + trackEnd*progress），
-            // 使 active track 右端点恰好落在 thumb 中心，与 thumb 视觉融合。
-            // （若用 +thumbSizePx 会超出 thumb 中心半个 thumb，与 thumb 错位）
-            // RTL 下 progress=0 在最右，active track 应从右向左填充，
-            // 通过 offset 把它推到 track 右侧。
-            val activeTrackWidthPx = activeTrackPx + thumbSizePx / 2f
-            val activeTrackOffsetDp = if (isRtl) {
-                with(density) { (trackWidthPx - activeTrackWidthPx).toDp() }
-            } else {
-                0.dp
-            }
-            Box(
-                modifier = Modifier
-                    .offset(x = activeTrackOffsetDp)
-                    .requiredSize(
-                        width = with(density) { activeTrackWidthPx.toDp() },
-                        height = trackHeight
+            if (wavyActiveTrack) {
+                val wavePath = remember { Path() }
+                val waveStrokeWidthPx = with(density) { 4.5.dp.toPx() }
+                val waveAmplitudePx = with(density) { 2.2.dp.toPx() }
+                val wavelengthPx = with(density) { 22.dp.toPx() }
+                val inactiveHeightPx = with(density) { trackHeight.toPx() }
+                val thumbGapPx = with(density) { 6.dp.toPx() }
+                val waveStroke = remember(waveStrokeWidthPx) {
+                    Stroke(
+                        width = waveStrokeWidthPx,
+                        cap = StrokeCap.Round,
+                        join = StrokeJoin.Round,
                     )
-                    .background(activeTrackColor, CircleShape)
-            )
-            // thumb（基于固定 thumbSizePx 定位，避免动画导致跳变）
-            // 注意：不在 thumb 上用 minimumInteractiveComponentSize()——它会给 thumb 外层
-            // 套一个 48dp 占位盒并使 thumb 在其中居中，叠加父 Box 的 CenterStart 对齐后，
-            // thumb 会被推离 track 左边缘约半个占位盒的距离（progress=0 时无法贴左边缘）。
-            // 触摸热区已由外层 fillMaxWidth() 的命中区覆盖整个轨道，thumb 无需额外占位。
-            val thumbOffsetDp = with(density) { (trackEndPx * snappedProgress).toDp() }
-            val resolvedOffset = if (isRtl) {
-                with(density) { (trackWidthPx - thumbSizePx - trackEndPx * snappedProgress).toDp() }
+                }
+                val thumbCenterX = if (isRtl) {
+                    trackWidthPx - thumbSizePx / 2f - trackEndPx * snappedProgress
+                } else {
+                    thumbSizePx / 2f + trackEndPx * snappedProgress
+                }
+                Canvas(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(thumbSize)
+                ) {
+                    drawWavySliderTracks(
+                        thumbCenterX = thumbCenterX,
+                        activeColor = activeTrackColor,
+                        trackColor = inactiveTrackColor,
+                        isRtl = isRtl,
+                        strokeWidthPx = waveStrokeWidthPx,
+                        inactiveTrackHeightPx = inactiveHeightPx,
+                        waveAmplitudePx = waveAmplitudePx,
+                        wavelengthPx = wavelengthPx,
+                        thumbGapPx = thumbGapPx,
+                        wavePath = wavePath,
+                        waveStroke = waveStroke,
+                    )
+                }
+                val thumbOffsetDp = with(density) { (trackEndPx * snappedProgress).toDp() }
+                val resolvedOffset = if (isRtl) {
+                    with(density) { (trackWidthPx - thumbSizePx - trackEndPx * snappedProgress).toDp() }
+                } else {
+                    thumbOffsetDp
+                }
+                val pillWidth by animateDpAsState(
+                    targetValue = if (isDragging) 6.dp else 5.dp,
+                    label = "wavy-slider-pill-width",
+                )
+                Box(
+                    modifier = Modifier
+                        .offset(x = resolvedOffset)
+                        .requiredSize(thumbSize),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .width(pillWidth)
+                            .height(22.dp)
+                            .background(thumbColor, CircleShape)
+                    )
+                }
             } else {
-                thumbOffsetDp
+                // inactive track（满宽）
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(trackHeight)
+                        .background(inactiveTrackColor, CircleShape)
+                )
+                // active track：宽度 = thumb 中心位置（thumbSize/2 + trackEnd*progress），
+                // 使 active track 右端点恰好落在 thumb 中心，与 thumb 视觉融合。
+                // （若用 +thumbSizePx 会超出 thumb 中心半个 thumb，与 thumb 错位）
+                // RTL 下 progress=0 在最右，active track 应从右向左填充，
+                // 通过 offset 把它推到 track 右侧。
+                val activeTrackWidthPx = activeTrackPx + thumbSizePx / 2f
+                val activeTrackOffsetDp = if (isRtl) {
+                    with(density) { (trackWidthPx - activeTrackWidthPx).toDp() }
+                } else {
+                    0.dp
+                }
+                Box(
+                    modifier = Modifier
+                        .offset(x = activeTrackOffsetDp)
+                        .requiredSize(
+                            width = with(density) { activeTrackWidthPx.toDp() },
+                            height = trackHeight
+                        )
+                        .background(activeTrackColor, CircleShape)
+                )
+                // thumb（基于固定 thumbSizePx 定位，避免动画导致跳变）
+                // 注意：不在 thumb 上用 minimumInteractiveComponentSize()——它会给 thumb 外层
+                // 套一个 48dp 占位盒并使 thumb 在其中居中，叠加父 Box 的 CenterStart 对齐后，
+                // thumb 会被推离 track 左边缘约半个占位盒的距离（progress=0 时无法贴左边缘）。
+                // 触摸热区已由外层 fillMaxWidth() 的命中区覆盖整个轨道，thumb 无需额外占位。
+                val thumbOffsetDp = with(density) { (trackEndPx * snappedProgress).toDp() }
+                val resolvedOffset = if (isRtl) {
+                    with(density) { (trackWidthPx - thumbSizePx - trackEndPx * snappedProgress).toDp() }
+                } else {
+                    thumbOffsetDp
+                }
+                Box(
+                    modifier = Modifier
+                        .offset(x = resolvedOffset)
+                        .requiredSize(animThumbSize)
+                        .clip(CircleShape)
+                        .background(thumbColor, CircleShape)
+                )
             }
-            Box(
-                modifier = Modifier
-                    .offset(x = resolvedOffset)
-                    .requiredSize(animThumbSize)
-                    .clip(CircleShape)
-                    .background(thumbColor, CircleShape)
-            )
         }
     }
 }

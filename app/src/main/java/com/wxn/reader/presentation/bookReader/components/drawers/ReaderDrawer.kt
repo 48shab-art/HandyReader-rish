@@ -1,43 +1,56 @@
 package com.wxn.reader.presentation.bookReader.components.drawers
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.wrapContentSize
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Check
-import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.automirrored.rounded.MenuBook
 import androidx.compose.material.icons.filled.DeleteOutline
+import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material3.Button
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
-import androidx.compose.material3.ListItem
-import androidx.compose.material3.ListItemDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalDrawerSheet
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Tab
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -49,6 +62,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -62,6 +76,7 @@ import com.wxn.reader.R
 import com.wxn.reader.domain.model.BookAnnotation
 import com.wxn.reader.domain.model.Note
 import com.wxn.reader.presentation.mainReader.MainReadViewModel
+import com.wxn.reader.ui.theme.M3Motion
 import com.wxn.reader.util.SafeScrollableTabRow
 import com.wxn.reader.util.consumeClick
 import kotlinx.coroutines.launch
@@ -96,66 +111,123 @@ fun ReaderDrawer(
     val state = rememberPagerState(0) { 5 }
     val scope = rememberCoroutineScope()
 
+    BackHandler(enabled = isOpen) {
+        onClose()
+    }
+
     AnimatedVisibility(
         visible = isOpen,
-        enter = slideInHorizontally(initialOffsetX = { -it }),
-        exit = slideOutHorizontally(targetOffsetX = { -it })
+        enter = fadeIn(tween(durationMillis = 220)),
+        exit = fadeOut(tween(durationMillis = 180)),
     ) {
         Box(
             modifier = Modifier
                 .fillMaxSize()
-                .background(Color.Transparent)
-                .clickable {
-                    onClose.invoke()
-                }
+                .background(Color.Black.copy(alpha = 0.42f))
+                .clickable(
+                    interactionSource = remember { MutableInteractionSource() },
+                    indication = null,
+                    onClick = onClose,
+                ),
         ) {
             ModalDrawerSheet(
+                drawerContainerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+                drawerShape = RoundedCornerShape(topEnd = 28.dp, bottomEnd = 28.dp),
+                windowInsets = WindowInsets(0, 0, 0, 0),
                 modifier = Modifier
                     .align(Alignment.CenterStart)
-                    .clip(RoundedCornerShape(topEnd = 20.dp, bottomEnd = 20.dp))
-                    .consumeClick()
+                    .fillMaxHeight()
+                    .fillMaxWidth(0.88f)
+                    .widthIn(max = 380.dp)
+                    .animateEnterExit(
+                        enter = slideInHorizontally(
+                            animationSpec = tween(
+                                durationMillis = M3Motion.Duration.MEDIUM,
+                                easing = M3Motion.EmphasizedDecelerate,
+                            ),
+                            initialOffsetX = { -it },
+                        ),
+                        exit = slideOutHorizontally(
+                            animationSpec = tween(durationMillis = 200),
+                            targetOffsetX = { -it },
+                        ),
+                    )
+                    .consumeClick(),
             ) {
                 Column(
                     modifier = Modifier
-                        .fillMaxHeight()
-                        .fillMaxWidth(0.88f)
+                        .fillMaxSize()
+                        .statusBarsPadding()
+                        .navigationBarsPadding(),
                 ) {
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(horizontal = 16.dp)
-                            .padding(top = 6.dp),
+                            .padding(horizontal = 20.dp, vertical = 14.dp),
                         horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
+                        verticalAlignment = Alignment.CenterVertically,
                     ) {
                         Text(
-                            tabTitles.get(state.currentPage),
-                            style = MaterialTheme.typography.titleLarge,
+                            text = tabTitles[state.currentPage],
+                            style = MaterialTheme.typography.headlineSmall,
+                            fontWeight = FontWeight.Bold,
+                            color = MaterialTheme.colorScheme.onSurface,
                             maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f),
                         )
-                        IconButton(onClick = onClose) {
-                            Icon(Icons.Default.Close, contentDescription = "Close Notes")
+                        Surface(
+                            onClick = onClose,
+                            shape = CircleShape,
+                            color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                            contentColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(36.dp),
+                        ) {
+                            Box(contentAlignment = Alignment.Center) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Close,
+                                    contentDescription = stringResource(R.string.dismiss),
+                                    modifier = Modifier.size(20.dp),
+                                )
+                            }
                         }
                     }
 
                     SafeScrollableTabRow(
                         selectedTabIndex = state.currentPage,
                         totalTabCount = tabTitles.size,
-                        containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+                        edgePadding = 16.dp,
+                        containerColor = Color.Transparent,
+                        divider = {},
                         modifier = Modifier.fillMaxWidth(),
                     ) {
                         tabTitles.forEachIndexed { index, title ->
+                            val isSelected = state.currentPage == index
                             Tab(
-                                selected = state.currentPage == index,
+                                selected = isSelected,
                                 onClick = {
                                     scope.launch {
                                         state.animateScrollToPage(index)
                                     }
                                 },
-                                text = { Text(title) }
+                                text = {
+                                    Text(
+                                        text = title,
+                                        fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Medium,
+                                        color = if (isSelected) {
+                                            MaterialTheme.colorScheme.primary
+                                        } else {
+                                            MaterialTheme.colorScheme.onSurfaceVariant
+                                        },
+                                    )
+                                },
                             )
                         }
                     }
+
+                    HorizontalDivider(
+                        color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f),
+                    )
 
                     HorizontalPager(
                         state = state,
@@ -165,7 +237,11 @@ fun ReaderDrawer(
                     ) { index ->
                         when (index) {
                             0 -> {
-                                ChaptersPager(viewModel, onChapterSelect)
+                                ChaptersPager(
+                                    viewModel = viewModel,
+                                    isDrawerOpen = isOpen,
+                                    onChapterSelect = onChapterSelect,
+                                )
                             }
 
                             1 -> {
@@ -294,24 +370,63 @@ fun NotesPager(
 @Composable
 fun ChaptersPager(
     viewModel: MainReadViewModel,
+    isDrawerOpen: Boolean,
     onChapterSelect: (BookChapter) -> Unit,
 ) {
-
     val tableOfContents by viewModel.showOutChapters.collectAsStateWithLifecycle()
     val curChapterIndex by viewModel.curChapterIndex.collectAsStateWithLifecycle()
+    val listState = rememberLazyListState()
+
+    val activeListIndex = remember(tableOfContents, curChapterIndex) {
+        val exact = tableOfContents.indexOfFirst { it.chapterIndex == curChapterIndex }
+        if (exact >= 0) {
+            exact
+        } else {
+            tableOfContents.indexOfLast { it.chapterIndex <= curChapterIndex }
+        }
+    }
+
+    var initialScrollDone by remember(isDrawerOpen) { mutableStateOf(false) }
+    LaunchedEffect(isDrawerOpen, activeListIndex, tableOfContents.size) {
+        if (isDrawerOpen && activeListIndex >= 0 && tableOfContents.isNotEmpty()) {
+            val targetIndex = (activeListIndex - 2).coerceAtLeast(0)
+            if (!initialScrollDone) {
+                listState.scrollToItem(targetIndex)
+                initialScrollDone = true
+            } else {
+                listState.animateScrollToItem(targetIndex)
+            }
+        }
+    }
+
+    if (tableOfContents.isEmpty()) {
+        Box(
+            modifier = Modifier.fillMaxSize(),
+            contentAlignment = Alignment.Center,
+        ) {
+            Text(
+                text = stringResource(R.string.loading_chapters),
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+        return
+    }
 
     LazyColumn(
-        modifier = Modifier
-            .fillMaxSize()
-            .padding(12.dp),
-        verticalArrangement = Arrangement.Top,
-        horizontalAlignment = Alignment.Start
+        state = listState,
+        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
+        verticalArrangement = Arrangement.spacedBy(4.dp),
+        modifier = Modifier.fillMaxSize(),
     ) {
-        items(tableOfContents) { chapter ->
+        itemsIndexed(
+            items = tableOfContents,
+            key = { index, chapter -> "${chapter.chapterIndex}_$index" },
+        ) { index, chapter ->
             ChapterItem(
                 chapter = chapter,
-                isCurrentChapter = chapter.chapterIndex == curChapterIndex,
-                onClick = { onChapterSelect(chapter) }
+                isCurrentChapter = index == activeListIndex,
+                onClick = { onChapterSelect(chapter) },
             )
         }
     }
@@ -321,33 +436,57 @@ fun ChaptersPager(
 fun ChapterItem(
     chapter: BookChapter,
     isCurrentChapter: Boolean,
-    onClick: () -> Unit
+    onClick: () -> Unit,
 ) {
-    ListItem(
-        colors = ListItemDefaults.colors(
-            containerColor = MaterialTheme.colorScheme.surfaceContainerLow
-        ),
-        headlineContent = {
-            Text(
-                text = chapter.chapterName ?: stringResource(R.string.untitled_chapter),
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                style = if (isCurrentChapter) MaterialTheme.typography.bodyLarge else MaterialTheme.typography.bodyMedium,
-                color = if (isCurrentChapter) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface
-            )
+    Surface(
+        onClick = onClick,
+        shape = RoundedCornerShape(24.dp),
+        color = if (isCurrentChapter) {
+            MaterialTheme.colorScheme.secondaryContainer
+        } else {
+            Color.Transparent
         },
-        modifier = Modifier.clickable(onClick = onClick),
-        leadingContent = if (isCurrentChapter) {
-            {
+        contentColor = if (isCurrentChapter) {
+            MaterialTheme.colorScheme.onSecondaryContainer
+        } else {
+            MaterialTheme.colorScheme.onSurface
+        },
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp, vertical = 12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            if (isCurrentChapter) {
                 Icon(
-                    Icons.Default.Check,
-                    contentDescription = "Current Chapter",
-                    tint = MaterialTheme.colorScheme.primary
+                    imageVector = Icons.AutoMirrored.Rounded.MenuBook,
+                    contentDescription = stringResource(R.string.cd_selected),
+                    tint = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.size(18.dp),
                 )
             }
-        } else null
-    )
-    HorizontalDivider()
+            Text(
+                text = chapter.chapterName ?: stringResource(R.string.untitled_chapter),
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+                style = if (isCurrentChapter) {
+                    MaterialTheme.typography.bodyLarge
+                } else {
+                    MaterialTheme.typography.bodyMedium
+                },
+                fontWeight = if (isCurrentChapter) FontWeight.SemiBold else FontWeight.Normal,
+                color = if (isCurrentChapter) {
+                    MaterialTheme.colorScheme.onSecondaryContainer
+                } else {
+                    MaterialTheme.colorScheme.onSurface
+                },
+                modifier = Modifier.weight(1f),
+            )
+        }
+    }
 }
 
 

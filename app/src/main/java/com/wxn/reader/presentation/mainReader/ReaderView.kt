@@ -350,8 +350,8 @@ fun ReaderView(
 
             AnimatedVisibility(
                 visible = areToolbarsVisible,
-                enter = slideInVertically(initialOffsetY = { -it }),
-                exit = slideOutVertically(targetOffsetY = { -it })
+                enter = fadeIn() + slideInVertically(initialOffsetY = { -it }),
+                exit = fadeOut() + slideOutVertically(targetOffsetY = { -it }),
             ) {
                 TopToolbar(
                     isBookmarked = isBookmarked,

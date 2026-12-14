@@ -50,7 +50,8 @@ enum class ColorSchemeOption(
      */
     fun resolve(isDark: Boolean, context: Context): ColorScheme = when (this) {
         DYNAMIC -> if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-            if (isDark) dynamicDarkColorScheme(context) else dynamicLightColorScheme(context)
+            val rawScheme = if (isDark) dynamicDarkColorScheme(context) else dynamicLightColorScheme(context)
+            enhanceColorSchemeSaturation(rawScheme, isDark = isDark)
         } else {
             if (isDark) DarkColorScheme else LightColorScheme
         }

@@ -37,10 +37,16 @@ import com.materialkolor.dynamicColorScheme
 // region — Seed-based scheme generation (MaterialKolor)
 
 private fun seedLight(seed: Color): ColorScheme =
-    dynamicColorScheme(seedColor = seed, isDark = false, isAmoled = false)
+    enhanceColorSchemeSaturation(
+        dynamicColorScheme(seedColor = seed, isDark = false, isAmoled = false),
+        isDark = false,
+    )
 
 private fun seedDark(seed: Color): ColorScheme =
-    dynamicColorScheme(seedColor = seed, isDark = true, isAmoled = false)
+    enhanceColorSchemeSaturation(
+        dynamicColorScheme(seedColor = seed, isDark = true, isAmoled = false),
+        isDark = true,
+    )
 
 // endregion
 
@@ -119,15 +125,15 @@ val LightPurpleScheme by lazy { seedLight(PurpleSeed) }
 val DarkPurpleScheme by lazy { seedDark(PurpleSeed) }
 // endregion
 
-// region — Teal — seed #00695C (Teal800, deepened from #009688 to meet contrast)
-private val TealSeed = Color(0xFF00695C)
+// region — Teal — seed #00796B (Teal700)
+private val TealSeed = Color(0xFF00796B)
 
 val LightTealScheme by lazy { seedLight(TealSeed) }
 val DarkTealScheme by lazy { seedDark(TealSeed) }
 // endregion
 
-// region — Pink — seed #AD1457 (Pink800; original #FFC1CC gave only 1.5:1 contrast on white text)
-private val PinkSeed = Color(0xFFAD1457)
+// region — Pink — seed #D81B60 (Pink600, vivid rose-pink distinct from crimson Red)
+private val PinkSeed = Color(0xFFD81B60)
 
 val LightPinkScheme by lazy { seedLight(PinkSeed) }
 val DarkPinkScheme by lazy { seedDark(PinkSeed) }
@@ -140,17 +146,15 @@ val LightYellowScheme by lazy { seedLight(YellowSeed) }
 val DarkYellowScheme by lazy { seedDark(YellowSeed) }
 // endregion
 
-// region — Blue — seed #3F51B5 (Indigo800; original #E6E6FA was ~T90, essentially no chroma)
-private val BlueSeed = Color(0xFF3F51B5)
+// region — Blue — seed #2962FF (Cobalt/Royal Blue for crisp chromatic vibrancy)
+private val BlueSeed = Color(0xFF2962FF)
 
 val LightBlueScheme by lazy { seedLight(BlueSeed) }
 val DarkBlueScheme by lazy { seedDark(BlueSeed) }
 // endregion
 
-// region — Red — seed #AD1457 rose (hue ≈ 345)
-// Deliberately offset toward rose/magenta so the primary is distinguishable from the M3 error
-// red (hue 0–10), resolving the action-vs-error colour-semantic clash.
-private val RedSeed = Color(0xFFAD1457)
+// region — Red — seed #C62828 (Crimson Red800)
+private val RedSeed = Color(0xFFC62828)
 
 val LightRedScheme by lazy { seedLight(RedSeed) }
 val DarkRedScheme by lazy { seedDark(RedSeed) }
@@ -438,6 +442,319 @@ fun lerpColorScheme(start: ColorScheme, stop: ColorScheme, fraction: Float): Col
         outline = lerp(start.outline, stop.outline, t),
         outlineVariant = lerp(start.outlineVariant, stop.outlineVariant, t),
     )
+}
+
+/**
+ * Refines a Material 3 [ColorScheme] (from dynamic wallpaper extraction or seed generation)
+ * so tonal accents are richer and more saturated instead of washed-out pastel tones, while
+ * guaranteeing sharp WCAG AA contrast across text/container pairs in Light and Dark mode.
+ */
+fun enhanceColorSchemeSaturation(scheme: ColorScheme, isDark: Boolean): ColorScheme {
+    return if (!isDark) {
+        val rawPrimary = boostAccent(
+            color = scheme.primary,
+            minSat = 0.72f,
+            satBoost = 0.58f,
+            lightRange = 0.28f..0.42f,
+        )
+        val primary = ensureLightPrimaryForWhiteInk(rawPrimary, scheme.onPrimary)
+        val onPrimary = ensureContrast(scheme.onPrimary, primary, minRatio = 4.5f)
+
+        val primaryContainer = boostAccent(
+            color = scheme.primaryContainer,
+            minSat = 0.62f,
+            satBoost = 0.52f,
+            lightRange = 0.84f..0.90f,
+        )
+        val onPrimaryContainer = ensureContrast(
+            fg = boostAccent(scheme.onPrimaryContainer, minSat = 0.65f, satBoost = 0.40f, lightRange = 0.10f..0.22f),
+            bg = primaryContainer,
+            minRatio = 4.5f,
+            preferLighter = false,
+        )
+
+        val secondary = boostAccent(
+            color = scheme.secondary,
+            minSat = 0.54f,
+            satBoost = 0.50f,
+            lightRange = 0.30f..0.42f,
+        )
+        val onSecondary = ensureContrast(scheme.onSecondary, secondary, minRatio = 4.5f)
+        val secondaryContainer = boostAccent(
+            color = scheme.secondaryContainer,
+            minSat = 0.48f,
+            satBoost = 0.48f,
+            lightRange = 0.85f..0.91f,
+        )
+        val onSecondaryContainer = ensureContrast(
+            fg = boostAccent(scheme.onSecondaryContainer, minSat = 0.55f, satBoost = 0.40f, lightRange = 0.10f..0.22f),
+            bg = secondaryContainer,
+            minRatio = 4.5f,
+            preferLighter = false,
+        )
+
+        val tertiary = boostAccent(
+            color = scheme.tertiary,
+            minSat = 0.62f,
+            satBoost = 0.52f,
+            lightRange = 0.30f..0.43f,
+        )
+        val onTertiary = ensureContrast(scheme.onTertiary, tertiary, minRatio = 4.5f)
+        val tertiaryContainer = boostAccent(
+            color = scheme.tertiaryContainer,
+            minSat = 0.54f,
+            satBoost = 0.48f,
+            lightRange = 0.85f..0.91f,
+        )
+        val onTertiaryContainer = ensureContrast(
+            fg = boostAccent(scheme.onTertiaryContainer, minSat = 0.55f, satBoost = 0.40f, lightRange = 0.10f..0.22f),
+            bg = tertiaryContainer,
+            minRatio = 4.5f,
+            preferLighter = false,
+        )
+
+        val onSurface = ensureContrast(scheme.onSurface, scheme.surface, minRatio = 7.0f, preferLighter = false)
+        val onBackground = ensureContrast(scheme.onBackground, scheme.background, minRatio = 7.0f, preferLighter = false)
+        val onSurfaceVariant = ensureContrast(
+            scheme.onSurfaceVariant,
+            scheme.surfaceContainerHigh,
+            minRatio = 4.5f,
+            preferLighter = false,
+        )
+
+        scheme.copy(
+            primary = primary,
+            onPrimary = onPrimary,
+            primaryContainer = primaryContainer,
+            onPrimaryContainer = onPrimaryContainer,
+            secondary = secondary,
+            onSecondary = onSecondary,
+            secondaryContainer = secondaryContainer,
+            onSecondaryContainer = onSecondaryContainer,
+            tertiary = tertiary,
+            onTertiary = onTertiary,
+            tertiaryContainer = tertiaryContainer,
+            onTertiaryContainer = onTertiaryContainer,
+            onSurface = onSurface,
+            onBackground = onBackground,
+            onSurfaceVariant = onSurfaceVariant,
+            surfaceTint = primary,
+        )
+    } else {
+        val primary = boostAccent(
+            color = scheme.primary,
+            minSat = 0.78f,
+            satBoost = 0.62f,
+            lightRange = 0.64f..0.75f,
+        )
+        val onPrimary = ensureContrast(
+            fg = boostAccent(scheme.onPrimary, minSat = 0.55f, satBoost = 0.35f, lightRange = 0.06f..0.15f),
+            bg = primary,
+            minRatio = 4.5f,
+            preferLighter = false,
+        )
+
+        val primaryContainer = boostAccent(
+            color = scheme.primaryContainer,
+            minSat = 0.68f,
+            satBoost = 0.55f,
+            lightRange = 0.24f..0.34f,
+        )
+        val onPrimaryContainer = ensureContrast(
+            fg = boostAccent(scheme.onPrimaryContainer, minSat = 0.55f, satBoost = 0.30f, lightRange = 0.90f..0.96f),
+            bg = primaryContainer,
+            minRatio = 4.5f,
+            preferLighter = true,
+        )
+
+        val secondary = boostAccent(
+            color = scheme.secondary,
+            minSat = 0.56f,
+            satBoost = 0.50f,
+            lightRange = 0.64f..0.75f,
+        )
+        val onSecondary = ensureContrast(scheme.onSecondary, secondary, minRatio = 4.5f, preferLighter = false)
+        val secondaryContainer = boostAccent(
+            color = scheme.secondaryContainer,
+            minSat = 0.52f,
+            satBoost = 0.48f,
+            lightRange = 0.22f..0.32f,
+        )
+        val onSecondaryContainer = ensureContrast(
+            fg = boostAccent(scheme.onSecondaryContainer, minSat = 0.45f, satBoost = 0.30f, lightRange = 0.88f..0.95f),
+            bg = secondaryContainer,
+            minRatio = 4.5f,
+            preferLighter = true,
+        )
+
+        val tertiary = boostAccent(
+            color = scheme.tertiary,
+            minSat = 0.66f,
+            satBoost = 0.54f,
+            lightRange = 0.64f..0.75f,
+        )
+        val onTertiary = ensureContrast(scheme.onTertiary, tertiary, minRatio = 4.5f, preferLighter = false)
+        val tertiaryContainer = boostAccent(
+            color = scheme.tertiaryContainer,
+            minSat = 0.56f,
+            satBoost = 0.48f,
+            lightRange = 0.22f..0.32f,
+        )
+        val onTertiaryContainer = ensureContrast(
+            fg = boostAccent(scheme.onTertiaryContainer, minSat = 0.45f, satBoost = 0.30f, lightRange = 0.88f..0.95f),
+            bg = tertiaryContainer,
+            minRatio = 4.5f,
+            preferLighter = true,
+        )
+
+        val onSurface = ensureContrast(scheme.onSurface, scheme.surface, minRatio = 7.0f, preferLighter = true)
+        val onBackground = ensureContrast(scheme.onBackground, scheme.background, minRatio = 7.0f, preferLighter = true)
+        val onSurfaceVariant = ensureContrast(
+            scheme.onSurfaceVariant,
+            scheme.surfaceContainerHigh,
+            minRatio = 4.5f,
+            preferLighter = true,
+        )
+
+        scheme.copy(
+            primary = primary,
+            onPrimary = onPrimary,
+            primaryContainer = primaryContainer,
+            onPrimaryContainer = onPrimaryContainer,
+            secondary = secondary,
+            onSecondary = onSecondary,
+            secondaryContainer = secondaryContainer,
+            onSecondaryContainer = onSecondaryContainer,
+            tertiary = tertiary,
+            onTertiary = onTertiary,
+            tertiaryContainer = tertiaryContainer,
+            onTertiaryContainer = onTertiaryContainer,
+            onSurface = onSurface,
+            onBackground = onBackground,
+            onSurfaceVariant = onSurfaceVariant,
+            surfaceTint = primary,
+        )
+    }
+}
+
+private fun boostAccent(
+    color: Color,
+    minSat: Float,
+    satBoost: Float,
+    lightRange: ClosedFloatingPointRange<Float>,
+): Color {
+    val hsl = rgbToHsl(color)
+    // Preserve near-achromatic colors (e.g., Monochrome or grayscale wallpapers)
+    if (hsl[1] < 0.08f) return color
+    val boostedSat = (hsl[1] + satBoost * (1f - hsl[1])).coerceIn(minSat, 0.95f)
+    val clampedLight = hsl[2].coerceIn(lightRange.start, lightRange.endInclusive)
+    return hslToColor(hsl[0], boostedSat, clampedLight, color.alpha)
+}
+
+private fun ensureLightPrimaryForWhiteInk(primary: Color, onPrimary: Color): Color {
+    if (luminance(onPrimary) < 0.5f) return primary
+    if (contrastRatio(primary, Color.White) >= 4.6f) return primary
+    val hsl = rgbToHsl(primary)
+    var low = 0.14f
+    var high = hsl[2]
+    var best = primary
+    repeat(14) {
+        val mid = (low + high) / 2f
+        val candidate = hslToColor(hsl[0], hsl[1], mid, primary.alpha)
+        if (contrastRatio(candidate, Color.White) >= 4.6f) {
+            best = candidate
+            low = mid
+        } else {
+            high = mid
+        }
+    }
+    return best
+}
+
+private fun ensureContrast(
+    fg: Color,
+    bg: Color,
+    minRatio: Float,
+    preferLighter: Boolean? = null,
+): Color {
+    if (contrastRatio(fg, bg) >= minRatio) return fg
+    val hsl = rgbToHsl(fg)
+    val bgLum = luminance(bg)
+    val goLighter = preferLighter ?: (bgLum < 0.18f)
+
+    var low = if (goLighter) hsl[2] else 0f
+    var high = if (goLighter) 1f else hsl[2]
+    var best: Color? = null
+
+    repeat(16) {
+        val mid = (low + high) / 2f
+        val candidate = hslToColor(hsl[0], hsl[1], mid, fg.alpha)
+        if (contrastRatio(candidate, bg) >= minRatio) {
+            best = candidate
+            if (goLighter) high = mid else low = mid
+        } else {
+            if (goLighter) low = mid else high = mid
+        }
+    }
+    if (best != null) return best!!
+
+    val extreme = hslToColor(hsl[0], hsl[1], if (goLighter) 1f else 0f, fg.alpha)
+    if (contrastRatio(extreme, bg) >= minRatio) return extreme
+    return if (contrastRatio(Color.White, bg) >= contrastRatio(Color.Black, bg)) Color.White else Color.Black
+}
+
+private fun contrastRatio(fg: Color, bg: Color): Float {
+    val l1 = luminance(fg)
+    val l2 = luminance(bg)
+    val lighter = maxOf(l1, l2)
+    val darker = minOf(l1, l2)
+    return (lighter + 0.05f) / (darker + 0.05f)
+}
+
+private fun rgbToHsl(color: Color): FloatArray {
+    val r = color.red.coerceIn(0f, 1f)
+    val g = color.green.coerceIn(0f, 1f)
+    val b = color.blue.coerceIn(0f, 1f)
+    val max = maxOf(r, g, b)
+    val min = minOf(r, g, b)
+    val d = max - min
+    val l = (max + min) / 2f
+    if (d == 0f) return floatArrayOf(0f, 0f, l)
+
+    val s = if (l > 0.5f) d / (2f - max - min) else d / (max + min)
+    var h = when (max) {
+        r -> (g - b) / d + (if (g < b) 6f else 0f)
+        g -> (b - r) / d + 2f
+        else -> (r - g) / d + 4f
+    }
+    h *= 60f
+    return floatArrayOf(h, s.coerceIn(0f, 1f), l.coerceIn(0f, 1f))
+}
+
+private fun hslToColor(h: Float, s: Float, l: Float, alpha: Float = 1f): Color {
+    if (s <= 0f) {
+        val v = l.coerceIn(0f, 1f)
+        return Color(v, v, v, alpha)
+    }
+    val q = if (l < 0.5f) l * (1f + s) else l + s - l * s
+    val p = 2f * l - q
+    val hk = (h % 360f + 360f) % 360f / 360f
+    val r = hueToRgb(p, q, hk + 1f / 3f)
+    val g = hueToRgb(p, q, hk)
+    val b = hueToRgb(p, q, hk - 1f / 3f)
+    return Color(r.coerceIn(0f, 1f), g.coerceIn(0f, 1f), b.coerceIn(0f, 1f), alpha)
+}
+
+private fun hueToRgb(p: Float, q: Float, tRaw: Float): Float {
+    var t = tRaw
+    if (t < 0f) t += 1f
+    if (t > 1f) t -= 1f
+    return when {
+        t < 1f / 6f -> p + (q - p) * 6f * t
+        t < 1f / 2f -> q
+        t < 2f / 3f -> p + (q - p) * (2f / 3f - t) * 6f
+        else -> p
+    }
 }
 
 /** WCAG-style relative luminance of a color, in 0..1. Used to pick system-bar icon appearance. */
