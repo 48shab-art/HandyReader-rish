@@ -13,9 +13,9 @@ import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.wrapContentWidth
 import androidx.compose.foundation.rememberScrollState
@@ -27,12 +27,10 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import com.wxn.reader.ui.theme.Slider
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.collectAsState
@@ -44,9 +42,12 @@ import com.wxn.reader.presentation.mainReader.autoread.AutoReadStatus
 import com.wxn.reader.presentation.mainReader.autoread.AutoReadViewPolicy
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.wxn.base.util.BrightnessHelper
 import com.wxn.reader.R
@@ -55,15 +56,17 @@ import com.wxn.bookread.ext.roundWithDot
 import com.wxn.reader.presentation.bookReader.components.DictionaryPickerSheet
 import com.wxn.reader.presentation.bookReader.components.TranslatePickerSheet
 import com.wxn.reader.presentation.mainReader.MainReadViewModel
+import com.wxn.reader.presentation.sharedComponents.FloatingMenuCard
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 fun ReaderSettings(
+    visible: Boolean,
     viewModel: MainReadViewModel,
     readerPreferences: ReaderPreferences,
+    bottomClearance: Dp = 112.dp,
     onDismiss: () -> Unit,
 ) {
-    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     val translatorPrefs by viewModel.translatorPrefs.collectAsState()
     val translatorItems by viewModel.translatorItems.collectAsState()
     var showTranslatorPicker by remember { mutableStateOf(false) }
@@ -73,27 +76,26 @@ fun ReaderSettings(
     var showDictionaryPicker by remember { mutableStateOf(false) }
 
     val brightness by viewModel.brightness.collectAsState()
+    val maxBodyHeight = (LocalConfiguration.current.screenHeightDp * 0.46f).dp.coerceIn(240.dp, 420.dp)
 
-    ModalBottomSheet(
-        onDismissRequest = onDismiss,
-        sheetState = sheetState
-    ) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(bottom = 16.dp)
-                .padding(horizontal = 16.dp),
-            horizontalAlignment = Alignment.CenterHorizontally
-        ) {
-
+    FloatingMenuCard(
+        visible = visible,
+        onDismiss = onDismiss,
+        bottomClearance = bottomClearance,
+        topClearance = 76.dp,
+        maxHeightFraction = 0.62f,
+        header = {
             Box(
-                modifier = Modifier.fillMaxWidth(),
-                contentAlignment = Alignment.CenterEnd
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 20.dp),
+                contentAlignment = Alignment.CenterEnd,
             ) {
                 Box(modifier = Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
                     Text(
                         text = stringResource(R.string.reader_settings),
                         style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.SemiBold,
                     )
                 }
                 TextButton(
@@ -103,24 +105,30 @@ fun ReaderSettings(
                     colors = ButtonDefaults.textButtonColors(
                         containerColor = MaterialTheme.colorScheme.surfaceVariant,
                     ),
-                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)
-
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 2.dp),
                 ) {
                     Text(
                         text = stringResource(R.string.reset),
-                        style = MaterialTheme.typography.labelSmall
+                        style = MaterialTheme.typography.labelSmall,
                     )
                 }
             }
-
+        },
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 20.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+        ) {
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .fillMaxHeight(0.5f)
+                    .heightIn(max = maxBodyHeight)
                     .verticalScroll(rememberScrollState()),
-                horizontalAlignment = Alignment.CenterHorizontally
+                horizontalAlignment = Alignment.CenterHorizontally,
             ) {
-                Spacer(modifier = Modifier.height(16.dp))
+                Spacer(modifier = Modifier.height(12.dp))
 
                 // Keep Screen On
                 SettingsSwitch(
@@ -133,8 +141,8 @@ fun ReaderSettings(
 
                 // Brightness Set
                 val context = LocalContext.current
-                DisposableEffect(readerPreferences.brightnessSet) {
-                    if (!readerPreferences.brightnessSet) {
+                DisposableEffect(visible, readerPreferences.brightnessSet) {
+                    if (visible && !readerPreferences.brightnessSet) {
                         val observer = object : ContentObserver(Handler(Looper.getMainLooper())) {
                             override fun onChange(selfChange: Boolean) {
                                 val sliderVal = BrightnessHelper.getSystemBrightnessSliderValue(
@@ -535,44 +543,44 @@ fun ReaderSettings(
     //            )
             }
         }
+    }
 
-        if (showTranslatorPicker) {
-            TranslatePickerSheet(
-                items = translatorItems,
-                currentSelectedId = translatorPrefs.lastSelectedTranslator,
-                isSetAsDefault = translatorPrefs.lastSelectedTranslator.isNotBlank(),
-                onConfirm = { translatorId, setAsDefault ->
-                    if (setAsDefault) {
-                        viewModel.updateDefaultTranslator(translatorId)
-                    } else {
-                        viewModel.clearDefaultTranslator()
-                    }
-                    showTranslatorPicker = false
-                },
-                onDismiss = {
-                    showTranslatorPicker = false
+    if (showTranslatorPicker) {
+        TranslatePickerSheet(
+            items = translatorItems,
+            currentSelectedId = translatorPrefs.lastSelectedTranslator,
+            isSetAsDefault = translatorPrefs.lastSelectedTranslator.isNotBlank(),
+            onConfirm = { translatorId, setAsDefault ->
+                if (setAsDefault) {
+                    viewModel.updateDefaultTranslator(translatorId)
+                } else {
+                    viewModel.clearDefaultTranslator()
                 }
-            )
-        }
+                showTranslatorPicker = false
+            },
+            onDismiss = {
+                showTranslatorPicker = false
+            }
+        )
+    }
 
-        if (showDictionaryPicker) {
-            DictionaryPickerSheet(
-                items = dictionaryItems,
-                currentSelectedId = dictionaryPrefs.defaultLookupApp,
-                isSetAsDefault = dictionaryPrefs.defaultLookupApp.isNotBlank(),
-                onConfirm = { dictId, setAsDefault ->
-                    if (setAsDefault) {
-                        viewModel.updateDefaultDictionary(dictId)
-                    } else {
-                        viewModel.clearDefaultDictionary()
-                    }
-                    showDictionaryPicker = false
-                },
-                onDismiss = {
-                    showDictionaryPicker = false
+    if (showDictionaryPicker) {
+        DictionaryPickerSheet(
+            items = dictionaryItems,
+            currentSelectedId = dictionaryPrefs.defaultLookupApp,
+            isSetAsDefault = dictionaryPrefs.defaultLookupApp.isNotBlank(),
+            onConfirm = { dictId, setAsDefault ->
+                if (setAsDefault) {
+                    viewModel.updateDefaultDictionary(dictId)
+                } else {
+                    viewModel.clearDefaultDictionary()
                 }
-            )
-        }
+                showDictionaryPicker = false
+            },
+            onDismiss = {
+                showDictionaryPicker = false
+            }
+        )
     }
 }
 

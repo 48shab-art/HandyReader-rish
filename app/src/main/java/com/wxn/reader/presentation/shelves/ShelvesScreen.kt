@@ -1,6 +1,7 @@
 package com.wxn.reader.presentation.shelves
 
 import android.widget.Toast
+import com.wxn.reader.ui.theme.ExpressiveLoadingIndicator
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
@@ -176,7 +177,7 @@ fun ShelvesScreen(
 
                 is ShelvesState.Loading -> {
                     Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                        CircularProgressIndicator()
+                        ExpressiveLoadingIndicator()
                     }
                 }
 

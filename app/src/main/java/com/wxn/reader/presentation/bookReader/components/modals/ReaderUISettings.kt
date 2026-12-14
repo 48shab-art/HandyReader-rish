@@ -17,7 +17,6 @@ import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -53,7 +52,6 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.ListItem
 import androidx.compose.material3.ListItemDefaults
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.SegmentedButton
 import androidx.compose.material3.SegmentedButtonDefaults
 import androidx.compose.material3.SingleChoiceSegmentedButtonRow
@@ -63,7 +61,6 @@ import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.minimumInteractiveComponentSize
-import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -80,9 +77,12 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.window.Popup
 import androidx.compose.ui.window.PopupProperties
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.elixer.palette.constraints.HorizontalAlignment
@@ -100,6 +100,7 @@ import com.wxn.reader.domain.use_case.font.FontListItem
 import com.wxn.reader.navigation.LocalNavController
 import com.wxn.reader.navigation.Screens
 import com.wxn.reader.presentation.mainReader.MainReadViewModel
+import com.wxn.reader.presentation.sharedComponents.FloatingMenuCard
 import com.wxn.reader.util.ColorPicker
 import com.wxn.reader.util.PermissionHandler
 import com.wxn.reader.util.LoadingPanel
@@ -112,13 +113,14 @@ import androidx.compose.ui.graphics.Color as ComposeColor
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun ReaderUISettings(
+    visible: Boolean,
     appPreferences: AppPreferences,
     viewModel: MainReadViewModel,
     readerPreferences: ReaderPreferences,
+    bottomClearance: Dp = 112.dp,
     onDismiss: () -> Unit,
 ) {
     val context = LocalContext.current
-    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     val showFontName by viewModel.showFontName.collectAsStateWithLifecycle()
     val tipPreferences by viewModel.readTipPreferences.collectAsStateWithLifecycle()
 
@@ -185,24 +187,26 @@ fun ReaderUISettings(
         }
     }
     // 面板打开时刷新 * 号标识
-    LaunchedEffect(Unit) {
-        viewModel.refreshModifiedThemeIds()
+    LaunchedEffect(visible) {
+        if (visible) {
+            viewModel.refreshModifiedThemeIds()
+        }
     }
 
-    ModalBottomSheet(
-        onDismissRequest = onDismiss,
-        sheetState = sheetState,
-    ) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(bottom = 16.dp)
-                .padding(horizontal = 16.dp),
-            horizontalAlignment = Alignment.CenterHorizontally
-        ) {
+    val pagerHeight = (LocalConfiguration.current.screenHeightDp * 0.46f).dp.coerceIn(260.dp, 420.dp)
+
+    FloatingMenuCard(
+        visible = visible,
+        onDismiss = onDismiss,
+        bottomClearance = bottomClearance,
+        topClearance = 76.dp,
+        maxHeightFraction = 0.64f,
+        header = {
             Box(
-                modifier = Modifier.fillMaxWidth(),
-                contentAlignment = Alignment.Center
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 20.dp),
+                contentAlignment = Alignment.Center,
             ) {
                 // ★ v11 per-book："全局 / 本书"切换（仅 page 0 显示，标题栏在 pager 外用 page 判定）
                 // 药丸 Chip：icon + 文字整体可点击（M3 组合交互元素原则），紧凑省标题栏空间。
@@ -245,6 +249,7 @@ fun ReaderUISettings(
                 Text(
                     text = stringResource(R.string.reader_ui_settings),
                     style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.SemiBold,
                 )
 
                 TextButton(
@@ -262,7 +267,7 @@ fun ReaderUISettings(
                     colors = ButtonDefaults.textButtonColors(
                         containerColor = MaterialTheme.colorScheme.surfaceVariant,
                     ),
-                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 2.dp)
                 ) {
                     Text(
                         text = when (pagerState.currentPage) {
@@ -273,11 +278,18 @@ fun ReaderUISettings(
                     )
                 }
             }
-
+        },
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp),
+            horizontalAlignment = Alignment.CenterHorizontally
+        ) {
             Spacer(modifier = Modifier.height(8.dp))
 
             // ★ v11 per-book：首次开启提示 Overlay（淡入淡出，首次 OFF→ON 弹一次）
-            if (showPerBookTip == true) {
+            if (visible && showPerBookTip == true) {
                 PerBookOverrideTipOverlay(
                     onDismiss = { viewModel.markPerBookTipShown() }
                 )
@@ -288,7 +300,8 @@ fun ReaderUISettings(
                 state = pagerState,
                 modifier = Modifier
                     .fillMaxWidth()
-                    .fillMaxHeight(0.5f)
+                    .weight(1f, fill = false)
+                    .height(pagerHeight),
             ) { index ->
                 when (index) {
                     0 -> {
@@ -908,7 +921,7 @@ private fun SystemFontCard(
             else
                 MaterialTheme.colorScheme.surface
         ),
-        shape = RoundedCornerShape(12.dp)
+        shape = RoundedCornerShape(16.dp)
     ) {
         Row(
             modifier = Modifier
@@ -965,7 +978,7 @@ private fun DownloadedFontCard(
             else
                 MaterialTheme.colorScheme.surface
         ),
-        shape = RoundedCornerShape(12.dp)
+        shape = RoundedCornerShape(16.dp)
     ) {
         Column(modifier = Modifier.fillMaxWidth()) {
             Row(

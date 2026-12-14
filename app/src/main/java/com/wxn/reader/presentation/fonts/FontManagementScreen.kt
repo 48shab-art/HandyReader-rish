@@ -27,7 +27,7 @@ import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
-import androidx.compose.material3.CircularProgressIndicator
+import com.wxn.reader.ui.theme.ExpressiveLoadingIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
@@ -124,7 +124,7 @@ fun FontManagementScreen(
                     .padding(paddingValues),
                 contentAlignment = Alignment.Center
             ) {
-                CircularProgressIndicator()
+                ExpressiveLoadingIndicator()
             }
         } else {
             LazyColumn(
@@ -239,7 +239,7 @@ private fun FontCard(
                 ) {
                     when {
                         downloadState?.isPendingDownload == true -> {
-                            CircularProgressIndicator(
+                            ExpressiveLoadingIndicator(
                                 modifier = Modifier.size(32.dp),
                                 strokeWidth = 2.dp,
                                 color = MaterialTheme.colorScheme.secondary,
@@ -248,7 +248,7 @@ private fun FontCard(
                         }
                         downloadState?.isDownloading == true -> {
                             downloadState.progress.let { progress ->
-                                CircularProgressIndicator(
+                                ExpressiveLoadingIndicator(
                                     progress = { progress },
                                     modifier = Modifier.size(32.dp),
                                     strokeWidth = 2.dp,

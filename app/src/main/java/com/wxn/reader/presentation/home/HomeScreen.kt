@@ -11,8 +11,12 @@ import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandHorizontally
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
+import androidx.compose.animation.shrinkHorizontally
 import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutHorizontally
@@ -27,7 +31,6 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.Row
@@ -42,7 +45,7 @@ import androidx.compose.material.icons.outlined.QueryStats
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.CircularProgressIndicator
+import com.wxn.reader.ui.theme.ExpressiveLoadingIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -59,7 +62,7 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -74,7 +77,6 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
-import androidx.compose.ui.layout.boundsInRoot
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.layout.positionInRoot
@@ -108,8 +110,9 @@ import com.wxn.reader.presentation.home.components.SelectionFabMenu
 import com.wxn.reader.presentation.home.components.ShelfPickerDialog
 import com.wxn.reader.presentation.home.components.CustomTopAppBar
 import com.wxn.reader.presentation.sharedComponents.AppTopAppBar
-import com.wxn.reader.presentation.home.components.HomeFloatingActionButton
 import com.wxn.reader.presentation.home.components.ImportOverlay
+import com.wxn.reader.presentation.home.components.LibraryFabSpeedDialMenu
+import com.wxn.reader.presentation.home.components.LibraryInlineAddFab
 import com.wxn.reader.presentation.home.overview.HomeOverviewPanel
 import com.wxn.reader.presentation.home.states.ImportProgressState
 import com.wxn.reader.ui.theme.M3Motion
@@ -214,7 +217,7 @@ fun HomeScreen(
             text = {
                 if (reselectInProgress) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
-                        CircularProgressIndicator(
+                        ExpressiveLoadingIndicator(
                             modifier = Modifier.size(20.dp),
                             strokeWidth = 2.dp
                         )
@@ -289,7 +292,7 @@ fun HomeScreen(
                 when {
                     fileMissingDeleteInProgress -> {
                         Row(verticalAlignment = Alignment.CenterVertically) {
-                            CircularProgressIndicator(
+                            ExpressiveLoadingIndicator(
                                 modifier = Modifier.size(20.dp),
                                 strokeWidth = 2.dp
                             )
@@ -299,7 +302,7 @@ fun HomeScreen(
                     }
                     relocateInProgress -> {
                         Row(verticalAlignment = Alignment.CenterVertically) {
-                            CircularProgressIndicator(
+                            ExpressiveLoadingIndicator(
                                 modifier = Modifier.size(20.dp),
                                 strokeWidth = 2.dp
                             )
@@ -508,7 +511,14 @@ fun HomeScreen(
         var rootTopLeftInRoot by remember { mutableStateOf(Offset.Zero) }
         var pillBoundsInRoot by remember { mutableStateOf(Rect.Zero) }
         var libraryTabBoundsInRoot by remember { mutableStateOf(Rect.Zero) }
-        val libraryOptionsMorphProgress = remember { mutableFloatStateOf(0f) }
+        var bottomBarHeightPx by remember { mutableIntStateOf(0) }
+        val density = LocalDensity.current
+        val bottomBarHeightDp = with(density) { bottomBarHeightPx.toDp() }
+        val floatingBottomClearance = if (bottomBarHeightDp > 0.dp) {
+            bottomBarHeightDp + 8.dp
+        } else {
+            108.dp
+        }
 
         Box(
             modifier = Modifier
@@ -620,12 +630,29 @@ fun HomeScreen(
                             onLibraryTabBoundsChanged = { bounds ->
                                 libraryTabBoundsInRoot = bounds
                             },
-                            morphProgressProvider = { libraryOptionsMorphProgress.floatValue },
+                            onBarHeightChanged = { bottomBarHeightPx = it },
+                            trailingContent = {
+                                AnimatedVisibility(
+                                    visible = selectedTabRow == 1 && !selectionMode,
+                                    enter = fadeIn(tween(200)) +
+                                        scaleIn(tween(200), initialScale = 0.8f) +
+                                        expandHorizontally(expandFrom = Alignment.Start),
+                                    exit = fadeOut(tween(150)) +
+                                        scaleOut(tween(150), targetScale = 0.8f) +
+                                        shrinkHorizontally(shrinkTowards = Alignment.Start),
+                                ) {
+                                    LibraryInlineAddFab(
+                                        isExpanded = fabExpanded,
+                                        onToggleExpand = { fabExpanded = !fabExpanded },
+                                        showHighlight = guideActive,
+                                    )
+                                }
+                            },
                         )
                     }
                 },
                 floatingActionButton = {
-                    if (selectedTabRow == 1) {
+                    if (selectedTabRow == 1 && selectionMode) {
                         val isSnackbarVisible by remember {
                             derivedStateOf { snackbarHostState.currentSnackbarData != null }
                         }
@@ -636,83 +663,37 @@ fun HomeScreen(
                             label = "fabSnackbarOffset"
                         )
 
-                        val density = LocalDensity.current
                         Box(modifier = Modifier.offset {
                             IntOffset(0, with(density) { -fabOffset.roundToPx() })
                         }) {
-                            if (selectionMode) {
-                                SelectionFabMenu(
-                                    isExpanded = selectionFabExpanded,
-                                    onExpandChange = { selectionFabExpanded = it },
-                                    allFavorited = selectedBooks.isNotEmpty() &&
-                                        selectedBooks.all { it.isFavorite },
-                                    canEdit = selectedBooks.size == 1,
-                                    onEditBook = {
-                                        selectionFabExpanded = false
-                                        showMetadataModal = true
-                                    },
-                                    onToggleFavorite = {
-                                        selectionFabExpanded = false
-                                        viewModel.toggleFavorite(selectedBooks)
-                                        viewModel.clearBookSelection()
-                                    },
-                                    onMoveToShelf = {
-                                        selectionFabExpanded = false
-                                        showShelfPickerDialog = true
-                                    },
-                                    onDelete = {
-                                        selectionFabExpanded = false
-                                        showDeleteConfirmDialog = true
-                                    },
-                                    onClose = {
-                                        selectionFabExpanded = false
-                                        viewModel.clearBookSelection()
-                                    }
-                                )
-                            } else {
-                            Box {
-                                HomeFloatingActionButton(
-                                    isExpanded = fabExpanded,
-                                    onExpandChange = { fabExpanded = it },
-                                    onImportFileClick = {
-                                        try {
-                                            importFileLauncher.launch(
-                                                arrayOf(
-                                                    "application/epub+zip",
-                                                    "application/pdf",
-                                                    "application/x-mobipocket-ebook",
-                                                    "application/vnd.amazon.mobi8-ebook",
-                                                    "text/plain",
-                                                    "text/html",
-                                                    "application/xhtml+xml",
-                                                    "audio/mpeg",
-                                                    "audio/mp4",
-                                                    "audio/aac",
-                                                    "*/*"
-                                                )
-                                            )
-                                        } catch (_: ActivityNotFoundException) {
-                                            ToastUtil.show(R.string.no_file_manager_found)
-                                        }
-                                    },
-                                    onAddScanDirClick = { showSelectDirectoryDialog = true },
-                                    onOpdsClick = {
-                                        navController.navigateToScreen(
-                                            Screens.OpdsCatalogListScreen.route
-                                        )
-                                    },
-                                    showHighlight = guideActive,
-                                )
-
-                                if (shouldShowGuide || guideFading) {
-                                    FabGuideTooltip(
-                                        alpha = guideAlpha,
-                                        interactive = guideActive,
-                                        onDismiss = { guideFading = true },
-                                    )
+                            SelectionFabMenu(
+                                isExpanded = selectionFabExpanded,
+                                onExpandChange = { selectionFabExpanded = it },
+                                allFavorited = selectedBooks.isNotEmpty() &&
+                                    selectedBooks.all { it.isFavorite },
+                                canEdit = selectedBooks.size == 1,
+                                onEditBook = {
+                                    selectionFabExpanded = false
+                                    showMetadataModal = true
+                                },
+                                onToggleFavorite = {
+                                    selectionFabExpanded = false
+                                    viewModel.toggleFavorite(selectedBooks)
+                                    viewModel.clearBookSelection()
+                                },
+                                onMoveToShelf = {
+                                    selectionFabExpanded = false
+                                    showShelfPickerDialog = true
+                                },
+                                onDelete = {
+                                    selectionFabExpanded = false
+                                    showDeleteConfirmDialog = true
+                                },
+                                onClose = {
+                                    selectionFabExpanded = false
+                                    viewModel.clearBookSelection()
                                 }
-                            }
-                        }
+                            )
                         }
                     }
                 },
@@ -726,7 +707,7 @@ fun HomeScreen(
                             modifier = Modifier.fillMaxSize(),
                             contentAlignment = Alignment.Center
                         ) {
-                            CircularProgressIndicator()
+                            ExpressiveLoadingIndicator()
                         }
                     } else {
                         AnimatedContent(
@@ -822,8 +803,7 @@ fun HomeScreen(
                 hostState = snackbarHostState,
                 modifier = Modifier
                     .align(Alignment.BottomCenter)
-                    .navigationBarsPadding()
-                    .padding(bottom = 110.dp) // 悬浮胶囊高度 + 间距
+                    .padding(bottom = floatingBottomClearance) // 悬浮胶囊高度 + 间距
             ) { data ->
                 Snackbar(
                     action = {
@@ -880,16 +860,68 @@ fun HomeScreen(
                 }
             }
 
+            if (selectedTabRow == 1 && !selectionMode) {
+                val isSnackbarVisible by remember {
+                    derivedStateOf { snackbarHostState.currentSnackbarData != null }
+                }
+                val fabOffset by animateDpAsState(
+                    targetValue = if (isSnackbarVisible) 76.dp else 0.dp,
+                    animationSpec = tween(durationMillis = 200, easing = FastOutSlowInEasing),
+                    label = "fabSpeedDialSnackbarOffset"
+                )
+
+                LibraryFabSpeedDialMenu(
+                    isExpanded = fabExpanded,
+                    onDismiss = { fabExpanded = false },
+                    onImportFileClick = {
+                        try {
+                            importFileLauncher.launch(
+                                arrayOf(
+                                    "application/epub+zip",
+                                    "application/pdf",
+                                    "application/x-mobipocket-ebook",
+                                    "application/vnd.amazon.mobi8-ebook",
+                                    "text/plain",
+                                    "text/html",
+                                    "application/xhtml+xml",
+                                    "audio/mpeg",
+                                    "audio/mp4",
+                                    "audio/aac",
+                                    "*/*"
+                                )
+                            )
+                        } catch (_: ActivityNotFoundException) {
+                            ToastUtil.show(R.string.no_file_manager_found)
+                        }
+                    },
+                    onAddScanDirClick = { showSelectDirectoryDialog = true },
+                    onOpdsClick = {
+                        navController.navigateToScreen(
+                            Screens.OpdsCatalogListScreen.route
+                        )
+                    },
+                    modifier = Modifier
+                        .align(Alignment.BottomEnd)
+                        .padding(end = 16.dp, bottom = floatingBottomClearance + fabOffset),
+                )
+
+                if (shouldShowGuide || guideFading) {
+                    FabGuideTooltip(
+                        alpha = guideAlpha,
+                        interactive = guideActive,
+                        bottomOffset = floatingBottomClearance,
+                        onDismiss = { guideFading = true },
+                    )
+                }
+            }
+
             LibraryOptionsModal(
                 visible = showLibraryOptionsModal,
                 openRequestId = libraryOptionsOpenRequestId,
                 appPreferences = appPreferences!!,
                 viewModel = viewModel,
-                sourceBoundsInRoot = pillBoundsInRoot,
                 initialTab = libraryOptionsInitialTab,
-                onMorphProgress = { progress ->
-                    libraryOptionsMorphProgress.floatValue = progress
-                },
+                bottomClearance = floatingBottomClearance,
                 onDismiss = {
                     viewModel.dismissLibraryOptions()
                 },
@@ -998,11 +1030,12 @@ fun HomeScreen(
 private fun FabGuideTooltip(
     alpha: Float,
     interactive: Boolean,
+    bottomOffset: androidx.compose.ui.unit.Dp = 112.dp,
     onDismiss: () -> Unit,
 ) {
     Popup(
         alignment = Alignment.BottomEnd,
-        offset = IntOffset(0, with(LocalDensity.current) { (-100).dp.roundToPx() }),
+        offset = IntOffset(0, with(LocalDensity.current) { -bottomOffset.roundToPx() }),
         properties = PopupProperties(
             focusable = interactive,
             dismissOnBackPress = interactive,

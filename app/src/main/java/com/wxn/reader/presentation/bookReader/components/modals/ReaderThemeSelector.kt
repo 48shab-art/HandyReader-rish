@@ -14,6 +14,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material3.Card
@@ -98,8 +99,9 @@ private fun ReaderThemePreviewCard(
             .border(
                 width = if (isSelected) 2.dp else 0.dp,
                 color = if (isSelected) MaterialTheme.colorScheme.primary else Color.Transparent,
-                shape = MaterialTheme.shapes.medium
+                shape = RoundedCornerShape(16.dp)
             ),
+        shape = RoundedCornerShape(16.dp),
         colors = CardDefaults.cardColors(
             // 卡片背景用主题实际 bg 色，直观预览
             containerColor = bgColor

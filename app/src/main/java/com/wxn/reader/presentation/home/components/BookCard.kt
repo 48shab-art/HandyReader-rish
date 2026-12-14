@@ -111,10 +111,11 @@ fun BookCard(
 
 
             Card(
+                shape = RoundedCornerShape(16.dp),
                 modifier = Modifier
                     .fillMaxSize()
                     .scale(scale)
-                    .border(2.dp, borderColor, shape = RoundedCornerShape(12.dp))
+                    .border(2.dp, borderColor, shape = RoundedCornerShape(16.dp))
                     .combinedClickable(
                         onClick = {
                             scope.launch {

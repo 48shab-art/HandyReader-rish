@@ -30,7 +30,7 @@ import androidx.compose.material.icons.filled.UnfoldLess
 import androidx.compose.material.icons.filled.UnfoldMore
 import androidx.compose.material3.Card
 import androidx.compose.material3.Checkbox
-import androidx.compose.material3.CircularProgressIndicator
+import com.wxn.reader.ui.theme.ExpressiveLoadingIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -335,7 +335,7 @@ private fun SpeakerPicker(
                     },
                     leadingIcon = {
                         if (data.isEmpty()) {
-                            CircularProgressIndicator(
+                            ExpressiveLoadingIndicator(
                                 modifier = Modifier.size(26.dp),
                                 color = MaterialTheme.colorScheme.secondary,
                                 trackColor = MaterialTheme.colorScheme.surfaceVariant,
@@ -585,7 +585,7 @@ fun Picker(
                         expanded = expanded
                     )
                 } else {
-                    CircularProgressIndicator(
+                    ExpressiveLoadingIndicator(
                         modifier = Modifier
                             .scale(0.6f),
                         color = MaterialTheme.colorScheme.secondary,

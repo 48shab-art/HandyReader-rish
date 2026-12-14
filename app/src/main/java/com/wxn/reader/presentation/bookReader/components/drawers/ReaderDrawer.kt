@@ -1,34 +1,23 @@
 package com.wxn.reader.presentation.bookReader.components.drawers
 
-import androidx.activity.compose.BackHandler
-import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.core.tween
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
-import androidx.compose.animation.slideInHorizontally
-import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.WindowInsets
-import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.wrapContentSize
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
@@ -45,9 +34,7 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.ModalDrawerSheet
 import androidx.compose.material3.Surface
-import androidx.compose.material3.Tab
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -59,11 +46,12 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.github.skydoves.colorpicker.compose.HsvColorPicker
@@ -76,9 +64,7 @@ import com.wxn.reader.R
 import com.wxn.reader.domain.model.BookAnnotation
 import com.wxn.reader.domain.model.Note
 import com.wxn.reader.presentation.mainReader.MainReadViewModel
-import com.wxn.reader.ui.theme.M3Motion
-import com.wxn.reader.util.SafeScrollableTabRow
-import com.wxn.reader.util.consumeClick
+import com.wxn.reader.presentation.sharedComponents.FloatingMenuCard
 import kotlinx.coroutines.launch
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -88,6 +74,7 @@ import java.util.Locale
 fun ReaderDrawer(
     viewModel: MainReadViewModel,
     isOpen: Boolean,
+    bottomClearance: Dp = 112.dp,
     onClose: () -> Unit,
     onNoteClick: (Note) -> Unit,
     onUpdateNote: (Note) -> Unit,
@@ -110,169 +97,148 @@ fun ReaderDrawer(
     )
     val state = rememberPagerState(0) { 5 }
     val scope = rememberCoroutineScope()
+    val tabListState = rememberLazyListState()
 
-    BackHandler(enabled = isOpen) {
-        onClose()
+    LaunchedEffect(state.currentPage) {
+        tabListState.animateScrollToItem(state.currentPage)
     }
 
-    AnimatedVisibility(
+    val pagerHeight = (LocalConfiguration.current.screenHeightDp * 0.44f).dp.coerceIn(240.dp, 380.dp)
+
+    FloatingMenuCard(
         visible = isOpen,
-        enter = fadeIn(tween(durationMillis = 220)),
-        exit = fadeOut(tween(durationMillis = 180)),
-    ) {
-        Box(
-            modifier = Modifier
-                .fillMaxSize()
-                .background(Color.Black.copy(alpha = 0.42f))
-                .clickable(
-                    interactionSource = remember { MutableInteractionSource() },
-                    indication = null,
-                    onClick = onClose,
-                ),
-        ) {
-            ModalDrawerSheet(
-                drawerContainerColor = MaterialTheme.colorScheme.surfaceContainerLow,
-                drawerShape = RoundedCornerShape(topEnd = 28.dp, bottomEnd = 28.dp),
-                windowInsets = WindowInsets(0, 0, 0, 0),
+        onDismiss = onClose,
+        bottomClearance = bottomClearance,
+        topClearance = 76.dp,
+        maxHeightFraction = 0.64f,
+        header = {
+            Row(
                 modifier = Modifier
-                    .align(Alignment.CenterStart)
-                    .fillMaxHeight()
-                    .fillMaxWidth(0.88f)
-                    .widthIn(max = 380.dp)
-                    .animateEnterExit(
-                        enter = slideInHorizontally(
-                            animationSpec = tween(
-                                durationMillis = M3Motion.Duration.MEDIUM,
-                                easing = M3Motion.EmphasizedDecelerate,
-                            ),
-                            initialOffsetX = { -it },
-                        ),
-                        exit = slideOutHorizontally(
-                            animationSpec = tween(durationMillis = 200),
-                            targetOffsetX = { -it },
-                        ),
-                    )
-                    .consumeClick(),
+                    .fillMaxWidth()
+                    .padding(horizontal = 20.dp, vertical = 4.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
             ) {
-                Column(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .statusBarsPadding()
-                        .navigationBarsPadding(),
+                Text(
+                    text = tabTitles[state.currentPage],
+                    style = MaterialTheme.typography.titleLarge,
+                    fontWeight = FontWeight.Bold,
+                    color = MaterialTheme.colorScheme.onSurface,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f),
+                )
+                Surface(
+                    onClick = onClose,
+                    shape = CircleShape,
+                    color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                    contentColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.size(34.dp),
                 ) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 20.dp, vertical = 14.dp),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically,
+                    Box(contentAlignment = Alignment.Center) {
+                        Icon(
+                            imageVector = Icons.Rounded.Close,
+                            contentDescription = stringResource(R.string.dismiss),
+                            modifier = Modifier.size(18.dp),
+                        )
+                    }
+                }
+            }
+
+            Spacer(modifier = Modifier.height(8.dp))
+
+            LazyRow(
+                state = tabListState,
+                modifier = Modifier.fillMaxWidth(),
+                contentPadding = PaddingValues(horizontal = 16.dp, vertical = 2.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                itemsIndexed(tabTitles) { index, title ->
+                    val isSelected = state.currentPage == index
+                    Surface(
+                        onClick = {
+                            scope.launch {
+                                state.animateScrollToPage(index)
+                            }
+                        },
+                        shape = CircleShape,
+                        color = if (isSelected) {
+                            MaterialTheme.colorScheme.secondaryContainer
+                        } else {
+                            MaterialTheme.colorScheme.surfaceContainerHigh
+                        },
+                        contentColor = if (isSelected) {
+                            MaterialTheme.colorScheme.onSecondaryContainer
+                        } else {
+                            MaterialTheme.colorScheme.onSurfaceVariant
+                        },
+                        border = if (isSelected) null else BorderStroke(
+                            width = 1.dp,
+                            color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.25f),
+                        ),
                     ) {
                         Text(
-                            text = tabTitles[state.currentPage],
-                            style = MaterialTheme.typography.headlineSmall,
-                            fontWeight = FontWeight.Bold,
-                            color = MaterialTheme.colorScheme.onSurface,
+                            text = title,
+                            style = MaterialTheme.typography.labelLarge,
+                            fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Medium,
                             maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.weight(1f),
+                            softWrap = false,
+                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
                         )
-                        Surface(
-                            onClick = onClose,
-                            shape = CircleShape,
-                            color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                            contentColor = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.size(36.dp),
-                        ) {
-                            Box(contentAlignment = Alignment.Center) {
-                                Icon(
-                                    imageVector = Icons.Rounded.Close,
-                                    contentDescription = stringResource(R.string.dismiss),
-                                    modifier = Modifier.size(20.dp),
-                                )
-                            }
-                        }
                     }
+                }
+            }
 
-                    SafeScrollableTabRow(
-                        selectedTabIndex = state.currentPage,
-                        totalTabCount = tabTitles.size,
-                        edgePadding = 16.dp,
-                        containerColor = Color.Transparent,
-                        divider = {},
-                        modifier = Modifier.fillMaxWidth(),
-                    ) {
-                        tabTitles.forEachIndexed { index, title ->
-                            val isSelected = state.currentPage == index
-                            Tab(
-                                selected = isSelected,
-                                onClick = {
-                                    scope.launch {
-                                        state.animateScrollToPage(index)
-                                    }
-                                },
-                                text = {
-                                    Text(
-                                        text = title,
-                                        fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Medium,
-                                        color = if (isSelected) {
-                                            MaterialTheme.colorScheme.primary
-                                        } else {
-                                            MaterialTheme.colorScheme.onSurfaceVariant
-                                        },
-                                    )
-                                },
-                            )
-                        }
-                    }
+            Spacer(modifier = Modifier.height(10.dp))
 
-                    HorizontalDivider(
-                        color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f),
+            HorizontalDivider(
+                color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f),
+            )
+        },
+    ) {
+        HorizontalPager(
+            state = state,
+            modifier = Modifier
+                .fillMaxWidth()
+                .weight(1f, fill = false)
+                .height(pagerHeight),
+        ) { index ->
+            when (index) {
+                0 -> {
+                    ChaptersPager(
+                        viewModel = viewModel,
+                        isDrawerOpen = isOpen,
+                        onChapterSelect = onChapterSelect,
                     )
+                }
 
-                    HorizontalPager(
-                        state = state,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .weight(1f),
-                    ) { index ->
-                        when (index) {
-                            0 -> {
-                                ChaptersPager(
-                                    viewModel = viewModel,
-                                    isDrawerOpen = isOpen,
-                                    onChapterSelect = onChapterSelect,
-                                )
-                            }
+                1 -> {
+                    NotesPager(viewModel, onNoteClick, onUpdateNote, onRemoveNote)
+                }
 
-                            1 -> {
-                                NotesPager(viewModel, onNoteClick, onUpdateNote, onRemoveNote)
-                            }
+                2 -> {
+                    BookmarksPager(viewModel, onBookmarkClick, onRemoveBookmark)
+                }
 
-                            2 -> {
-                                BookmarksPager(viewModel, onBookmarkClick, onRemoveBookmark)
-                            }
+                3 -> {
+                    HighlightsPager(
+                        viewModel,
+                        0,
+                        onRemoveAnnotation,
+                        onUpdateAnnotation,
+                        onClickAnnotation
+                    )
+                }
 
-                            3 -> {
-                                HighlightsPager(
-                                    viewModel,
-                                    0,
-                                    onRemoveAnnotation,
-                                    onUpdateAnnotation,
-                                    onClickAnnotation
-                                )
-                            }
-
-                            4 -> {
-                                HighlightsPager(
-                                    viewModel,
-                                    1,
-                                    onRemoveAnnotation,
-                                    onUpdateAnnotation,
-                                    onClickAnnotation
-                                )
-                            }
-                        }
-                    }
+                4 -> {
+                    HighlightsPager(
+                        viewModel,
+                        1,
+                        onRemoveAnnotation,
+                        onUpdateAnnotation,
+                        onClickAnnotation
+                    )
                 }
             }
         }
@@ -440,7 +406,7 @@ fun ChapterItem(
 ) {
     Surface(
         onClick = onClick,
-        shape = RoundedCornerShape(24.dp),
+        shape = RoundedCornerShape(16.dp),
         color = if (isCurrentChapter) {
             MaterialTheme.colorScheme.secondaryContainer
         } else {
@@ -501,22 +467,16 @@ fun NoteItem(
     var selectedColor by remember { mutableStateOf(note.color.toComposeColor()) }
     val controller = rememberColorPickerController()
 
-    Box(
-        modifier = Modifier
-            .fillMaxWidth()
-            .shadow(
-                elevation = 8.dp,
-                shape = RoundedCornerShape(8.dp),
-                clip = true
-            )
-            .clip(RoundedCornerShape(8.dp))
-            .clickable(onClick = onClick)
-            .background(MaterialTheme.colorScheme.surfaceContainerHigh)
-            .padding(16.dp)
+    Surface(
+        onClick = onClick,
+        shape = RoundedCornerShape(16.dp),
+        color = MaterialTheme.colorScheme.surfaceContainer,
+        modifier = Modifier.fillMaxWidth(),
     ) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
+                .padding(16.dp)
         ) {
             Row(
                 horizontalArrangement = Arrangement.SpaceBetween,
@@ -615,22 +575,16 @@ fun BookmarkItem(
     val formattedDate =
         remember(bookmark.dateAndTime) { dateFormat.format(Date(bookmark.dateAndTime)) }
 
-    Box(
-        modifier = Modifier
-            .fillMaxWidth()
-            .shadow(
-                elevation = 8.dp,
-                shape = RoundedCornerShape(8.dp),
-                clip = true
-            )
-            .clip(RoundedCornerShape(8.dp))
-            .clickable(onClick = onClick)
-            .background(MaterialTheme.colorScheme.surfaceContainerHigh)
-            .padding(16.dp)
+    Surface(
+        onClick = onClick,
+        shape = RoundedCornerShape(16.dp),
+        color = MaterialTheme.colorScheme.surfaceContainer,
+        modifier = Modifier.fillMaxWidth(),
     ) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
+                .padding(16.dp)
         ) {
             Row(
                 horizontalArrangement = Arrangement.SpaceBetween,
@@ -692,21 +646,17 @@ fun AnnotationItem(
     var isPaletteVisible by remember { mutableStateOf(false) }
     var selectedColor by remember { mutableStateOf(annotation.color.toComposeColor()) }
     val controller = rememberColorPickerController()
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .shadow(
-                elevation = 8.dp,
-                shape = RoundedCornerShape(8.dp),
-                clip = true
-            )
-            .clip(RoundedCornerShape(8.dp))
-            .clickable(onClick = {
-                onClickAnnotation.invoke(annotation)
-            })
-            .background(MaterialTheme.colorScheme.surfaceContainerHigh)
-            .padding(16.dp),
+    Surface(
+        onClick = { onClickAnnotation.invoke(annotation) },
+        shape = RoundedCornerShape(16.dp),
+        color = MaterialTheme.colorScheme.surfaceContainer,
+        modifier = Modifier.fillMaxWidth(),
     ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(16.dp),
+        ) {
         Box(
             modifier = Modifier
                 .size(18.dp)
@@ -727,8 +677,9 @@ fun AnnotationItem(
             )
         }
 
-        IconButton(onClick = { onRemoveAnnotation(annotation) }) {
-            Icon(Icons.Default.DeleteOutline, contentDescription = "Remove Annotation")
+            IconButton(onClick = { onRemoveAnnotation(annotation) }) {
+                Icon(Icons.Default.DeleteOutline, contentDescription = "Remove Annotation")
+            }
         }
     }
 

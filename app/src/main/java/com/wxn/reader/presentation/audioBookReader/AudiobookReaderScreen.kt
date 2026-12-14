@@ -1,6 +1,7 @@
 package com.wxn.reader.presentation.audioBookReader
 
 import androidx.compose.animation.core.animate
+import com.wxn.reader.ui.theme.ExpressiveLoadingIndicator
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
@@ -189,7 +190,7 @@ fun LoadingScreen(message: String) {
         contentAlignment = Alignment.Center
     ) {
         Column(horizontalAlignment = Alignment.CenterHorizontally) {
-            CircularProgressIndicator()
+            ExpressiveLoadingIndicator()
             Spacer(modifier = Modifier.height(16.dp))
             Text(text = message)
         }
@@ -242,7 +243,7 @@ fun ErrorScreen(
                     enabled = !isDeleting
                 ) {
                     if (isDeleting) {
-                        CircularProgressIndicator(
+                        ExpressiveLoadingIndicator(
                             modifier = Modifier.size(18.dp),
                             strokeWidth = 2.dp,
                             color = MaterialTheme.colorScheme.onError

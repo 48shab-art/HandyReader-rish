@@ -25,6 +25,7 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import kotlinx.coroutines.delay
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -77,6 +78,7 @@ fun Slider(
     thumbSize: Dp = 20.dp,
     trackHeight: Dp = 4.dp,
     wavyActiveTrack: Boolean = false,
+    animateWave: Boolean = false,
 ) {
     val rangeStart = valueRange.start
     val rangeEnd = valueRange.endInclusive
@@ -213,6 +215,21 @@ fun Slider(
             contentAlignment = Alignment.CenterStart
         ) {
             if (wavyActiveTrack) {
+                var wavePhaseRad by remember { mutableFloatStateOf(0f) }
+                LaunchedEffect(wavyActiveTrack, animateWave) {
+                    if (!animateWave) return@LaunchedEffect
+                    var lastNanos = 0L
+                    val angularSpeed = (2.0 * Math.PI / 1.4).toFloat()
+                    while (true) {
+                        withFrameNanos { frameNanos ->
+                            if (lastNanos != 0L) {
+                                val dt = ((frameNanos - lastNanos) / 1_000_000_000f).coerceIn(0f, 0.05f)
+                                wavePhaseRad = (wavePhaseRad + dt * angularSpeed) % (2.0 * Math.PI).toFloat()
+                            }
+                            lastNanos = frameNanos
+                        }
+                    }
+                }
                 val wavePath = remember { Path() }
                 val waveStrokeWidthPx = with(density) { 4.5.dp.toPx() }
                 val waveAmplitudePx = with(density) { 2.2.dp.toPx() }
@@ -248,6 +265,7 @@ fun Slider(
                         thumbGapPx = thumbGapPx,
                         wavePath = wavePath,
                         waveStroke = waveStroke,
+                        phaseShiftRad = wavePhaseRad,
                     )
                 }
                 val thumbOffsetDp = with(density) { (trackEndPx * snappedProgress).toDp() }

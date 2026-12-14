@@ -52,7 +52,7 @@ import androidx.compose.material.icons.rounded.Speaker
 import androidx.compose.material.icons.sharp.Face
 import androidx.compose.material.icons.sharp.Face2
 import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.CircularProgressIndicator
+import com.wxn.reader.ui.theme.ExpressiveLoadingIndicator
 import androidx.compose.material3.ElevatedButton
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -558,7 +558,7 @@ fun MainTtsPlayer(
                 ) {
                     if (ttsPlayStatus == TtsPlaybackStatus.PENDING_PLAYING ||
                         ttsPlayStatus == TtsPlaybackStatus.PENDING_PAUSE) {
-                        CircularProgressIndicator(modifier = Modifier.size(30.dp))
+                        ExpressiveLoadingIndicator(modifier = Modifier.size(30.dp))
                     } else {
                         Icon(
                             imageVector = when (ttsPlayStatus) {

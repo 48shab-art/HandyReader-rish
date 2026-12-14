@@ -20,7 +20,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.ErrorOutline
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.CircularProgressIndicator
+import com.wxn.reader.ui.theme.ExpressiveLoadingIndicator
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -214,7 +214,7 @@ fun MainReadScreen(viewModel: MainReadViewModel = hiltViewModel()) {
                     shape = RectangleShape,
                     contentScale = ContentScale.FillWidth,
                 )
-                CircularProgressIndicator(
+                ExpressiveLoadingIndicator(
                     modifier = Modifier
                         .align(Alignment.BottomCenter)
                         .padding(bottom = 42.dp)
@@ -262,7 +262,7 @@ fun MainReadScreen(viewModel: MainReadViewModel = hiltViewModel()) {
                         enabled = !isDeleting
                     ) {
                         if (isDeleting) {
-                            CircularProgressIndicator(
+                            ExpressiveLoadingIndicator(
                                 modifier = Modifier.size(18.dp),
                                 strokeWidth = 2.dp,
                                 color = MaterialTheme.colorScheme.onError

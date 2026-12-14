@@ -33,7 +33,7 @@ import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Storage
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
-import androidx.compose.material3.CircularProgressIndicator
+import com.wxn.reader.ui.theme.ExpressiveLoadingIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -494,7 +494,7 @@ private fun ActionButton(
                     modifier = Modifier.weight(1f).height(45.dp),
                     shape = RoundedCornerShape(8.dp)
                 ) {
-                    CircularProgressIndicator(
+                    ExpressiveLoadingIndicator(
                         modifier = Modifier.size(16.dp),
                         strokeWidth = 2.dp
                     )
@@ -522,7 +522,7 @@ private fun ActionButton(
                 modifier = Modifier.fillMaxWidth().height(45.dp),
                 shape = RoundedCornerShape(8.dp)
             ) {
-                CircularProgressIndicator(
+                ExpressiveLoadingIndicator(
                     modifier = Modifier.size(16.dp),
                     strokeWidth = 2.dp
                 )

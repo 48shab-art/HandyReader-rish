@@ -6,17 +6,23 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.WindowInsetsSides
+import androidx.compose.foundation.layout.displayCutout
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.statusBarsIgnoringVisibility
+import androidx.compose.foundation.layout.union
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.outlined.BookmarkAdd
-import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.outlined.Info
 import androidx.compose.material.icons.rounded.BookmarkAdded
 import androidx.compose.material3.Icon
@@ -36,6 +42,7 @@ import com.wxn.reader.R
 import com.wxn.reader.navigation.Screens
 import com.wxn.reader.util.consumeClick
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun TopToolbar(
     isBookmarked: Boolean,
@@ -43,8 +50,6 @@ fun TopToolbar(
     book: Book?,
     bookTitle: String?,
     currentChapter: String,
-    canEdit: Boolean = false,
-    onEditClick: () -> Unit = {},
     bookmark: () -> Unit,
 ) {
     val backDispatcher = LocalOnBackPressedDispatcherOwner.current?.onBackPressedDispatcher
@@ -52,7 +57,11 @@ fun TopToolbar(
     Box(
         modifier = Modifier
             .fillMaxWidth()
-            .statusBarsPadding()
+            .windowInsetsPadding(
+                WindowInsets.statusBarsIgnoringVisibility
+                    .union(WindowInsets.displayCutout)
+                    .only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal)
+            )
             .padding(horizontal = 12.dp, vertical = 8.dp)
             .consumeClick(),
     ) {
@@ -121,24 +130,6 @@ fun TopToolbar(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
-                    if (canEdit) {
-                        Surface(
-                            onClick = onEditClick,
-                            shape = CircleShape,
-                            color = MaterialTheme.colorScheme.secondaryContainer,
-                            contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
-                            modifier = Modifier.size(40.dp),
-                        ) {
-                            Box(contentAlignment = Alignment.Center) {
-                                Icon(
-                                    imageVector = Icons.Outlined.Edit,
-                                    contentDescription = stringResource(R.string.quick_edit),
-                                    modifier = Modifier.size(20.dp),
-                                )
-                            }
-                        }
-                    }
-
                     Surface(
                         onClick = {
                             if (book != null) {

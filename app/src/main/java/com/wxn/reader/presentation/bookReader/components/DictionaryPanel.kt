@@ -40,7 +40,7 @@ import androidx.compose.material.icons.filled.VolumeUp
 import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
-import androidx.compose.material3.CircularProgressIndicator
+import com.wxn.reader.ui.theme.ExpressiveLoadingIndicator
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ExposedDropdownMenuBox
@@ -268,7 +268,7 @@ fun DictionaryPanel(
                                 modifier = Modifier.fillMaxSize(),
                                 contentAlignment = Alignment.Center
                             ) {
-                                CircularProgressIndicator(
+                                ExpressiveLoadingIndicator(
                                     modifier = Modifier.size(32.dp),
                                     strokeWidth = 3.dp
                                 )
@@ -320,7 +320,7 @@ fun DictionaryPanel(
                                 modifier = Modifier.fillMaxSize(),
                                 contentAlignment = Alignment.Center
                             ) {
-                                CircularProgressIndicator(
+                                ExpressiveLoadingIndicator(
                                     modifier = Modifier.size(32.dp),
                                     strokeWidth = 3.dp
                                 )
@@ -425,7 +425,7 @@ private fun WordInfoRow(
             ) {
                 when (playbackState) {
                     AudioPlaybackState.LOADING -> {
-                        CircularProgressIndicator(
+                        ExpressiveLoadingIndicator(
                             modifier = Modifier.size(18.dp),
                             strokeWidth = 2.dp,
                             color = MaterialTheme.colorScheme.primary

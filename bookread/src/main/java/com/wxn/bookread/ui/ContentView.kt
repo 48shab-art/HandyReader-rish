@@ -11,6 +11,8 @@ import android.os.Looper
 import android.view.LayoutInflater
 import android.widget.FrameLayout
 import android.widget.ImageView
+import androidx.core.view.ViewCompat
+import androidx.core.view.WindowInsetsCompat
 import com.wxn.base.ext.getCompatColor
 import com.wxn.base.ext.statusBarHeight
 import com.wxn.base.util.Coroutines
@@ -44,9 +46,36 @@ class ContentView(context: Context) : FrameLayout(context) {
     init {
         //设置背景颜色防止切换背景时文字重叠
         setBackgroundColor(context.getCompatColor(R.color.background))
+        ViewCompat.setOnApplyWindowInsetsListener(this) { _, windowInsets ->
+            applySafeSystemInsets(windowInsets)
+            windowInsets
+        }
         upTipStyle()
         upStyle()
     }
+
+    override fun onAttachedToWindow() {
+        super.onAttachedToWindow()
+        ViewCompat.requestApplyInsets(this)
+    }
+
+    private fun applySafeSystemInsets(windowInsets: WindowInsetsCompat?) {
+        val topInsets = windowInsets?.getInsetsIgnoringVisibility(
+            WindowInsetsCompat.Type.statusBars() or WindowInsetsCompat.Type.displayCutout()
+        )
+        val bottomInsets = windowInsets?.getInsetsIgnoringVisibility(
+            WindowInsetsCompat.Type.navigationBars() or WindowInsetsCompat.Type.displayCutout()
+        )
+        val safeTop = maxOf(topInsets?.top ?: 0, context.statusBarHeight)
+        val safeBottom = bottomInsets?.bottom ?: 0
+        val safeLeft = maxOf(topInsets?.left ?: 0, bottomInsets?.left ?: 0)
+        val safeRight = maxOf(topInsets?.right ?: 0, bottomInsets?.right ?: 0)
+        binding.vwStatusBar.setPadding(0, safeTop, 0, 0)
+        binding.pagePanel.setPadding(safeLeft, 0, safeRight, safeBottom)
+    }
+
+    fun headerHeightPx(): Int =
+        binding.vwStatusBar.height.takeIf { it > 0 } ?: context.statusBarHeight
 
     var callback: SelectTextCallback? = null
 
@@ -83,16 +112,12 @@ class ContentView(context: Context) : FrameLayout(context) {
      * 显示状态栏时隐藏header
      */
     fun upStatusBar() {
-        with(binding.vwStatusBar) {
-            setPadding(paddingLeft, context.statusBarHeight, paddingRight, paddingBottom)
-
-            Coroutines.mainScope().launch {
-//                ChapterProvider.tryCreatePreference(context)
-//                val tipPreference =
-//                    ChapterProvider.readTipPreferencesUtil?.readTIpPreferencesFlow?.firstOrNull()
-//                        ?: return@launch
-
-//                isGone = tipPreference.hideStatusBar || (activity as? BaseActivity)?.isInMultiWindow == true
+        val rootInsets = ViewCompat.getRootWindowInsets(this)
+        if (rootInsets != null) {
+            applySafeSystemInsets(rootInsets)
+        } else {
+            with(binding.vwStatusBar) {
+                setPadding(paddingLeft, context.statusBarHeight, paddingRight, paddingBottom)
             }
         }
     }
@@ -203,7 +228,7 @@ class ContentView(context: Context) : FrameLayout(context) {
         select: (relativePage: Int, lineIndex: Int, charIndex: Int) -> Unit
     ) {
         Coroutines.mainScope().launch {
-            val headerHeight = context.statusBarHeight
+            val headerHeight = headerHeightPx()
             binding.contentTextView.selectText(x, y - headerHeight, select)
         }
     }
@@ -212,7 +237,7 @@ class ContentView(context: Context) : FrameLayout(context) {
      * 移动 选中结束符
      */
     fun selectStartMove(x: Float, y: Float) {
-        val headerHeight = context.statusBarHeight
+        val headerHeight = headerHeightPx()
         binding.contentTextView.selectStartMove(x, y - headerHeight)
     }
 
@@ -227,7 +252,7 @@ class ContentView(context: Context) : FrameLayout(context) {
      * 移动 选中结束符
      */
     fun selectEndMove(x: Float, y: Float) {
-        val headerHeight = context.statusBarHeight
+        val headerHeight = headerHeightPx()
         binding.contentTextView.selectEndMove(x, y - headerHeight)
     }
 
@@ -244,7 +269,7 @@ class ContentView(context: Context) : FrameLayout(context) {
 
     fun getSelectionHandlePositions(): Pair<Pair<Float, Float>, Pair<Float, Float>>? {
         val positions = binding.contentTextView.getSelectionHandlePositions() ?: return null
-        val headerHeight = context.statusBarHeight
+        val headerHeight = headerHeightPx()
         return Pair(
             Pair(positions.first.first, positions.first.second + headerHeight),
             Pair(positions.second.first, positions.second.second + headerHeight)

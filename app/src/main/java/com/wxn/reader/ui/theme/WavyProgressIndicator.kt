@@ -187,6 +187,7 @@ internal fun DrawScope.drawWavySliderTracks(
     thumbGapPx: Float,
     wavePath: Path,
     waveStroke: Stroke,
+    phaseShiftRad: Float = 0f,
 ) {
     val width = size.width
     if (width <= 0f) return
@@ -217,6 +218,7 @@ internal fun DrawScope.drawWavySliderTracks(
                 halfStroke = halfStroke,
                 wavePath = wavePath,
                 waveStroke = waveStroke,
+                phaseShiftRad = phaseShiftRad,
             )
         }
     } else {
@@ -243,6 +245,7 @@ internal fun DrawScope.drawWavySliderTracks(
                 halfStroke = halfStroke,
                 wavePath = wavePath,
                 waveStroke = waveStroke,
+                phaseShiftRad = phaseShiftRad,
             )
         }
     }
@@ -276,6 +279,7 @@ private fun DrawScope.drawWavySegmentLtr(
     halfStroke: Float,
     wavePath: Path,
     waveStroke: Stroke,
+    phaseShiftRad: Float = 0f,
 ) {
     if (endX - startX <= 2f) {
         drawCircle(
@@ -288,15 +292,16 @@ private fun DrawScope.drawWavySegmentLtr(
     val stepPx = (wavelengthPx / 12f).coerceIn(3f, 6f)
     val twoPiOverLambda = (2.0 * Math.PI / wavelengthPx).toFloat()
     wavePath.reset()
-    wavePath.moveTo(startX, centerY)
+    val startY = centerY + sin((-phaseShiftRad).toDouble()).toFloat() * waveAmplitudePx
+    wavePath.moveTo(startX, startY)
     var x = startX + stepPx
     while (x < endX) {
-        val phase = (x - startX) * twoPiOverLambda
+        val phase = (x - startX) * twoPiOverLambda - phaseShiftRad
         val y = centerY + sin(phase.toDouble()).toFloat() * waveAmplitudePx
         wavePath.lineTo(x, y)
         x += stepPx
     }
-    val endPhase = (endX - startX) * twoPiOverLambda
+    val endPhase = (endX - startX) * twoPiOverLambda - phaseShiftRad
     val endY = centerY + sin(endPhase.toDouble()).toFloat() * waveAmplitudePx
     wavePath.lineTo(endX, endY)
     drawPath(path = wavePath, color = activeColor, style = waveStroke)
@@ -312,6 +317,7 @@ private fun DrawScope.drawWavySegmentRtl(
     halfStroke: Float,
     wavePath: Path,
     waveStroke: Stroke,
+    phaseShiftRad: Float = 0f,
 ) {
     if (startRightX - endLeftX <= 2f) {
         drawCircle(
@@ -324,15 +330,16 @@ private fun DrawScope.drawWavySegmentRtl(
     val stepPx = (wavelengthPx / 12f).coerceIn(3f, 6f)
     val twoPiOverLambda = (2.0 * Math.PI / wavelengthPx).toFloat()
     wavePath.reset()
-    wavePath.moveTo(startRightX, centerY)
+    val startY = centerY + sin((-phaseShiftRad).toDouble()).toFloat() * waveAmplitudePx
+    wavePath.moveTo(startRightX, startY)
     var x = startRightX - stepPx
     while (x > endLeftX) {
-        val phase = (startRightX - x) * twoPiOverLambda
+        val phase = (startRightX - x) * twoPiOverLambda - phaseShiftRad
         val y = centerY + sin(phase.toDouble()).toFloat() * waveAmplitudePx
         wavePath.lineTo(x, y)
         x -= stepPx
     }
-    val endPhase = (startRightX - endLeftX) * twoPiOverLambda
+    val endPhase = (startRightX - endLeftX) * twoPiOverLambda - phaseShiftRad
     val endY = centerY + sin(endPhase.toDouble()).toFloat() * waveAmplitudePx
     wavePath.lineTo(endLeftX, endY)
     drawPath(path = wavePath, color = activeColor, style = waveStroke)

@@ -124,7 +124,7 @@ private fun HeroContent(book: Book, onOpenBook: (Book) -> Unit) {
                 .width(100.dp)
                 .height(150.dp),
             bookSource = book.source,
-            shape = RoundedCornerShape(14.dp),
+            shape = RoundedCornerShape(16.dp),
             showText = true,
             contentScale = ContentScale.Crop,
         )

@@ -24,7 +24,7 @@ import androidx.compose.material.icons.filled.VolumeUp
 import androidx.compose.material.icons.outlined.Book
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
-import androidx.compose.material3.CircularProgressIndicator
+import com.wxn.reader.ui.theme.ExpressiveLoadingIndicator
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -166,7 +166,7 @@ fun LookupHistoryCardComposable(
                         ) {
                             when (playbackState) {
                                 AudioPlaybackState.LOADING -> {
-                                    CircularProgressIndicator(
+                                    ExpressiveLoadingIndicator(
                                         modifier = Modifier.size(18.dp),
                                         strokeWidth = 2.dp,
                                         color = MaterialTheme.colorScheme.primary
@@ -218,7 +218,7 @@ fun LookupHistoryCardComposable(
             }
             else if (card.isLoadingDefinition) {
                 // 加载中：显示 loading indicator
-                CircularProgressIndicator(
+                ExpressiveLoadingIndicator(
                     modifier = Modifier.size(24.dp),
                     strokeWidth = 2.dp,
                     color = MaterialTheme.colorScheme.primary

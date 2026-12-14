@@ -16,6 +16,7 @@ import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBars
@@ -105,6 +106,11 @@ fun ReaderInfoBarHost(viewModel: MainReadViewModel) {
     } else {
         0.dp
     }
+    val navigationBarBottomDp = if (systemBarsVisible) {
+        with(density) { WindowInsets.navigationBars.getBottom(density).toDp() }
+    } else {
+        0.dp
+    }
 
     val headerSlots = InfoBarSlots(tip.tipHeaderLeft, tip.tipHeaderMiddle, tip.tipHeaderRight)
     val footerSlots = InfoBarSlots(tip.tipFooterLeft, tip.tipFooterMiddle, tip.tipFooterRight)
@@ -146,6 +152,7 @@ fun ReaderInfoBarHost(viewModel: MainReadViewModel) {
                 modifier = Modifier
                     .align(Alignment.BottomCenter)
                     .fillMaxWidth()
+                    .padding(bottom = navigationBarBottomDp)
             )
         }
     }

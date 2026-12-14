@@ -127,7 +127,7 @@ private fun RecentBookCover(book: Book, onClick: () -> Unit) {
     Column(
         modifier = Modifier
             .width(96.dp)
-            .clip(RoundedCornerShape(12.dp))
+            .clip(RoundedCornerShape(16.dp))
             .clickable(onClick = onClick)
             .padding(bottom = 4.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
@@ -136,7 +136,7 @@ private fun RecentBookCover(book: Book, onClick: () -> Unit) {
             modifier = Modifier
                 .width(96.dp)
                 .height(144.dp)
-                .clip(RoundedCornerShape(12.dp))
+                .clip(RoundedCornerShape(16.dp))
                 .background(MaterialTheme.colorScheme.surfaceVariant),
         ) {
             BookCover(
@@ -146,7 +146,7 @@ private fun RecentBookCover(book: Book, onClick: () -> Unit) {
                 isAudiobook = stringToFileType(book.fileType) == FileType.AUDIOBOOK,
                 modifier = Modifier.fillMaxSize(),
                 bookSource = book.source,
-                shape = RoundedCornerShape(12.dp),
+                shape = RoundedCornerShape(16.dp),
             )
         }
         Spacer(Modifier.height(6.dp))

@@ -30,7 +30,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.CircularProgressIndicator
+import com.wxn.reader.ui.theme.ExpressiveLoadingIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -181,7 +181,7 @@ fun PdfReaderScreen(
         ) {
             when {
                 isLoading -> {
-                    CircularProgressIndicator(modifier = Modifier.align(Alignment.Center))
+                    ExpressiveLoadingIndicator(modifier = Modifier.align(Alignment.Center))
                 }
 
                 errorMessage != null -> {
@@ -224,7 +224,7 @@ fun PdfReaderScreen(
                                 enabled = !isDeleting
                             ) {
                                 if (isDeleting) {
-                                    CircularProgressIndicator(
+                                    ExpressiveLoadingIndicator(
                                         modifier = Modifier.size(18.dp),
                                         strokeWidth = 2.dp,
                                         color = MaterialTheme.colorScheme.onError
@@ -329,7 +329,7 @@ fun PdfReaderScreen(
                                         Text(stringResource(R.string.retry))
                                     }
                                 }
-                                else -> CircularProgressIndicator()
+                                else -> ExpressiveLoadingIndicator()
                             }
                         }
                     }

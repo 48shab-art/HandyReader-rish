@@ -15,19 +15,24 @@ import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
-import androidx.compose.animation.slideInVertically
-import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.asPaddingValues
+import androidx.compose.foundation.layout.displayCutout
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.navigationBarsIgnoringVisibility
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.statusBarsIgnoringVisibility
+import androidx.compose.foundation.layout.union
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.wrapContentHeight
 import androidx.compose.foundation.rememberScrollState
@@ -48,12 +53,14 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.platform.LocalContext
@@ -74,6 +81,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import com.wxn.base.ext.toAndroidColor
 import com.wxn.base.ext.toCompatibleArgb
+import com.wxn.base.ext.toComposeColor
 import com.wxn.base.util.Logger
 import com.wxn.base.util.ToastUtil
 import com.wxn.base.util.launchIO
@@ -112,7 +120,7 @@ import com.wxn.reader.util.TopPopupPositionProvider
 import kotlinx.coroutines.launch
 
 
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 fun ReaderView(
     viewModel: MainReadViewModel,
@@ -349,6 +357,18 @@ fun ReaderView(
 
             NavigationLoadingOverlay(visible = navigationLoading.isLoading)
 
+            val readerPageBgColor = remember(readerPreferences.backgroundColor) {
+                readerPreferences.backgroundColor.toComposeColor()
+            }
+            AnimatedVisibility(
+                visible = areToolbarsVisible,
+                enter = fadeIn(animationSpec = tween(durationMillis = 220)),
+                exit = fadeOut(animationSpec = tween(durationMillis = 180)),
+                modifier = Modifier.fillMaxSize(),
+            ) {
+                ReaderOverlayEdgeFades(pageBackgroundColor = readerPageBgColor)
+            }
+
             val canQuickEdit = remember(book?.fileType, book?.filePath) {
                 book?.let { b ->
                     val ft = FileType.stringToFileType(b.fileType)
@@ -363,8 +383,8 @@ fun ReaderView(
 
             AnimatedVisibility(
                 visible = areToolbarsVisible,
-                enter = fadeIn() + slideInVertically(initialOffsetY = { -it }),
-                exit = fadeOut() + slideOutVertically(targetOffsetY = { -it }),
+                enter = fadeIn(animationSpec = tween(durationMillis = 220)),
+                exit = fadeOut(animationSpec = tween(durationMillis = 180)),
             ) {
                 TopToolbar(
                     isBookmarked = isBookmarked,
@@ -372,8 +392,6 @@ fun ReaderView(
                     book = book,
                     bookTitle = book?.title,
                     currentChapter = curChapterName,
-                    canEdit = canQuickEdit,
-                    onEditClick = { viewModel.openQuickEdit() },
                     bookmark = {
                         if (isBookmarked) {
                             viewModel.deleteBookmark()
@@ -409,64 +427,23 @@ fun ReaderView(
                 onSkipToNextUtterance = { viewModel.skipToNextUtterance() },
                 onSkipToPreviousUtterance = { viewModel.skipToPreviousUtterance() }
             )
-            // ActionModeLayout
-            if (isDrawerOpen) {
-                Box(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .clickable(
-                            interactionSource = remember { MutableInteractionSource() },
-                            indication = null
-                        ) {
-                            viewModel.showReaderDrawer(false)
-                            viewModel.showColorSelectionPanel(false)
-                        }
-                )
-            }
 
-            Column(
-                modifier = Modifier.align(Alignment.BottomCenter)
-            ) {
-                AnimatedVisibility(
-                    visible = !showReaderUISettings && !showReaderSettings,
-                ) {
-                    BottomToolbar(
-                        textPageFactory = viewModel.pageController.pageFactory,
-                        showToolbar = areToolbarsVisible,
-                        viewModel = viewModel,
-                        onToggleAppearanceSettings = { viewModel.readerUISettingsOpen() },
-                        onToggleReaderSettings = { viewModel.readerSettingsOpen() },
-                        textToSpeech = {
-                            // Android 13+ 需要通知权限
-                            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                                // 检查权限状态
-                                when (ContextCompat.checkSelfPermission(
-                                    context,
-                                    Manifest.permission.POST_NOTIFICATIONS
-                                )) {
-                                    PackageManager.PERMISSION_GRANTED -> {
-                                        // 已授予，直接启动 TTS
-                                        viewModel.toggleTts()
-                                    }
-
-                                    else -> {
-                                        // 未授予，先显示说明对话框
-                                        showPermissionExplanationDialog.value = true
-                                    }
-                                }
-                            } else {
-                                // Android 12 及以下，不需要该权限，直接启动
-                                viewModel.toggleTts()
-                            }
-                        }
-                    )
-                }
+            val density = LocalDensity.current
+            var bottomBarHeightPx by remember { mutableIntStateOf(0) }
+            val navBarBottomDp = WindowInsets.navigationBarsIgnoringVisibility
+                .asPaddingValues()
+                .calculateBottomPadding()
+            val bottomBarHeightDp = with(density) { bottomBarHeightPx.toDp() }
+            val floatingMenuBottomClearance = if (areToolbarsVisible && bottomBarHeightDp > 0.dp) {
+                bottomBarHeightDp + 8.dp
+            } else {
+                navBarBottomDp + 16.dp
             }
 
             ReaderDrawer(
                 viewModel = viewModel,
                 isOpen = isDrawerOpen,
-
+                bottomClearance = floatingMenuBottomClearance,
                 onClose = { viewModel.showReaderDrawer(false) },
                 onNoteClick = { note ->
                     // Handle note click, e.g., navigate to the note's location in the book
@@ -505,6 +482,90 @@ fun ReaderView(
                     }
                 },
             )
+
+            appPreferences?.let { prefs ->
+                ReaderUISettings(
+                    visible = showReaderUISettings,
+                    appPreferences = prefs,
+                    viewModel = viewModel,
+                    readerPreferences = readerPreferences,
+                    bottomClearance = floatingMenuBottomClearance,
+                    onDismiss = { viewModel.readerUISettingsOpen(false) },
+                )
+            }
+
+            //阅读设置
+            ReaderSettings(
+                visible = showReaderSettings,
+                viewModel = viewModel,
+                readerPreferences = readerPreferences,
+                bottomClearance = floatingMenuBottomClearance,
+                onDismiss = { viewModel.readerSettingsOpen(false) },
+            )
+
+            Box(
+                modifier = Modifier.align(Alignment.BottomCenter)
+            ) {
+                BottomToolbar(
+                    textPageFactory = viewModel.pageController.pageFactory,
+                    showToolbar = areToolbarsVisible,
+                    viewModel = viewModel,
+                    isDrawerOpen = isDrawerOpen,
+                    showReaderSettings = showReaderSettings,
+                    showReaderUISettings = showReaderUISettings,
+                    canEdit = canQuickEdit,
+                    onEditClick = { viewModel.openQuickEdit() },
+                    onToggleDrawer = {
+                        val next = !isDrawerOpen
+                        if (next) {
+                            viewModel.readerSettingsOpen(false)
+                            viewModel.readerUISettingsOpen(false)
+                        }
+                        viewModel.showReaderDrawer(next)
+                    },
+                    onToggleAppearanceSettings = {
+                        val next = !showReaderUISettings
+                        if (next) {
+                            viewModel.showReaderDrawer(false)
+                            viewModel.readerSettingsOpen(false)
+                        }
+                        viewModel.readerUISettingsOpen(next)
+                    },
+                    onToggleReaderSettings = {
+                        val next = !showReaderSettings
+                        if (next) {
+                            viewModel.showReaderDrawer(false)
+                            viewModel.readerUISettingsOpen(false)
+                        }
+                        viewModel.readerSettingsOpen(next)
+                    },
+                    onHeightChanged = { bottomBarHeightPx = it },
+                    textToSpeech = {
+                        // Android 13+ 需要通知权限
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                            // 检查权限状态
+                            when (ContextCompat.checkSelfPermission(
+                                context,
+                                Manifest.permission.POST_NOTIFICATIONS
+                            )) {
+                                PackageManager.PERMISSION_GRANTED -> {
+                                    // 已授予，直接启动 TTS
+                                    viewModel.toggleTts()
+                                }
+
+                                else -> {
+                                    // 未授予，先显示说明对话框
+                                    showPermissionExplanationDialog.value = true
+                                }
+                            }
+                        } else {
+                            // Android 12 及以下，不需要该权限，直接启动
+                            viewModel.toggleTts()
+                        }
+                    }
+                )
+            }
+
             if (showNoteDialog) {
                 NoteDialog(
                     appPreferences = appPreferences!!,
@@ -545,24 +606,6 @@ fun ReaderView(
                         viewModel.cancelTextSelected()
                     },
 
-                )
-            }
-
-            if (showReaderUISettings) {
-                ReaderUISettings(
-                    appPreferences = appPreferences!!,
-                    viewModel = viewModel,
-                    readerPreferences = readerPreferences,
-                    onDismiss = { viewModel.readerUISettingsOpen(false) }
-                )
-            }
-
-            //阅读设置
-            if (showReaderSettings) {
-                ReaderSettings(
-                    viewModel = viewModel,
-                    readerPreferences = readerPreferences,
-                    onDismiss = { viewModel.readerSettingsOpen(false) }
                 )
             }
 
@@ -912,8 +955,8 @@ fun ReaderView(
 
         if (searchSheetState == SearchSheetState.MINIMIZED) {
             val fabBottomPadding by animateDpAsState(
-                targetValue = if (areToolbarsVisible) 138.dp else 16.dp,
-                animationSpec = tween(durationMillis = 300),
+                targetValue = if (areToolbarsVisible) 144.dp else 24.dp,
+                animationSpec = tween(durationMillis = 220),
                 label = "fabBottomPadding"
             )
             Box(
@@ -1011,6 +1054,49 @@ fun ReaderView(
                 }
             )
         }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun ReaderOverlayEdgeFades(
+    pageBackgroundColor: Color,
+) {
+    val topSafeInset = WindowInsets.statusBarsIgnoringVisibility
+        .union(WindowInsets.displayCutout)
+        .asPaddingValues()
+        .calculateTopPadding()
+    val bottomSafeInset = WindowInsets.navigationBarsIgnoringVisibility
+        .asPaddingValues()
+        .calculateBottomPadding()
+
+    Box(modifier = Modifier.fillMaxSize()) {
+        Box(
+            modifier = Modifier
+                .align(Alignment.TopCenter)
+                .fillMaxWidth()
+                .height(topSafeInset + 104.dp)
+                .background(
+                    brush = Brush.verticalGradient(
+                        0.0f to pageBackgroundColor.copy(alpha = 0.96f),
+                        0.52f to pageBackgroundColor.copy(alpha = 0.72f),
+                        1.0f to Color.Transparent,
+                    )
+                )
+        )
+        Box(
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .fillMaxWidth()
+                .height(bottomSafeInset + 148.dp)
+                .background(
+                    brush = Brush.verticalGradient(
+                        0.0f to Color.Transparent,
+                        0.46f to pageBackgroundColor.copy(alpha = 0.72f),
+                        1.0f to pageBackgroundColor.copy(alpha = 0.96f),
+                    )
+                )
+        )
     }
 }
 

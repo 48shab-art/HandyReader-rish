@@ -41,7 +41,7 @@ import androidx.compose.material.icons.sharp.Face2
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.CircularProgressIndicator
+import com.wxn.reader.ui.theme.ExpressiveLoadingIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -190,7 +190,7 @@ fun TTSModelsListPage(
                                             downloadStates[name]?.let { downloadState ->
                                                 if (downloadState.isDownloading) {
                                                     if (downloadState.progress <= 0f) {
-                                                        CircularProgressIndicator(
+                                                        ExpressiveLoadingIndicator(
                                                             modifier = Modifier.size(24.dp),
                                                             strokeWidth = 2.dp
                                                         )
@@ -218,7 +218,7 @@ fun TTSModelsListPage(
                                 .height(300.dp),
                             contentAlignment = Alignment.Center
                         ) {
-                            CircularProgressIndicator()
+                            ExpressiveLoadingIndicator()
                         }
                     }
 
@@ -416,7 +416,7 @@ fun TTSModelsListPage(
                                             .padding(16.dp),
                                         contentAlignment = Alignment.Center
                                     ) {
-                                        CircularProgressIndicator(modifier = Modifier.size(32.dp))
+                                        ExpressiveLoadingIndicator(modifier = Modifier.size(32.dp))
                                     }
                                 }
                             }
@@ -446,7 +446,7 @@ fun TTSModelsListPage(
                         .fillMaxSize(),
                     contentAlignment = Alignment.Center
                 ) {
-                    CircularProgressIndicator()
+                    ExpressiveLoadingIndicator()
                 }
             }
 
@@ -665,7 +665,7 @@ private fun TTSModelItem(
                     // Download/Expand button
                     if (downloadState?.isDownloading == true) { //downloading
                         if (downloadState.progress <= 0f) {
-                            CircularProgressIndicator(
+                            ExpressiveLoadingIndicator(
                                 modifier = Modifier.size(24.dp),
                                 strokeWidth = 2.dp
                             )
@@ -679,7 +679,7 @@ private fun TTSModelItem(
                         }
                     } else if (downloadState?.isExtracting == true) {  //解压缩中
                         //                    Text(stringResource(R.string.extracting))
-                        CircularProgressIndicator(
+                        ExpressiveLoadingIndicator(
                             modifier = Modifier.size(24.dp),
                             strokeWidth = 2.dp,
                             color = MaterialTheme.colorScheme.secondary,
@@ -693,7 +693,7 @@ private fun TTSModelItem(
                             contentDescription = "Downloaded"
                         )
                     } else if (downloadState != null) {  //pending downloading
-                        CircularProgressIndicator(
+                        ExpressiveLoadingIndicator(
                             modifier = Modifier.size(24.dp),
                             strokeWidth = 2.dp
                         )
@@ -898,7 +898,7 @@ fun ModelCardLayer(viewModel: TTSModelsListViewModel) {
                             contentAlignment = Alignment.Center
                         ) {
 
-                            CircularProgressIndicator(
+                            ExpressiveLoadingIndicator(
                                 modifier = Modifier.size(24.dp),
                                 strokeWidth = 2.dp
                             )
