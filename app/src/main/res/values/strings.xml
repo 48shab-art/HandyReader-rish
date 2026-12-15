@@ -1173,4 +1173,20 @@
     <string name="system_tts_speakers_manage">Voice &amp; Audio Format Settings</string>
     <string name="delete_book_offline_title">Remove Book Audio</string>
     <string name="delete_book_offline_desc">Delete all %1$d offline chapters for \"%2$s\"?</string>
+    <string name="tts_style_apply">Apply</string>
+    <string name="tts_style_applied_chip">Active style: %1$s</string>
+    <string name="tts_style_unsaved_hint">Edited — tap Apply to activate</string>
+    <string name="tts_dual_voice_hindi_title">Dual-Voice Hindi Dialogue</string>
+    <string name="tts_dual_voice_hindi_desc">Speak English narration in your main voice while automatically switching to a Hindi voice for Devanagari or quoted Hinglish dialogue</string>
+    <string name="tts_hindi_dialogue_voice_label">Hindi Dialogue Voice</string>
+    <string name="tts_voice_preview_cd">Preview voice</string>
+    <string name="tts_voice_stop_preview_cd">Stop voice preview</string>
+    <string name="tts_indian_voices_badge">Regional &amp; Indian voices</string>
+    <string name="tts_refresh_voices">Refresh voices</string>
+    <string name="tts_download_failed_retry">Failed — Retry (%1$s)</string>
+    <string name="tts_download_notif_channel_name">Offline Audio Downloads</string>
+    <string name="tts_download_notif_title">Downloading Chapter Audio</string>
+    <string name="tts_download_notif_progress">Chunk %1$d of %2$d (%3$d%%)</string>
+    <string name="tts_download_notif_done">Offline chapter ready (%1$s)</string>
+    <string name="tts_download_notif_failed">Download failed: %1$s</string>
 </resources>

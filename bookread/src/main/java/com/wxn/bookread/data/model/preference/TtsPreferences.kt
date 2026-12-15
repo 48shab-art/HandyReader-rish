@@ -22,6 +22,8 @@ data class TtsPreferences constructor(
     val geminiStylePrompt: String = "",
     val edgeVoice: String = DEFAULT_EDGE_VOICE,
     val fallbackPolicy: TtsFallbackPolicy = TtsFallbackPolicy.AUTO_SWITCH_EDGE,
+    val dualVoiceHindiDialogue: Boolean = false,
+    val hindiDialogueVoice: String = DEFAULT_HINDI_VOICE,
     val playerButtonStyle: PlayerButtonStyle = PlayerButtonStyle.CLASSIC_CENTERED,
     val highlightStyle: TtsHighlightStyle = TtsHighlightStyle.EXPRESSIVE_TYPE,
     val miniBarThumbnailShape: MiniBarThumbnailShape = MiniBarThumbnailShape.CLOVER_4_LEAF,
@@ -34,5 +36,6 @@ data class TtsPreferences constructor(
         const val DEFAULT_GEMINI_MODEL = "gemini-3.8-flash-tts"
         const val DEFAULT_GEMINI_VOICE = "Kore"
         const val DEFAULT_EDGE_VOICE = "en-US-AriaNeural"
+        const val DEFAULT_HINDI_VOICE = "hi-IN-SwaraNeural"
     }
 }

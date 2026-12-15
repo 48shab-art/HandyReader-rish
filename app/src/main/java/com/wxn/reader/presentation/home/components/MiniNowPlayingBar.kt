@@ -239,7 +239,12 @@ fun MiniNowPlayingBar(
     }
     val spinActive = isPlaying && ttsState.miniBarSpinEnabled
 
-    val engineLabel = when (TTSEngineType.fromCode(ttsState.engineType)) {
+    val liveEngineCode = if (ttsState.ttsPlayerStatus != TtsPlaybackStatus.IDLE) {
+        ttsState.activeEngineType
+    } else {
+        ttsState.engineType
+    }
+    val engineLabel = when (TTSEngineType.fromCode(liveEngineCode)) {
         TTSEngineType.GEMINI -> stringResource(R.string.tts_engine_gemini)
         TTSEngineType.EDGE_TTS -> stringResource(R.string.tts_engine_edge)
         TTSEngineType.SYSTEM -> stringResource(R.string.tts_engine_system_short)

@@ -881,6 +881,58 @@ private fun highlightAnnotationAndGetRect(
     )
 }
 
+private data class TappedLineHit(
+    val pageItem: ContinuousPageProvider.MergedPageItem,
+    val globalIndex: Int,
+    val itemOffset: Int,
+    val line: TextLine,
+)
+
+private fun findTappedLineHit(
+    offset: Offset,
+    lazyListState: LazyListState,
+    mergedPages: List<ContinuousPageProvider.MergedPageItem>,
+    padding: Float = 10f,
+): TappedLineHit? {
+    val clickX = offset.x
+    val clickY = offset.y
+    var pageItem: ContinuousPageProvider.MergedPageItem? = null
+    var globalIndex = -1
+    var itemOffset = 0
+
+    for (itemInfo in lazyListState.layoutInfo.visibleItemsInfo) {
+        val itemTop = itemInfo.offset
+        val itemBottom = itemTop + itemInfo.size
+        if (clickY >= itemTop && clickY < itemBottom) {
+            pageItem = mergedPages.getOrNull(itemInfo.index)
+            globalIndex = itemInfo.index
+            itemOffset = itemTop
+            break
+        }
+    }
+    val foundPage = pageItem ?: return null
+    val localY = clickY - itemOffset
+    var clickLine: TextLine? = null
+    for (line in foundPage.page.textLines) {
+        if (line.isLine) continue
+        if (localY >= line.lineTop && localY <= line.lineBottom) {
+            val span = line.textChars.visualSpan()
+            if (span != null && clickX >= span.first - padding && clickX <= span.second + padding) {
+                clickLine = line
+                break
+            }
+            if (clickLine == null) clickLine = line
+        }
+    }
+    val foundLine = clickLine ?: return null
+    return TappedLineHit(
+        pageItem = foundPage,
+        globalIndex = globalIndex,
+        itemOffset = itemOffset,
+        line = foundLine,
+    )
+}
+
 private fun handleAnnotationTap(
     offset: Offset,
     viewModel: MainReadViewModel,
@@ -947,20 +999,7 @@ private fun handleAnnotationTap(
         }
     }
 
-    var clickLine: TextLine? = null
-    for (line in textPage.textLines) {
-        if (line.isLine) continue   // 边框行：无字符命中语义，clickLine 恒取文本行（边框行 Y 带为真实行带，不得落入 Y 判定）
-        if (localY >= line.lineTop && localY <= line.lineBottom) {
-            // 表格同一 Y 带多个单元格行：取 X 跨距覆盖触点的格（对齐 PageView lineRect 双轴语义）
-            val span = line.textChars.visualSpan()
-            if (span != null && clickX >= span.first - padding && clickX <= span.second + padding) {
-                clickLine = line
-                break
-            }
-            if (clickLine == null) clickLine = line   // Y 兜底（触点在格间隙/行尾空白），等待同带内更精确命中
-        }
-    }
-    val line = clickLine ?: run {
+    val line = findTappedLineHit(offset, lazyListState, mergedPages, padding)?.line ?: run {
         Logger.d("handleAnnotationTap::clickLine is null")
         return false
     }
@@ -1046,6 +1085,15 @@ private fun handleTap(
     if (viewModel.isAutoReadActive) {
         viewModel.pageController.clickCenter()
         return
+    }
+
+    if (pageProvider.pageController.getSpeakBookStatus().speakingStatus != TtsPlaybackStatus.IDLE) {
+        val hit = findTappedLineHit(offset, lazyListState, mergedPages)
+        if (hit != null && !hit.line.isImage && !hit.line.isLine) {
+            if (viewModel.onReaderParagraphTappedForTts(hit.pageItem.page.chapterIndex, hit.line.paragraphIndex)) {
+                return
+            }
+        }
     }
 
     val clickAreaMode = readerPreferences.clickAreaMode

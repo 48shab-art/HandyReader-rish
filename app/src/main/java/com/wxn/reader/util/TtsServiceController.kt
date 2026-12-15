@@ -20,6 +20,7 @@ import com.wxn.reader.service.TtsError
 import com.wxn.reader.service.TtsPlaybackService
 import com.wxn.reader.service.TtsPlaybackService.Companion.ACTION_PAUSE
 import com.wxn.reader.service.TtsPlaybackService.Companion.ACTION_RESUME
+import com.wxn.reader.service.TtsPlaybackService.Companion.ACTION_SEEK_TO_PARAGRAPH
 import com.wxn.reader.service.TtsPlaybackService.Companion.ACTION_SEEK_TO_POSITION_MS
 import com.wxn.reader.service.TtsPlaybackService.Companion.ACTION_SEEK_TO_PROGRESS
 import com.wxn.reader.service.TtsPlaybackService.Companion.ACTION_SEEK_TO_SENTENCE
@@ -34,6 +35,7 @@ import com.wxn.reader.service.TtsPlaybackService.Companion.ACTION_TO_NEXT
 import com.wxn.reader.service.TtsPlaybackService.Companion.ACTION_TO_PREV
 import com.wxn.reader.service.TtsPlaybackService.Companion.EXTRA_CONFIG
 import com.wxn.reader.service.TtsPlaybackService.Companion.EXTRA_LANG
+import com.wxn.reader.service.TtsPlaybackService.Companion.EXTRA_PARAGRAPH_INDEX
 import com.wxn.reader.service.TtsPlaybackService.Companion.EXTRA_PITCH
 import com.wxn.reader.service.TtsPlaybackService.Companion.EXTRA_POSITION_MS
 import com.wxn.reader.service.TtsPlaybackService.Companion.EXTRA_PROGRESS
@@ -121,6 +123,21 @@ class TtsServiceController @Inject constructor(
                 context,
                 ACTION_SEEK_TO_SENTENCE,
                 applyIntent = { intent -> intent.putExtra(EXTRA_SENTENCE_INDEX, sentenceIndex) }
+            )
+        }
+    }
+
+    @OptIn(UnstableApi::class)
+    override fun seekToParagraph(context: Context, paragraphIndex: Int) {
+        Logger.i("TtsServiceController: seekToParagraph=$paragraphIndex")
+        executeOnServiceReady {
+            service?.seekToParagraphTts(paragraphIndex)?.let {
+                return@executeOnServiceReady
+            }
+            sendCommand(
+                context,
+                ACTION_SEEK_TO_PARAGRAPH,
+                applyIntent = { intent -> intent.putExtra(EXTRA_PARAGRAPH_INDEX, paragraphIndex) }
             )
         }
     }

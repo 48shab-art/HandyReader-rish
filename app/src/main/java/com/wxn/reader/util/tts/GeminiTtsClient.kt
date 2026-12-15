@@ -33,9 +33,9 @@ class TtsSynthesisException(
 ) : Exception(userMessage, cause)
 
 /**
- * Gemini 3.8 TTS REST client targeting the v1beta generateContent endpoint.
- * Passes the optional Narrator Style Prompt strictly via structured `speech_metadata`
- * so stage directions are never spoken aloud.
+ * Gemini 3.8 TTS REST client targeting the v1beta generateContent & voices endpoints.
+ * Passes the optional Narrator Style Prompt strictly via structured
+ * `annotations: [{"type": "speech_metadata", "style": ...}]` so stage directions are never spoken aloud.
  */
 object GeminiTtsClient {
 
@@ -119,6 +119,92 @@ object GeminiTtsClient {
         }
     }
 
+    suspend fun fetchAvailableVoices(apiKey: String): List<GeminiVoiceOption> {
+        val trimmedKey = apiKey.trim()
+        if (trimmedKey.isEmpty()) return emptyList()
+
+        val request = Request.Builder()
+            .url("https://generativelanguage.googleapis.com/v1beta/voices")
+            .header("x-goog-api-key", trimmedKey)
+            .get()
+            .build()
+
+        val response = try {
+            executeCall(request)
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (t: Throwable) {
+            Logger.w("GeminiTtsClient fetchAvailableVoices failed: ${t.message}")
+            return emptyList()
+        }
+        if (response.httpCode !in 200..299 || response.body.isBlank()) {
+            Logger.w("GeminiTtsClient fetchAvailableVoices HTTP ${response.httpCode}")
+            return emptyList()
+        }
+
+        return parseVoicesResponse(response.body)
+    }
+
+    internal fun parseVoicesResponse(body: String): List<GeminiVoiceOption> {
+        val root = runCatching { JSONObject(body) }.getOrNull() ?: return emptyList()
+        val array = root.optJSONArray("voices") ?: return emptyList()
+        val parsed = ArrayList<GeminiVoiceOption>(array.length())
+
+        for (i in 0 until array.length()) {
+            val obj = array.optJSONObject(i) ?: continue
+            val rawName = obj.optString("name")
+                .ifBlank { obj.optString("voiceId") }
+                .ifBlank { obj.optString("id") }
+                .trim()
+            if (rawName.isEmpty()) continue
+            val cleanId = rawName.substringAfterLast('/')
+
+            val langs = buildList {
+                val arr = obj.optJSONArray("languageCodes")
+                if (arr != null) {
+                    for (j in 0 until arr.length()) {
+                        arr.optString(j).takeIf { it.isNotBlank() }?.let(::add)
+                    }
+                }
+                obj.optString("languageCode").takeIf { it.isNotBlank() }?.let(::add)
+            }
+            val primaryLang = langs.firstOrNull {
+                it.equals("en-IN", ignoreCase = true) || it.equals("hi-IN", ignoreCase = true)
+            } ?: langs.firstOrNull()
+                ?: when {
+                    cleanId.contains("en-IN", ignoreCase = true) -> "en-IN"
+                    cleanId.contains("hi-IN", ignoreCase = true) -> "hi-IN"
+                    else -> "en-US"
+                }
+
+            val displayName = obj.optString("displayName")
+                .ifBlank { cleanId.substringAfterLast('-') }
+                .trim()
+            val gender = obj.optString("ssmlGender")
+                .ifBlank { obj.optString("gender") }
+                .lowercase()
+                .replaceFirstChar { it.uppercase() }
+            val styleHint = obj.optString("description")
+                .ifBlank {
+                    listOfNotNull(
+                        primaryLang.takeIf { it.equals("en-IN", true) || it.equals("hi-IN", true) }
+                            ?.let { if (it.equals("hi-IN", true)) "Hindi (India)" else "English (India)" },
+                        gender.takeIf { it.isNotBlank() && it != "Unspecified" },
+                    ).joinToString(" · ").ifBlank { "Gemini Voice" }
+                }
+
+            parsed.add(
+                GeminiVoiceOption(
+                    id = cleanId,
+                    displayName = displayName,
+                    styleHint = styleHint,
+                    languageCode = primaryLang,
+                )
+            )
+        }
+        return parsed
+    }
+
     internal fun buildRequestPayload(
         text: String,
         voice: String,
@@ -128,10 +214,13 @@ object GeminiTtsClient {
             put("text", text)
             if (stylePrompt.isNotBlank()) {
                 put(
-                    "speech_metadata",
-                    JSONObject().apply {
-                        put("style", stylePrompt)
-                    },
+                    "annotations",
+                    JSONArray().put(
+                        JSONObject().apply {
+                            put("type", "speech_metadata")
+                            put("style", stylePrompt)
+                        },
+                    ),
                 )
             }
         }

@@ -37,12 +37,18 @@ import androidx.compose.material.icons.outlined.CloudDownload
 import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.GraphicEq
 import androidx.compose.material.icons.outlined.RecordVoiceOver
+import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.Visibility
 import androidx.compose.material.icons.outlined.VisibilityOff
+import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.Stop
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilterChip
+import androidx.compose.material3.InputChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -89,6 +95,8 @@ import com.wxn.reader.presentation.settings.viewmodels.AudioPlayerSettingsViewMo
 import com.wxn.reader.presentation.settings.viewmodels.DownloadedAudioBookItem
 import com.wxn.reader.presentation.sharedComponents.BookCover
 import com.wxn.reader.presentation.sharedComponents.ExpressiveSubPageScaffold
+import com.wxn.reader.util.tts.EdgeVoiceOption
+import com.wxn.reader.util.tts.GeminiVoiceOption
 import com.wxn.reader.util.tts.TtsVoiceCatalog
 import com.wxn.reader.util.tts.offline.OfflineTtsMode
 
@@ -141,6 +149,16 @@ fun AudioEnginesVoicesScreen(
     val navController = LocalNavController.current
     val ttsPrefs by viewModel.ttsPreferences.collectAsStateWithLifecycle()
     val savedApiKey by viewModel.geminiApiKey.collectAsStateWithLifecycle()
+    val regionalGeminiVoices by viewModel.regionalGeminiVoices.collectAsStateWithLifecycle()
+    val playingPreviewId by viewModel.playingPreviewVoiceId.collectAsStateWithLifecycle()
+    val loadingPreviewId by viewModel.loadingPreviewVoiceId.collectAsStateWithLifecycle()
+    val previewError by viewModel.previewError.collectAsStateWithLifecycle()
+
+    LaunchedEffect(savedApiKey) {
+        if (savedApiKey.isNotBlank()) {
+            viewModel.refreshGeminiVoices()
+        }
+    }
 
     var apiKeyDraft by remember { mutableStateOf(savedApiKey) }
     var showApiKey by remember { mutableStateOf(false) }
@@ -153,10 +171,12 @@ fun AudioEnginesVoicesScreen(
     var stylePromptDraft by remember { mutableStateOf(ttsPrefs?.geminiStylePrompt.orEmpty()) }
     LaunchedEffect(ttsPrefs?.geminiStylePrompt) {
         ttsPrefs?.geminiStylePrompt?.let { persisted ->
-            if (stylePromptDraft != persisted && stylePromptDraft.isBlank()) {
-                stylePromptDraft = persisted
-            }
+            stylePromptDraft = persisted
         }
+    }
+
+    val allGeminiVoices = remember(regionalGeminiVoices) {
+        TtsVoiceCatalog.geminiVoices + regionalGeminiVoices
     }
 
     var voiceSearchQuery by remember { mutableStateOf("") }
@@ -217,16 +237,33 @@ fun AudioEnginesVoicesScreen(
                                 fontWeight = FontWeight.SemiBold,
                             )
                         }
-                        Surface(
-                            shape = CircleShape,
-                            color = MaterialTheme.colorScheme.secondaryContainer,
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
                         ) {
-                            Text(
-                                text = stringResource(R.string.gemini_voices_count, TtsVoiceCatalog.geminiVoices.size),
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSecondaryContainer,
-                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
-                            )
+                            if (savedApiKey.isNotBlank()) {
+                                IconButton(
+                                    onClick = { viewModel.refreshGeminiVoices(force = true) },
+                                    modifier = Modifier.size(30.dp),
+                                ) {
+                                    Icon(
+                                        Icons.Outlined.Refresh,
+                                        contentDescription = stringResource(R.string.tts_refresh_voices),
+                                        modifier = Modifier.size(16.dp),
+                                    )
+                                }
+                            }
+                            Surface(
+                                shape = CircleShape,
+                                color = MaterialTheme.colorScheme.secondaryContainer,
+                            ) {
+                                Text(
+                                    text = stringResource(R.string.gemini_voices_count, allGeminiVoices.size),
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSecondaryContainer,
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                                )
+                            }
                         }
                     }
 
@@ -322,14 +359,48 @@ fun AudioEnginesVoicesScreen(
                                 shape = RoundedCornerShape(14.dp),
                                 modifier = Modifier.fillMaxWidth(),
                             )
-                            val filteredVoices = remember(voiceSearchQuery) {
+                            val filteredVoices = remember(voiceSearchQuery, allGeminiVoices) {
                                 val q = voiceSearchQuery.trim()
                                 if (q.isEmpty()) {
-                                    TtsVoiceCatalog.geminiVoices
+                                    allGeminiVoices
                                 } else {
-                                    TtsVoiceCatalog.geminiVoices.filter {
+                                    allGeminiVoices.filter {
                                         it.displayName.contains(q, ignoreCase = true) ||
-                                            it.styleHint.contains(q, ignoreCase = true)
+                                            it.styleHint.contains(q, ignoreCase = true) ||
+                                            it.languageCode.contains(q, ignoreCase = true)
+                                    }
+                                }
+                            }
+                            if (regionalGeminiVoices.isNotEmpty()) {
+                                Text(
+                                    text = stringResource(R.string.tts_indian_voices_badge),
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.primary,
+                                )
+                            }
+                            if (!previewError.isNullOrBlank()) {
+                                Surface(
+                                    shape = RoundedCornerShape(12.dp),
+                                    color = MaterialTheme.colorScheme.errorContainer,
+                                    contentColor = MaterialTheme.colorScheme.onErrorContainer,
+                                    modifier = Modifier.fillMaxWidth(),
+                                ) {
+                                    Row(
+                                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                    ) {
+                                        Text(
+                                            text = previewError.orEmpty(),
+                                            style = MaterialTheme.typography.bodySmall,
+                                            modifier = Modifier.weight(1f),
+                                        )
+                                        IconButton(
+                                            onClick = { viewModel.clearPreviewError() },
+                                            modifier = Modifier.size(24.dp),
+                                        ) {
+                                            Icon(Icons.Default.Close, contentDescription = null, modifier = Modifier.size(14.dp))
+                                        }
                                     }
                                 }
                             }
@@ -339,34 +410,94 @@ fun AudioEnginesVoicesScreen(
                             ) {
                                 filteredVoices.forEach { voice ->
                                     val isSelected = prefs.geminiVoice == voice.id
-                                    FilterChip(
+                                    val previewKey = "gemini:${voice.id}"
+                                    val labelSuffix = if (voice.languageCode != "en-US") {
+                                        "${voice.languageCode} · ${voice.styleHint}"
+                                    } else {
+                                        voice.styleHint
+                                    }
+                                    VoiceChipWithPreview(
+                                        label = "${voice.displayName} · $labelSuffix",
                                         selected = isSelected,
-                                        onClick = { viewModel.updateGeminiVoice(voice.id) },
-                                        label = {
-                                            Text("${voice.displayName} · ${voice.styleHint}")
+                                        isPlayingPreview = playingPreviewId == previewKey,
+                                        isLoadingPreview = loadingPreviewId == previewKey,
+                                        onSelect = { viewModel.updateGeminiVoice(voice.id) },
+                                        onTogglePreview = {
+                                            viewModel.toggleGeminiVoicePreview(
+                                                voice = voice,
+                                                model = prefs.geminiModel,
+                                                stylePrompt = prefs.geminiStylePrompt,
+                                            )
                                         },
-                                        leadingIcon = if (isSelected) {
-                                            { Icon(Icons.Default.Check, contentDescription = null, modifier = Modifier.size(16.dp)) }
-                                        } else null,
                                     )
                                 }
                             }
                         }
                     }
 
+                    val trimmedDraft = stylePromptDraft.trim()
+                    val appliedPrompt = prefs.geminiStylePrompt.trim()
+                    val hasPendingStyleEdit = trimmedDraft != appliedPrompt
+
                     OutlinedTextField(
                         value = stylePromptDraft,
-                        onValueChange = {
-                            stylePromptDraft = it
-                            viewModel.updateGeminiStylePrompt(it)
-                        },
+                        onValueChange = { stylePromptDraft = it },
                         label = { Text(stringResource(R.string.tts_gemini_style_prompt_label)) },
                         placeholder = { Text(stringResource(R.string.tts_gemini_style_prompt_placeholder)) },
-                        supportingText = { Text(stringResource(R.string.tts_gemini_style_prompt_helper)) },
+                        supportingText = {
+                            Text(
+                                text = if (hasPendingStyleEdit) {
+                                    stringResource(R.string.tts_style_unsaved_hint)
+                                } else {
+                                    stringResource(R.string.tts_gemini_style_prompt_helper)
+                                },
+                            )
+                        },
                         maxLines = 3,
                         shape = RoundedCornerShape(16.dp),
                         modifier = Modifier.fillMaxWidth(),
                     )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Box(modifier = Modifier.weight(1f)) {
+                            if (appliedPrompt.isNotBlank()) {
+                                InputChip(
+                                    selected = true,
+                                    onClick = {},
+                                    label = {
+                                        Text(
+                                            text = stringResource(R.string.tts_style_applied_chip, appliedPrompt),
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                    },
+                                    trailingIcon = {
+                                        Icon(
+                                            Icons.Default.Close,
+                                            contentDescription = stringResource(R.string.close),
+                                            modifier = Modifier
+                                                .size(16.dp)
+                                                .clickable {
+                                                    stylePromptDraft = ""
+                                                    viewModel.updateGeminiStylePrompt("")
+                                                },
+                                        )
+                                    },
+                                )
+                            }
+                        }
+                        Spacer(modifier = Modifier.width(8.dp))
+                        FilledTonalButton(
+                            onClick = { viewModel.updateGeminiStylePrompt(trimmedDraft) },
+                            enabled = hasPendingStyleEdit || (trimmedDraft.isNotBlank() && appliedPrompt.isBlank()),
+                            shape = RoundedCornerShape(12.dp),
+                        ) {
+                            Text(stringResource(R.string.tts_style_apply))
+                        }
+                    }
 
                     Text(
                         text = stringResource(R.string.tts_fallback_policy_label),
@@ -422,12 +553,14 @@ fun AudioEnginesVoicesScreen(
                     ) {
                         TtsVoiceCatalog.edgeVoices.forEach { edgeVoice ->
                             val isSelected = prefs.edgeVoice == edgeVoice.shortName
-                            FilterChip(
+                            val previewKey = "edge:${edgeVoice.shortName}"
+                            VoiceChipWithPreview(
+                                label = "${edgeVoice.displayName} (${edgeVoice.locale})",
                                 selected = isSelected,
-                                onClick = { viewModel.updateEdgeVoice(edgeVoice.shortName) },
-                                label = {
-                                    Text("${edgeVoice.displayName} (${edgeVoice.locale})")
-                                },
+                                isPlayingPreview = playingPreviewId == previewKey,
+                                isLoadingPreview = loadingPreviewId == previewKey,
+                                onSelect = { viewModel.updateEdgeVoice(edgeVoice.shortName) },
+                                onTogglePreview = { viewModel.toggleEdgeVoicePreview(edgeVoice) },
                             )
                         }
                     }
@@ -506,6 +639,9 @@ fun AudioPlayerHighlightsScreen(
     viewModel: AudioPlayerSettingsViewModel = hiltViewModel(),
 ) {
     val ttsPrefs by viewModel.ttsPreferences.collectAsStateWithLifecycle()
+    val regionalGeminiVoices by viewModel.regionalGeminiVoices.collectAsStateWithLifecycle()
+    val playingPreviewId by viewModel.playingPreviewVoiceId.collectAsStateWithLifecycle()
+    val loadingPreviewId by viewModel.loadingPreviewVoiceId.collectAsStateWithLifecycle()
 
     AudioSubPageContainer(
         title = stringResource(R.string.audio_player_highlights_title),
@@ -561,6 +697,85 @@ fun AudioPlayerHighlightsScreen(
                                 { Icon(Icons.Default.Check, contentDescription = null, modifier = Modifier.size(16.dp)) }
                             } else null,
                         )
+                    }
+                }
+            }
+        }
+
+        item {
+            val hindiOptions = remember(regionalGeminiVoices) {
+                TtsVoiceCatalog.hindiDialogueVoices(regionalGeminiVoices)
+            }
+            AudioSettingsCard(title = stringResource(R.string.tts_dual_voice_hindi_title)) {
+                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                    ) {
+                        Column(
+                            modifier = Modifier
+                                .weight(1f)
+                                .padding(end = 12.dp),
+                        ) {
+                            Text(
+                                text = stringResource(R.string.tts_dual_voice_hindi_title),
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.SemiBold,
+                            )
+                            Text(
+                                text = stringResource(R.string.tts_dual_voice_hindi_desc),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                        Switch(
+                            checked = prefs.dualVoiceHindiDialogue,
+                            onCheckedChange = { viewModel.updateDualVoiceHindiDialogue(it) },
+                        )
+                    }
+
+                    AnimatedVisibility(visible = prefs.dualVoiceHindiDialogue) {
+                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Text(
+                                text = stringResource(R.string.tts_hindi_dialogue_voice_label),
+                                style = MaterialTheme.typography.labelMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                            FlowRow(
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                hindiOptions.forEach { option ->
+                                    val isSelected = prefs.hindiDialogueVoice == option.id
+                                    val previewKey = if (option.isEdgeVoice) {
+                                        "edge:${option.id}"
+                                    } else {
+                                        "gemini:${option.id}"
+                                    }
+                                    VoiceChipWithPreview(
+                                        label = "${option.label} · ${option.subtitle}",
+                                        selected = isSelected,
+                                        isPlayingPreview = playingPreviewId == previewKey,
+                                        isLoadingPreview = loadingPreviewId == previewKey,
+                                        onSelect = { viewModel.updateHindiDialogueVoice(option.id) },
+                                        onTogglePreview = {
+                                            if (option.isEdgeVoice) {
+                                                viewModel.toggleEdgeVoicePreview(
+                                                    TtsVoiceCatalog.findEdgeVoice(option.id)
+                                                )
+                                            } else {
+                                                viewModel.toggleGeminiVoicePreview(
+                                                    voice = TtsVoiceCatalog.findGeminiVoice(option.id),
+                                                    model = prefs.geminiModel,
+                                                    stylePrompt = prefs.geminiStylePrompt,
+                                                )
+                                            }
+                                        },
+                                    )
+                                }
+                            }
+                        }
                     }
                 }
             }
@@ -989,6 +1204,102 @@ private fun OfflineAudioBookSection(
                                 )
                             }
                         }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun VoiceChipWithPreview(
+    label: String,
+    selected: Boolean,
+    isPlayingPreview: Boolean,
+    isLoadingPreview: Boolean,
+    onSelect: () -> Unit,
+    onTogglePreview: () -> Unit,
+) {
+    Surface(
+        shape = RoundedCornerShape(12.dp),
+        color = if (selected) {
+            MaterialTheme.colorScheme.secondaryContainer
+        } else {
+            MaterialTheme.colorScheme.surfaceContainerHigh
+        },
+        border = BorderStroke(
+            width = 1.dp,
+            color = if (selected) {
+                MaterialTheme.colorScheme.primary.copy(alpha = 0.65f)
+            } else {
+                MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)
+            },
+        ),
+    ) {
+        Row(
+            modifier = Modifier.padding(start = 10.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            Row(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(8.dp))
+                    .clickable(onClick = onSelect)
+                    .padding(horizontal = 2.dp, vertical = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(5.dp),
+            ) {
+                if (selected) {
+                    Icon(
+                        imageVector = Icons.Default.Check,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(15.dp),
+                    )
+                }
+                Text(
+                    text = label,
+                    style = MaterialTheme.typography.labelMedium,
+                    color = if (selected) {
+                        MaterialTheme.colorScheme.onSecondaryContainer
+                    } else {
+                        MaterialTheme.colorScheme.onSurface
+                    },
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+            Surface(
+                onClick = onTogglePreview,
+                shape = CircleShape,
+                color = if (isPlayingPreview) {
+                    MaterialTheme.colorScheme.primary
+                } else {
+                    MaterialTheme.colorScheme.surfaceContainerHighest
+                },
+                contentColor = if (isPlayingPreview) {
+                    MaterialTheme.colorScheme.onPrimary
+                } else {
+                    MaterialTheme.colorScheme.primary
+                },
+                modifier = Modifier.size(28.dp),
+            ) {
+                Box(contentAlignment = Alignment.Center) {
+                    when {
+                        isLoadingPreview -> CircularProgressIndicator(
+                            strokeWidth = 2.dp,
+                            modifier = Modifier.size(14.dp),
+                        )
+                        isPlayingPreview -> Icon(
+                            imageVector = Icons.Rounded.Stop,
+                            contentDescription = stringResource(R.string.tts_voice_stop_preview_cd),
+                            modifier = Modifier.size(15.dp),
+                        )
+                        else -> Icon(
+                            imageVector = Icons.Rounded.PlayArrow,
+                            contentDescription = stringResource(R.string.tts_voice_preview_cd),
+                            modifier = Modifier.size(16.dp),
+                        )
                     }
                 }
             }

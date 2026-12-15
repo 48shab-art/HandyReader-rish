@@ -55,6 +55,7 @@ import androidx.compose.material.icons.rounded.RecordVoiceOver
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.SkipNext
 import androidx.compose.material.icons.rounded.SkipPrevious
+import androidx.compose.material.icons.rounded.Stop
 import androidx.compose.material.icons.rounded.Visibility
 import androidx.compose.material.icons.rounded.VisibilityOff
 import androidx.compose.material3.AlertDialog
@@ -62,9 +63,11 @@ import androidx.compose.material3.BottomSheetDefaults
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.InputChip
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
@@ -149,7 +152,17 @@ fun TtsPlayer(
     val ttsPanelStatus by viewModel.ttsPanelStatus.collectAsStateWithLifecycle()
     val ttsState by viewModel.ttsState.collectAsStateWithLifecycle()
     val geminiApiKey by viewModel.geminiApiKey.collectAsStateWithLifecycle()
+    val regionalGeminiVoices by viewModel.regionalGeminiVoices.collectAsStateWithLifecycle()
+    val playingPreviewVoiceId by viewModel.playingPreviewVoiceId.collectAsStateWithLifecycle()
+    val loadingPreviewVoiceId by viewModel.loadingPreviewVoiceId.collectAsStateWithLifecycle()
+    val previewError by viewModel.previewError.collectAsStateWithLifecycle()
     val ttsErrorBanner by viewModel.ttsErrorBanner.collectAsStateWithLifecycle()
+
+    LaunchedEffect(geminiApiKey) {
+        if (geminiApiKey.isNotBlank()) {
+            viewModel.refreshGeminiVoices()
+        }
+    }
     val currentBook by viewModel.book.collectAsStateWithLifecycle()
     val curChapterIndex by viewModel.curChapterIndex.collectAsStateWithLifecycle()
     val offlineStatuses by remember(currentBook?.id) {
@@ -215,7 +228,12 @@ fun TtsPlayer(
         label = "ttsCardBottomClearance",
     )
 
-    val activeEngine = ttsPrefs?.ttsEngineType ?: TTSEngineType.SYSTEM
+    val preferredEngine = ttsPrefs?.ttsEngineType ?: TTSEngineType.SYSTEM
+    val activeEngine = if (ttsState.ttsPlayerStatus != TtsPlaybackStatus.IDLE) {
+        TTSEngineType.fromCode(ttsState.activeEngineType)
+    } else {
+        preferredEngine
+    }
     val engineBadgeLabel = when (activeEngine) {
         TTSEngineType.GEMINI -> stringResource(R.string.tts_engine_gemini)
         TTSEngineType.EDGE_TTS -> stringResource(R.string.tts_engine_edge)
@@ -371,10 +389,28 @@ fun TtsPlayer(
                 ) { panel ->
                     when (panel) {
                         TtsPlayerPanelStatus.PanelShowVoiceSelect -> {
+                            val geminiVoicesList = remember(regionalGeminiVoices) {
+                                TtsVoiceCatalog.geminiVoices + regionalGeminiVoices
+                            }
                             VoicePickerCardContent(
-                                activeEngine = activeEngine,
+                                activeEngine = preferredEngine,
+                                geminiVoices = geminiVoicesList,
                                 selectedGeminiVoice = ttsPrefs?.geminiVoice ?: TtsPreferences.DEFAULT_GEMINI_VOICE,
                                 selectedEdgeVoice = ttsPrefs?.edgeVoice ?: TtsPreferences.DEFAULT_EDGE_VOICE,
+                                playingPreviewVoiceId = playingPreviewVoiceId,
+                                loadingPreviewVoiceId = loadingPreviewVoiceId,
+                                previewError = previewError,
+                                onDismissPreviewError = { viewModel.clearVoicePreviewError() },
+                                onToggleGeminiPreview = { voice ->
+                                    viewModel.toggleGeminiVoicePreview(
+                                        voice = voice,
+                                        model = ttsPrefs?.geminiModel ?: TtsPreferences.DEFAULT_GEMINI_MODEL,
+                                        stylePrompt = ttsPrefs?.geminiStylePrompt.orEmpty(),
+                                    )
+                                },
+                                onToggleEdgePreview = { voice ->
+                                    viewModel.toggleEdgeVoicePreview(voice)
+                                },
                                 onSelectGeminiVoice = { voiceId ->
                                     viewModel.updateGeminiVoice(voiceId)
                                     viewModel.setTtsPanelStatus(TtsPlayerPanelStatus.PanelShowSettings)
@@ -1123,18 +1159,22 @@ private fun TtsSettingsCardContent(
                         onClick = onOpenVoicePicker,
                     )
 
-                    // Narrator Style Prompt passed via speech_metadata (never spoken aloud)
+                    // Narrator Style Prompt passed via annotations: [{"type": "speech_metadata", "style": ...}]
+                    val trimmedStyleDraft = stylePromptText.trim()
+                    val appliedStyle = storedStyle.trim()
+                    val hasStyleEdits = trimmedStyleDraft != appliedStyle
                     OutlinedTextField(
                         value = stylePromptText,
-                        onValueChange = { next ->
-                            stylePromptText = next
-                            onGeminiStylePromptChange(next)
-                        },
+                        onValueChange = { stylePromptText = it },
                         label = { Text(stringResource(R.string.tts_gemini_style_prompt_label)) },
                         placeholder = { Text(stringResource(R.string.tts_gemini_style_prompt_placeholder)) },
                         supportingText = {
                             Text(
-                                text = stringResource(R.string.tts_gemini_style_prompt_helper),
+                                text = if (hasStyleEdits) {
+                                    stringResource(R.string.tts_style_unsaved_hint)
+                                } else {
+                                    stringResource(R.string.tts_gemini_style_prompt_helper)
+                                },
                                 style = MaterialTheme.typography.labelSmall,
                             )
                         },
@@ -1142,6 +1182,51 @@ private fun TtsSettingsCardContent(
                         shape = RoundedCornerShape(14.dp),
                         modifier = Modifier.fillMaxWidth(),
                     )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Box(modifier = Modifier.weight(1f)) {
+                            if (appliedStyle.isNotBlank()) {
+                                InputChip(
+                                    selected = true,
+                                    onClick = {},
+                                    label = {
+                                        Text(
+                                            text = stringResource(R.string.tts_style_applied_chip, appliedStyle),
+                                            style = MaterialTheme.typography.labelSmall,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                    },
+                                    trailingIcon = {
+                                        Icon(
+                                            imageVector = Icons.Rounded.Close,
+                                            contentDescription = stringResource(R.string.close),
+                                            modifier = Modifier
+                                                .size(15.dp)
+                                                .clickable {
+                                                    stylePromptText = ""
+                                                    onGeminiStylePromptChange("")
+                                                },
+                                        )
+                                    },
+                                )
+                            }
+                        }
+                        Spacer(modifier = Modifier.width(8.dp))
+                        FilledTonalButton(
+                            onClick = { onGeminiStylePromptChange(trimmedStyleDraft) },
+                            enabled = hasStyleEdits || (trimmedStyleDraft.isNotBlank() && appliedStyle.isBlank()),
+                            shape = RoundedCornerShape(12.dp),
+                        ) {
+                            Text(
+                                text = stringResource(R.string.tts_style_apply),
+                                style = MaterialTheme.typography.labelMedium,
+                            )
+                        }
+                    }
                 }
 
                 TTSEngineType.EDGE_TTS -> {
@@ -1427,15 +1512,19 @@ private fun OfflineChapterQuickPill(
         shape = CircleShape,
         color = when (state) {
             is OfflineChapterDownloadState.Downloaded -> MaterialTheme.colorScheme.primaryContainer
+            is OfflineChapterDownloadState.Failed -> MaterialTheme.colorScheme.errorContainer
             else -> MaterialTheme.colorScheme.surfaceContainerHighest
         },
         contentColor = when (state) {
             is OfflineChapterDownloadState.Downloaded -> MaterialTheme.colorScheme.onPrimaryContainer
+            is OfflineChapterDownloadState.Failed -> MaterialTheme.colorScheme.onErrorContainer
             else -> MaterialTheme.colorScheme.onSurfaceVariant
         },
     ) {
         Row(
-            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+            modifier = Modifier
+                .widthIn(max = 220.dp)
+                .padding(horizontal = 10.dp, vertical = 6.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(5.dp),
         ) {
@@ -1476,6 +1565,22 @@ private fun OfflineChapterQuickPill(
                         ),
                         style = MaterialTheme.typography.labelSmall,
                         maxLines = 1,
+                    )
+                }
+                is OfflineChapterDownloadState.Failed -> {
+                    Icon(
+                        imageVector = Icons.Rounded.ErrorOutline,
+                        contentDescription = null,
+                        modifier = Modifier.size(14.dp),
+                    )
+                    Text(
+                        text = stringResource(
+                            R.string.tts_download_failed_retry,
+                            state.errorMessage.take(28),
+                        ),
+                        style = MaterialTheme.typography.labelSmall,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
                     )
                 }
                 else -> {
@@ -1548,8 +1653,15 @@ private fun TtsPickerRow(
 @Composable
 private fun VoicePickerCardContent(
     activeEngine: TTSEngineType,
+    geminiVoices: List<com.wxn.reader.util.tts.GeminiVoiceOption>,
     selectedGeminiVoice: String,
     selectedEdgeVoice: String,
+    playingPreviewVoiceId: String?,
+    loadingPreviewVoiceId: String?,
+    previewError: String?,
+    onDismissPreviewError: () -> Unit,
+    onToggleGeminiPreview: (com.wxn.reader.util.tts.GeminiVoiceOption) -> Unit,
+    onToggleEdgePreview: (com.wxn.reader.util.tts.EdgeVoiceOption) -> Unit,
     onSelectGeminiVoice: (String) -> Unit,
     onSelectEdgeVoice: (String) -> Unit,
     onBack: () -> Unit,
@@ -1621,6 +1733,39 @@ private fun VoicePickerCardContent(
 
         Spacer(modifier = Modifier.height(8.dp))
 
+        if (!previewError.isNullOrBlank()) {
+            Surface(
+                shape = RoundedCornerShape(10.dp),
+                color = MaterialTheme.colorScheme.errorContainer,
+                contentColor = MaterialTheme.colorScheme.onErrorContainer,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(bottom = 6.dp),
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Text(
+                        text = previewError,
+                        style = MaterialTheme.typography.labelSmall,
+                        modifier = Modifier.weight(1f),
+                    )
+                    IconButton(
+                        onClick = onDismissPreviewError,
+                        modifier = Modifier.size(22.dp),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Close,
+                            contentDescription = stringResource(R.string.close),
+                            modifier = Modifier.size(14.dp),
+                        )
+                    }
+                }
+            }
+        }
+
         LazyColumn(
             modifier = Modifier
                 .fillMaxWidth()
@@ -1628,12 +1773,21 @@ private fun VoicePickerCardContent(
             verticalArrangement = Arrangement.spacedBy(6.dp),
         ) {
             if (activeEngine == TTSEngineType.GEMINI) {
-                items(TtsVoiceCatalog.geminiVoices, key = { it.id }) { voice ->
+                items(geminiVoices, key = { it.id }) { voice ->
                     val isSelected = selectedGeminiVoice == voice.id
+                    val previewKey = "gemini:${voice.id}"
+                    val subtitle = if (voice.languageCode != "en-US") {
+                        "${voice.languageCode} · ${voice.styleHint}"
+                    } else {
+                        voice.styleHint
+                    }
                     VoiceOptionRow(
                         title = voice.displayName,
-                        subtitle = voice.styleHint,
+                        subtitle = subtitle,
                         selected = isSelected,
+                        isPlayingPreview = playingPreviewVoiceId == previewKey,
+                        isLoadingPreview = loadingPreviewVoiceId == previewKey,
+                        onTogglePreview = { onToggleGeminiPreview(voice) },
                         onClick = { onSelectGeminiVoice(voice.id) },
                     )
                 }
@@ -1647,10 +1801,14 @@ private fun VoicePickerCardContent(
                 }
                 items(filtered, key = { it.shortName }) { voice ->
                     val isSelected = selectedEdgeVoice == voice.shortName
+                    val previewKey = "edge:${voice.shortName}"
                     VoiceOptionRow(
                         title = voice.displayName,
                         subtitle = "${voice.regionLabel} · ${voice.gender}",
                         selected = isSelected,
+                        isPlayingPreview = playingPreviewVoiceId == previewKey,
+                        isLoadingPreview = loadingPreviewVoiceId == previewKey,
+                        onTogglePreview = { onToggleEdgePreview(voice) },
                         onClick = { onSelectEdgeVoice(voice.shortName) },
                     )
                 }
@@ -1664,6 +1822,9 @@ private fun VoiceOptionRow(
     title: String,
     subtitle: String,
     selected: Boolean,
+    isPlayingPreview: Boolean,
+    isLoadingPreview: Boolean,
+    onTogglePreview: () -> Unit,
     onClick: () -> Unit,
 ) {
     Surface(
@@ -1704,12 +1865,51 @@ private fun VoiceOptionRow(
                     },
                 )
             }
-            if (selected) {
-                Icon(
-                    imageVector = Icons.Rounded.Check,
-                    contentDescription = null,
-                    modifier = Modifier.size(18.dp),
-                )
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Surface(
+                    onClick = onTogglePreview,
+                    shape = CircleShape,
+                    color = if (isPlayingPreview) {
+                        MaterialTheme.colorScheme.primary
+                    } else {
+                        MaterialTheme.colorScheme.surfaceContainerHighest
+                    },
+                    contentColor = if (isPlayingPreview) {
+                        MaterialTheme.colorScheme.onPrimary
+                    } else {
+                        MaterialTheme.colorScheme.primary
+                    },
+                    modifier = Modifier.size(32.dp),
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        when {
+                            isLoadingPreview -> CircularProgressIndicator(
+                                strokeWidth = 2.dp,
+                                modifier = Modifier.size(16.dp),
+                            )
+                            isPlayingPreview -> Icon(
+                                imageVector = Icons.Rounded.Stop,
+                                contentDescription = stringResource(R.string.tts_voice_stop_preview_cd),
+                                modifier = Modifier.size(16.dp),
+                            )
+                            else -> Icon(
+                                imageVector = Icons.Rounded.PlayArrow,
+                                contentDescription = stringResource(R.string.tts_voice_preview_cd),
+                                modifier = Modifier.size(18.dp),
+                            )
+                        }
+                    }
+                }
+                if (selected) {
+                    Icon(
+                        imageVector = Icons.Rounded.Check,
+                        contentDescription = null,
+                        modifier = Modifier.size(18.dp),
+                    )
+                }
             }
         }
     }

@@ -29,7 +29,7 @@ class OfflineTtsDownloadManager @Inject constructor(
         val request = OfflineTtsDownloadWorker.buildRequest(bookId, chapterIndex, mode)
         workManager.enqueueUniqueWork(
             OfflineTtsDownloadWorker.uniqueWorkName(bookId, chapterIndex),
-            ExistingWorkPolicy.KEEP,
+            ExistingWorkPolicy.REPLACE,
             request,
         )
     }

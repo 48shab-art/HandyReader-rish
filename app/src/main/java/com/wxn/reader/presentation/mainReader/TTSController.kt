@@ -125,6 +125,9 @@ abstract class TTSController(
     fun seekToSentence(sentenceIndex: Int) =
         ttsServiceController.seekToSentence(context, sentenceIndex)
     @OptIn(UnstableApi::class)
+    fun seekToParagraph(paragraphIndex: Int) =
+        ttsServiceController.seekToParagraph(context, paragraphIndex)
+    @OptIn(UnstableApi::class)
     fun seekToProgress(progress: Float) =
         ttsServiceController.seekToProgress(context, progress)
     @OptIn(UnstableApi::class)

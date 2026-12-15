@@ -34,6 +34,100 @@ object BreakParagraphUtil {
     }
 
     /**
+     * Produces paragraph-boundary-aligned SpeakSentence items so TTS chunks and highlights
+     * always begin at offset 0 of the active paragraph instead of mid-paragraph sub-sentences.
+     * Oversized paragraphs (> 1800 chars) are only split cleanly across sentence boundaries.
+     */
+    fun buildParagraphSentences(
+        paragraph: String,
+        language: Locale,
+        chapterIndex: Int,
+        paragraphIndex: Int,
+        maxChunkChars: Int = 1800,
+    ): List<SpeakSentence> {
+        val trimmed = paragraph.trim()
+        if (trimmed.isEmpty()) return emptyList()
+        if (trimmed.length <= maxChunkChars) {
+            return listOf(
+                SpeakSentence(
+                    sentence = trimmed,
+                    locator = Locator(
+                        id = getUtteranceId(chapterIndex, paragraphIndex, 0, paragraphIndex, paragraph.length),
+                        chapterIndex = chapterIndex,
+                        startParagraphIndex = paragraphIndex,
+                        endParagraphIndex = paragraphIndex,
+                        startTextOffset = 0,
+                        endTextOffset = paragraph.length,
+                        progression = 0.0,
+                    ),
+                )
+            )
+        }
+
+        // Oversized single paragraph: merge broken sentences into <= maxChunkChars slices
+        val broken = BreakSentenceUtil.breakSentence(paragraph, language)
+        if (broken.isEmpty()) {
+            return listOf(
+                SpeakSentence(
+                    sentence = trimmed,
+                    locator = Locator(
+                        id = getUtteranceId(chapterIndex, paragraphIndex, 0, paragraphIndex, paragraph.length),
+                        chapterIndex = chapterIndex,
+                        startParagraphIndex = paragraphIndex,
+                        endParagraphIndex = paragraphIndex,
+                        startTextOffset = 0,
+                        endTextOffset = paragraph.length,
+                        progression = 0.0,
+                    ),
+                )
+            )
+        }
+
+        val result = ArrayList<SpeakSentence>()
+        var batchStart = 0
+        var batchEnd = 0
+        val sb = StringBuilder()
+
+        fun flushBatch() {
+            val text = sb.toString().trim()
+            if (text.isNotEmpty()) {
+                val safeStart = if (result.isEmpty()) 0 else batchStart
+                result.add(
+                    SpeakSentence(
+                        sentence = text,
+                        locator = Locator(
+                            id = getUtteranceId(chapterIndex, paragraphIndex, safeStart, paragraphIndex, batchEnd),
+                            chapterIndex = chapterIndex,
+                            startParagraphIndex = paragraphIndex,
+                            endParagraphIndex = paragraphIndex,
+                            startTextOffset = safeStart,
+                            endTextOffset = batchEnd,
+                            progression = 0.0,
+                        ),
+                    )
+                )
+            }
+            sb.clear()
+        }
+
+        for ((text, sOffset, eOffset) in broken) {
+            val clean = text.trim()
+            if (clean.isEmpty()) continue
+            if (sb.isNotEmpty() && sb.length + 1 + clean.length > maxChunkChars) {
+                flushBatch()
+                batchStart = sOffset
+            } else if (sb.isEmpty()) {
+                batchStart = if (result.isEmpty()) 0 else sOffset
+            }
+            if (sb.isNotEmpty()) sb.append(' ')
+            sb.append(clean)
+            batchEnd = maxOf(batchEnd, eOffset)
+        }
+        flushBatch()
+        return result
+    }
+
+    /**
      * 为 TTS 引擎预处理文本：
      * 1. 去除首尾标点（stripPunctuation）
      * 2. 删除句中的引号、书名号（朗读无声，避免 TTS 噪音）

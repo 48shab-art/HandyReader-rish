@@ -53,6 +53,8 @@ interface PageViewCallback  : TextPageFactoryCallback {
     fun clickedAnnotation(annotationIds: List<String>)
 
     fun clickedNote(noteId: String)
+
+    fun onTapParagraphForTts(chapterIndex: Int, paragraphIndex: Int): Boolean = false
 }
 
 /** 翻页模式 PageView 手势冻结钩子（按下冻结、抬起恢复；单击语义由 PageView 接管后经 VM 分发） */

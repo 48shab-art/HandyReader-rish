@@ -44,6 +44,8 @@ class TtsPreferencesUtil @Inject constructor(
         val GEMINI_STYLE_PROMPT = stringPreferencesKey("gemini_style_prompt")
         val EDGE_VOICE = stringPreferencesKey("edge_voice")
         val FALLBACK_POLICY = stringPreferencesKey("tts_fallback_policy")
+        val DUAL_VOICE_HINDI_DIALOGUE = booleanPreferencesKey("dual_voice_hindi_dialogue")
+        val HINDI_DIALOGUE_VOICE = stringPreferencesKey("hindi_dialogue_voice")
         val PLAYER_BUTTON_STYLE = stringPreferencesKey("player_button_style")
         val HIGHLIGHT_STYLE = stringPreferencesKey("tts_highlight_style")
         val MINI_BAR_THUMBNAIL_SHAPE = stringPreferencesKey("mini_bar_thumbnail_shape")
@@ -66,6 +68,8 @@ class TtsPreferencesUtil @Inject constructor(
             geminiStylePrompt = "",
             edgeVoice = TtsPreferences.DEFAULT_EDGE_VOICE,
             fallbackPolicy = TtsFallbackPolicy.AUTO_SWITCH_EDGE,
+            dualVoiceHindiDialogue = false,
+            hindiDialogueVoice = TtsPreferences.DEFAULT_HINDI_VOICE,
             playerButtonStyle = PlayerButtonStyle.CLASSIC_CENTERED,
             highlightStyle = TtsHighlightStyle.EXPRESSIVE_TYPE,
             miniBarThumbnailShape = MiniBarThumbnailShape.CLOVER_4_LEAF,
@@ -108,6 +112,10 @@ class TtsPreferencesUtil @Inject constructor(
             geminiStylePrompt = preferences[GEMINI_STYLE_PROMPT] ?: defaultPreferences.geminiStylePrompt,
             edgeVoice = preferences[EDGE_VOICE]?.takeIf { it.isNotBlank() } ?: defaultPreferences.edgeVoice,
             fallbackPolicy = TtsFallbackPolicy.fromString(preferences[FALLBACK_POLICY]),
+            dualVoiceHindiDialogue = preferences[DUAL_VOICE_HINDI_DIALOGUE]
+                ?: defaultPreferences.dualVoiceHindiDialogue,
+            hindiDialogueVoice = preferences[HINDI_DIALOGUE_VOICE]?.takeIf { it.isNotBlank() }
+                ?: defaultPreferences.hindiDialogueVoice,
             playerButtonStyle = PlayerButtonStyle.fromString(preferences[PLAYER_BUTTON_STYLE]),
             highlightStyle = TtsHighlightStyle.fromString(preferences[HIGHLIGHT_STYLE]),
             miniBarThumbnailShape = MiniBarThumbnailShape.fromString(preferences[MINI_BAR_THUMBNAIL_SHAPE]),
@@ -135,6 +143,8 @@ class TtsPreferencesUtil @Inject constructor(
             preferences[GEMINI_STYLE_PROMPT] = newPreferences.geminiStylePrompt
             preferences[EDGE_VOICE] = newPreferences.edgeVoice
             preferences[FALLBACK_POLICY] = newPreferences.fallbackPolicy.name
+            preferences[DUAL_VOICE_HINDI_DIALOGUE] = newPreferences.dualVoiceHindiDialogue
+            preferences[HINDI_DIALOGUE_VOICE] = newPreferences.hindiDialogueVoice
             preferences[PLAYER_BUTTON_STYLE] = newPreferences.playerButtonStyle.name
             preferences[HIGHLIGHT_STYLE] = newPreferences.highlightStyle.name
             preferences[MINI_BAR_THUMBNAIL_SHAPE] = newPreferences.miniBarThumbnailShape.name

@@ -25,6 +25,8 @@ interface ITtsService {
 
     fun seekToSentence(context: Context, sentenceIndex: Int)
 
+    fun seekToParagraph(context: Context, paragraphIndex: Int)
+
     fun seekToProgress(context: Context, progress: Float)
 
     fun seekToPositionMs(context: Context, positionMs: Long)
@@ -76,6 +78,8 @@ interface ITtsNavigator {
     fun skipToNextUtterance(): Boolean
 
     fun seekToSentence(sentenceIndex: Int): Boolean
+
+    fun seekToParagraph(paragraphIndex: Int): Boolean
 
     fun seekToProgress(progress: Float): Boolean
 

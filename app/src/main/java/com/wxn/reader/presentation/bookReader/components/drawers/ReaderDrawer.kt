@@ -512,23 +512,43 @@ fun ChapterItem(
                     modifier = Modifier.size(18.dp),
                 )
             }
-            Text(
-                text = chapter.chapterName ?: stringResource(R.string.untitled_chapter),
-                maxLines = 2,
-                overflow = TextOverflow.Ellipsis,
-                style = if (isCurrentChapter) {
-                    MaterialTheme.typography.bodyLarge
-                } else {
-                    MaterialTheme.typography.bodyMedium
-                },
-                fontWeight = if (isCurrentChapter) FontWeight.SemiBold else FontWeight.Normal,
-                color = if (isCurrentChapter) {
-                    MaterialTheme.colorScheme.onSecondaryContainer
-                } else {
-                    MaterialTheme.colorScheme.onSurface
-                },
-                modifier = Modifier.weight(1f),
-            )
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = chapter.chapterName ?: stringResource(R.string.untitled_chapter),
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                    style = if (isCurrentChapter) {
+                        MaterialTheme.typography.bodyLarge
+                    } else {
+                        MaterialTheme.typography.bodyMedium
+                    },
+                    fontWeight = if (isCurrentChapter) FontWeight.SemiBold else FontWeight.Normal,
+                    color = if (isCurrentChapter) {
+                        MaterialTheme.colorScheme.onSecondaryContainer
+                    } else {
+                        MaterialTheme.colorScheme.onSurface
+                    },
+                )
+                if (downloadState is OfflineChapterDownloadState.Failed) {
+                    Text(
+                        text = stringResource(R.string.tts_download_failed_retry, downloadState.errorMessage),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.error,
+                    )
+                } else if (downloadState is OfflineChapterDownloadState.Downloading) {
+                    Text(
+                        text = stringResource(
+                            R.string.tts_downloading_chapter_pct,
+                            (downloadState.progress * 100f).toInt().coerceIn(0, 100),
+                        ),
+                        maxLines = 1,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.primary,
+                    )
+                }
+            }
 
             IconButton(
                 onClick = onDownloadAction,

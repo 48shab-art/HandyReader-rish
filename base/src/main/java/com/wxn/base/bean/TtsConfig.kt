@@ -49,5 +49,7 @@ data class TtsConfig(
     val edgeVoice: String = "en-US-AriaNeural",
     val bookId: Long = 0L,
     val fallbackPolicy: TtsFallbackPolicy = TtsFallbackPolicy.AUTO_SWITCH_EDGE,
+    val dualVoiceHindiDialogue: Boolean = false,
+    val hindiDialogueVoice: String = "hi-IN-SwaraNeural",
 ) : Parcelable
 

@@ -1239,6 +1239,15 @@ class PageViewController @OptIn(UnstableApi::class)
         clickListener?.hideMenu()
     }
 
+    @OptIn(UnstableApi::class)
+    override fun onTapParagraphForTts(chapterIndex: Int, paragraphIndex: Int): Boolean {
+        val status = ttsController.speakingStatus.speakingStatus
+        if (status == TtsPlaybackStatus.IDLE) return false
+        if (ttsStateHolder.state.value.currentChapterIndex != chapterIndex) return false
+        ttsController.seekToParagraph(paragraphIndex)
+        return true
+    }
+
     fun getSelectedText(): String {
         return callBack?.getSelectedText().orEmpty()
     }

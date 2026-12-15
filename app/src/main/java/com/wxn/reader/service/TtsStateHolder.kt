@@ -52,7 +52,9 @@ class TtsStateHolder @Inject constructor(
                             preferences.geminiVoice != current.geminiVoice ||
                             preferences.geminiStylePrompt != current.geminiStylePrompt ||
                             preferences.edgeVoice != current.edgeVoice ||
-                            preferences.fallbackPolicy != current.fallbackPolicy
+                            preferences.fallbackPolicy != current.fallbackPolicy ||
+                            preferences.dualVoiceHindiDialogue != current.dualVoiceHindiDialogue ||
+                            preferences.hindiDialogueVoice != current.hindiDialogueVoice
                     )
                     val newStatus =
                         if (current.ttsEngineStatus == TtsEngineStatus.READY &&
@@ -68,6 +70,11 @@ class TtsStateHolder @Inject constructor(
                         pitch = preferences.pitch,
                         language = Locale.forLanguageTag(preferences.localeCode),
                         engineType = nextEngineCode,
+                        activeEngineType = if (changedEngine || !current.ttsPlayerStatus.isPlaying) {
+                            nextEngineCode
+                        } else {
+                            current.activeEngineType
+                        },
                         engineModel = preferences.selectedTTSModel.orEmpty(),
                         modelSpeaker = preferences.selectedSpeaker,
                         geminiModel = preferences.geminiModel,
@@ -75,6 +82,8 @@ class TtsStateHolder @Inject constructor(
                         geminiStylePrompt = preferences.geminiStylePrompt,
                         edgeVoice = preferences.edgeVoice,
                         fallbackPolicy = preferences.fallbackPolicy,
+                        dualVoiceHindiDialogue = preferences.dualVoiceHindiDialogue,
+                        hindiDialogueVoice = preferences.hindiDialogueVoice,
                         highlightStyle = preferences.highlightStyle,
                         miniBarThumbnailShape = preferences.miniBarThumbnailShape,
                         miniBarSpinEnabled = preferences.miniBarSpinEnabled,
@@ -139,6 +148,7 @@ class TtsStateHolder @Inject constructor(
         update {
             it.copy(
                 ttsPlayerStatus = TtsPlaybackStatus.IDLE,
+                activeEngineType = it.engineType,
                 currentLocator = null,
                 currentSentenceIndex = 0,
                 speakingSentences = emptyList(),
@@ -189,6 +199,13 @@ class TtsStateHolder @Inject constructor(
 
     fun showNotice(message: String?) {
         update { it.copy(nonBlockingNotice = message) }
+    }
+
+    fun updateActiveEngine(engine: TTSEngineType) {
+        update {
+            if (it.activeEngineType == engine.engineCode) it
+            else it.copy(activeEngineType = engine.engineCode)
+        }
     }
 
     fun setReaderAttached(attached: Boolean) {

@@ -136,8 +136,12 @@ import com.wxn.reader.util.LanguageUtil
 import com.wxn.reader.util.DictionaryHelper
 import com.wxn.reader.util.EditorialCoverGenerator
 import com.wxn.reader.util.TranslatorHelper
+import com.wxn.reader.util.tts.EdgeVoiceOption
 import com.wxn.reader.util.tts.GeminiTtsCredentialStore
+import com.wxn.reader.util.tts.GeminiVoiceOption
 import com.wxn.reader.util.tts.TtsNavigator
+import com.wxn.reader.util.tts.TtsVoiceCatalog
+import com.wxn.reader.util.tts.TtsVoicePreviewPlayer
 import com.wxn.reader.util.tts.data.Speaker
 import com.wxn.reader.util.tts.offline.OfflineChapterDownloadState
 import com.wxn.reader.util.tts.offline.OfflineTtsDownloadManager
@@ -248,6 +252,7 @@ class MainReadViewModel @Inject constructor(
     val ttsModelsRepository: TTSModelsRepository,
     private val geminiTtsCredentialStore: GeminiTtsCredentialStore,
     private val offlineTtsDownloadManager: OfflineTtsDownloadManager,
+    private val ttsVoicePreviewPlayer: TtsVoicePreviewPlayer,
 
     private val translateRepository: TranslateRepository,
 
@@ -1089,6 +1094,10 @@ class MainReadViewModel @Inject constructor(
     val ttsPlayTimes: StateFlow<Float> = _ttsPlayTimes.asStateFlow()
 
     val geminiApiKey: StateFlow<String> = geminiTtsCredentialStore.apiKeyFlow
+    val regionalGeminiVoices: StateFlow<List<GeminiVoiceOption>> = TtsVoiceCatalog.regionalGeminiVoicesFlow
+    val playingPreviewVoiceId: StateFlow<String?> = ttsVoicePreviewPlayer.playingVoiceId
+    val loadingPreviewVoiceId: StateFlow<String?> = ttsVoicePreviewPlayer.loadingVoiceId
+    val previewError: StateFlow<String?> = ttsVoicePreviewPlayer.previewError
     val ttsState: StateFlow<TtsState> = pageController.ttsStateHolder.state
 
     data class TtsErrorBanner(
@@ -4502,6 +4511,8 @@ class MainReadViewModel @Inject constructor(
             edgeVoice = ttsPref?.edgeVoice ?: TtsPreferences.DEFAULT_EDGE_VOICE,
             bookId = _book.value?.id ?: 0L,
             fallbackPolicy = ttsPref?.fallbackPolicy ?: TtsFallbackPolicy.AUTO_SWITCH_EDGE,
+            dualVoiceHindiDialogue = ttsPref?.dualVoiceHindiDialogue ?: false,
+            hindiDialogueVoice = ttsPref?.hindiDialogueVoice ?: TtsPreferences.DEFAULT_HINDI_VOICE,
         )
     }
 
@@ -4627,6 +4638,10 @@ class MainReadViewModel @Inject constructor(
         }
     }
 
+    fun onReaderParagraphTappedForTts(chapterIndex: Int, paragraphIndex: Int): Boolean {
+        return pageController.onTapParagraphForTts(chapterIndex, paragraphIndex)
+    }
+
     fun updateTtsFallbackPolicy(policy: TtsFallbackPolicy) {
         viewModelScope.launchIO {
             val prefs = _ttsPrefs.value ?: return@launchIO
@@ -4683,6 +4698,26 @@ class MainReadViewModel @Inject constructor(
         geminiTtsCredentialStore.saveApiKey(apiKey)
         _ttsErrorBanner.value = null
         pageController.ttsStateHolder.updateEngineInitState(TtsEngineStatus.IDLE)
+        refreshGeminiVoices(force = true)
+    }
+
+    fun refreshGeminiVoices(force: Boolean = false) {
+        val key = geminiTtsCredentialStore.getApiKey()
+        viewModelScope.launchIO {
+            TtsVoiceCatalog.refreshAvailableGeminiVoices(key, force = force)
+        }
+    }
+
+    fun toggleGeminiVoicePreview(voice: GeminiVoiceOption, model: String, stylePrompt: String) {
+        ttsVoicePreviewPlayer.toggleGeminiPreview(voice, model, stylePrompt)
+    }
+
+    fun toggleEdgeVoicePreview(voice: EdgeVoiceOption) {
+        ttsVoicePreviewPlayer.toggleEdgePreview(voice)
+    }
+
+    fun clearVoicePreviewError() {
+        ttsVoicePreviewPlayer.clearError()
     }
 
     fun updateGeminiModel(model: String) {

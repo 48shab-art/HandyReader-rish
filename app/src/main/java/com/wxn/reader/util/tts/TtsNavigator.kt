@@ -109,6 +109,7 @@ class TtsNavigator(
             chapterDurationMs: Long,
         ) {}
         fun onNonBlockingNotice(message: String) {}
+        fun onActiveEngineChanged(engine: TTSEngineType) {}
     }
 
     private var ttsLocale: Locale = LanguageUtil.LANG_EN.locale
@@ -198,10 +199,15 @@ class TtsNavigator(
             callback?.onNonBlockingNotice(message)
         }
 
+        override fun onActiveEngineChanged(engine: TTSEngineType) {
+            callback?.onActiveEngineChanged(engine)
+        }
+
         override fun onFallbackToSystemTts(sentenceIndex: Int) {
             Logger.i("TtsNavigator: onFallbackToSystemTts at sentenceIndex=$sentenceIndex")
             cloudEngine?.pause()
             activeEngineTypeCode = TTSEngineType.SYSTEM.engineCode
+            callback?.onActiveEngineChanged(TTSEngineType.SYSTEM)
             speechSentenceIndex = sentenceIndex.coerceIn(0, (curSentences.size - 1).coerceAtLeast(0))
             playSentenceIndex = speechSentenceIndex
             callback?.onNonBlockingNotice("Offline policy — playing with System TTS")
@@ -412,6 +418,21 @@ class TtsNavigator(
             restartChannel(needResume = wasSpeaking)
         }
         return true
+    }
+
+    override fun seekToParagraph(paragraphIndex: Int): Boolean {
+        Logger.i("TtsNavigator:seekToParagraph:$paragraphIndex")
+        resetShutdownTimer()
+        if (isCloudEngineActive()) {
+            return cloudEngine?.seekToParagraph(paragraphIndex) ?: false
+        }
+        if (curSentences.isEmpty()) return false
+        val targetIndex = curSentences.indexOfFirst {
+            it.locator.startParagraphIndex == paragraphIndex
+        }.takeIf { it >= 0 } ?: curSentences.indexOfFirst {
+            it.locator.startParagraphIndex > paragraphIndex
+        }.takeIf { it >= 0 } ?: curSentences.lastIndex
+        return seekToSentence(targetIndex)
     }
 
     override fun seekToProgress(progress: Float): Boolean {

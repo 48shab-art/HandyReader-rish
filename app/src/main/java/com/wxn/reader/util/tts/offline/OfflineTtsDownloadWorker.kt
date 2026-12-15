@@ -1,10 +1,20 @@
 package com.wxn.reader.util.tts.offline
 
+import android.Manifest
+import android.app.Notification
+import android.app.NotificationChannel
+import android.app.NotificationManager
 import android.content.Context
+import android.content.pm.PackageManager
+import android.content.pm.ServiceInfo
+import android.os.Build
+import androidx.core.app.NotificationCompat
+import androidx.core.content.ContextCompat
 import androidx.hilt.work.HiltWorker
 import androidx.work.Constraints
 import androidx.work.CoroutineWorker
 import androidx.work.Data
+import androidx.work.ForegroundInfo
 import androidx.work.NetworkType
 import androidx.work.OneTimeWorkRequest
 import androidx.work.OneTimeWorkRequestBuilder
@@ -19,6 +29,7 @@ import com.wxn.base.util.toLocale
 import com.wxn.bookparser.TextParser
 import com.wxn.bookread.data.model.preference.TtsPreferences
 import com.wxn.bookread.data.source.local.TtsPreferencesUtil
+import com.wxn.reader.R
 import com.wxn.reader.data.source.local.AppPreferencesUtil
 import com.wxn.reader.domain.repository.BooksRepository
 import com.wxn.reader.domain.repository.ChaptersRepository
@@ -27,6 +38,7 @@ import com.wxn.reader.util.tts.EdgeBoundary
 import com.wxn.reader.util.tts.EdgeTtsClient
 import com.wxn.reader.util.tts.GeminiTtsClient
 import com.wxn.reader.util.tts.GeminiTtsCredentialStore
+import com.wxn.reader.util.tts.HinglishDialogueRouter
 import com.wxn.reader.util.tts.PcmAudio
 import com.wxn.reader.util.tts.TtsChunkCache
 import com.wxn.reader.util.tts.TtsChunker
@@ -37,7 +49,9 @@ import dagger.assisted.AssistedInject
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.firstOrNull
+import org.json.JSONObject
 import java.io.File
+import java.security.MessageDigest
 import java.util.Locale
 
 @HiltWorker
@@ -53,6 +67,13 @@ class OfflineTtsDownloadWorker @AssistedInject constructor(
     private val offlineRepo: OfflineTtsRepository,
 ) : CoroutineWorker(appContext, params) {
 
+    private val notificationManager: NotificationManager by lazy {
+        applicationContext.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+    }
+
+    @Volatile
+    private var adaptiveGeminiPaceMs: Long = GEMINI_INITIAL_PACE_MS
+
     override suspend fun doWork(): Result {
         val bookId = inputData.getLong(KEY_BOOK_ID, -1L)
         val chapterIndex = inputData.getInt(KEY_CHAPTER_INDEX, -1)
@@ -61,10 +82,14 @@ class OfflineTtsDownloadWorker @AssistedInject constructor(
             return Result.failure()
         }
 
+        val notifId = notifIdFor(bookId, chapterIndex)
+        ensureDownloadNotificationChannel()
+
         val tmpDir = offlineRepo.tempChapterDir(bookId, chapterIndex)
+        var displayChapterTitle = applicationContext.getString(R.string.audio_offline_chapter_fallback, chapterIndex + 1)
         try {
             val book = booksRepository.getBookById(bookId)
-                ?: return failWith(bookId, chapterIndex, tmpDir, "Book not found.")
+                ?: return failWith(bookId, chapterIndex, notifId, displayChapterTitle, "Book not found.", clearTmp = true, tmpDir = tmpDir)
 
             var chapter = chaptersRepository.getChapter(bookId, chapterIndex).firstOrNull()
             if (chapter == null) {
@@ -72,8 +97,17 @@ class OfflineTtsDownloadWorker @AssistedInject constructor(
                     .firstOrNull { it.chapterIndex == chapterIndex }
             }
             if (chapter == null) {
-                return failWith(bookId, chapterIndex, tmpDir, "Chapter $chapterIndex not found.")
+                return failWith(bookId, chapterIndex, notifId, displayChapterTitle, "Chapter $chapterIndex not found.", clearTmp = true, tmpDir = tmpDir)
             }
+            displayChapterTitle = chapter.chapterName.ifBlank { displayChapterTitle }
+
+            promoteToForegroundIfPermitted(
+                notifId = notifId,
+                chapterTitle = displayChapterTitle,
+                completed = 0,
+                total = 1,
+                indeterminate = true,
+            )
 
             val ttsPrefs = ttsPreferencesUtil.ttsPreferencesFlow.firstOrNull()
             val locale = book.language?.takeIf { it.isNotBlank() }?.toLocale()
@@ -92,18 +126,18 @@ class OfflineTtsDownloadWorker @AssistedInject constructor(
                 } ?: continue
                 if (paragraphText.isBlank()) continue
                 sentences.addAll(
-                    BreakParagraphUtil.breakParagraph(
-                        paragraphText,
-                        locale,
-                        chapterIndex,
-                        pIndex,
+                    BreakParagraphUtil.buildParagraphSentences(
+                        paragraph = paragraphText,
+                        language = locale,
+                        chapterIndex = chapterIndex,
+                        paragraphIndex = pIndex,
                     )
                 )
             }
 
             val chunks = TtsChunker.buildChunks(sentences)
             if (chunks.isEmpty()) {
-                return failWith(bookId, chapterIndex, tmpDir, "Chapter has no speakable text.")
+                return failWith(bookId, chapterIndex, notifId, displayChapterTitle, "Chapter has no speakable text.", clearTmp = true, tmpDir = tmpDir)
             }
 
             val geminiApiKey = geminiTtsCredentialStore.getApiKey()
@@ -112,27 +146,66 @@ class OfflineTtsDownloadWorker @AssistedInject constructor(
             val geminiStyle = ttsPrefs?.geminiStylePrompt.orEmpty()
             val edgeVoice = ttsPrefs?.edgeVoice ?: TtsPreferences.DEFAULT_EDGE_VOICE
             val edgeVoiceOpt = TtsVoiceCatalog.findEdgeVoice(edgeVoice)
+            val dualVoiceEnabled = ttsPrefs?.dualVoiceHindiDialogue ?: false
+            val hindiDialogueVoice = ttsPrefs?.hindiDialogueVoice ?: TtsPreferences.DEFAULT_HINDI_VOICE
 
             if (mode == OfflineTtsMode.HIGH_QUALITY_GEMINI && geminiApiKey.isBlank()) {
                 return failWith(
-                    bookId,
-                    chapterIndex,
-                    tmpDir,
-                    "Gemini API key is missing. Add it in TTS Settings.",
+                    bookId = bookId,
+                    chapterIndex = chapterIndex,
+                    notifId = notifId,
+                    chapterTitle = displayChapterTitle,
+                    message = "Gemini API key is missing. Add it in TTS Settings.",
+                    clearTmp = false,
+                    tmpDir = tmpDir,
                 )
             }
 
-            tmpDir.deleteRecursively()
-            tmpDir.mkdirs()
+            // Preserve already-downloaded incremental chunks on retry/resume when voice/mode match
+            val resumeSignature = buildResumeSignature(
+                mode = mode,
+                model = if (mode == OfflineTtsMode.HIGH_QUALITY_GEMINI) geminiModel else "",
+                voice = if (mode == OfflineTtsMode.HIGH_QUALITY_GEMINI) geminiVoice else edgeVoice,
+                style = geminiStyle,
+                totalChunks = chunks.size,
+                dualVoice = dualVoiceEnabled,
+                hindiVoice = hindiDialogueVoice,
+            )
+            val metaFile = File(tmpDir, RESUME_META_FILE)
+            val existingSig = if (metaFile.exists()) runCatching { metaFile.readText() }.getOrNull() else null
+            if (existingSig != resumeSignature) {
+                tmpDir.deleteRecursively()
+                tmpDir.mkdirs()
+                runCatching { metaFile.writeText(resumeSignature) }
+            } else {
+                tmpDir.mkdirs()
+            }
+
+            val alreadyDoneCount = chunks.count { ch ->
+                val f = File(tmpDir, "chunk_${ch.chunkIndex}.wav")
+                f.exists() && f.length() > 44L
+            }
+            val initialProgress = if (chunks.isNotEmpty()) {
+                (alreadyDoneCount.toFloat() / chunks.size.toFloat()).coerceIn(0f, 1f)
+            } else {
+                0f
+            }
 
             offlineRepo.updateState(
                 bookId,
                 chapterIndex,
                 OfflineChapterDownloadState.Downloading(
-                    completedChunks = 0,
+                    completedChunks = alreadyDoneCount,
                     totalChunks = chunks.size,
-                    progress = 0f,
+                    progress = initialProgress,
                 ),
+            )
+            postProgressNotification(
+                notifId = notifId,
+                chapterTitle = displayChapterTitle,
+                completed = alreadyDoneCount,
+                total = chunks.size,
+                indeterminate = alreadyDoneCount == 0,
             )
 
             val manifestChunks = ArrayList<ManifestChunk>(chunks.size)
@@ -141,35 +214,65 @@ class OfflineTtsDownloadWorker @AssistedInject constructor(
             var totalBytes = 0L
             var detectedSampleRate = 24000
             var detectedChannels = 1
+            var synthesizedSinceStart = 0
 
             for (chunk in chunks) {
                 if (isStopped) {
                     throw CancellationException("Offline TTS download cancelled")
                 }
 
-                // Pace Gemini requests to avoid bursting rate limits
-                if (mode == OfflineTtsMode.HIGH_QUALITY_GEMINI && chunk.chunkIndex > 0) {
-                    delay(GEMINI_CHUNK_PACE_MS)
+                val fileName = "chunk_${chunk.chunkIndex}.wav"
+                val chunkFile = File(tmpDir, fileName)
+                val cachedChunkAudio = if (chunkFile.exists() && chunkFile.length() > 44L) {
+                    runCatching { TtsChunkCache.readWavFile(chunkFile) }.getOrNull()
+                } else {
+                    null
                 }
 
-                val (audio, boundaries) = when (mode) {
-                    OfflineTtsMode.HIGH_QUALITY_GEMINI -> {
-                        synthesizeGeminiWithRetry(
-                            text = chunk.text,
-                            apiKey = geminiApiKey,
-                            model = geminiModel,
-                            voice = geminiVoice,
-                            stylePrompt = geminiStyle,
-                        ) to emptyList()
+                val audio: PcmAudio
+                val boundaries: List<EdgeBoundary>
+                if (cachedChunkAudio != null) {
+                    audio = cachedChunkAudio
+                    boundaries = emptyList()
+                } else {
+                    if (mode == OfflineTtsMode.HIGH_QUALITY_GEMINI && synthesizedSinceStart > 0) {
+                        delay(adaptiveGeminiPaceMs)
                     }
-                    OfflineTtsMode.FAST_EDGE -> {
-                        val res = synthesizeEdgeWithRetry(
-                            text = chunk.text,
-                            voiceShortName = edgeVoice,
-                            locale = edgeVoiceOpt.locale,
-                        )
-                        res.audio to res.boundaries
+                    val synthesized = when (mode) {
+                        OfflineTtsMode.HIGH_QUALITY_GEMINI -> {
+                            synthesizeGeminiChunkWithDualVoice(
+                                text = chunk.text,
+                                apiKey = geminiApiKey,
+                                model = geminiModel,
+                                voice = geminiVoice,
+                                stylePrompt = geminiStyle,
+                                dualVoiceEnabled = dualVoiceEnabled,
+                                hindiDialogueVoice = hindiDialogueVoice,
+                                notifId = notifId,
+                                chapterTitle = displayChapterTitle,
+                                completedSoFar = chunk.chunkIndex,
+                                totalChunks = chunks.size,
+                            ) to emptyList()
+                        }
+                        OfflineTtsMode.FAST_EDGE -> {
+                            synthesizeEdgeChunkWithDualVoice(
+                                text = chunk.text,
+                                edgeVoice = edgeVoice,
+                                edgeLocale = edgeVoiceOpt.locale,
+                                dualVoiceEnabled = dualVoiceEnabled,
+                                hindiDialogueVoice = hindiDialogueVoice,
+                                geminiApiKey = geminiApiKey,
+                                geminiModel = geminiModel,
+                                geminiStyle = geminiStyle,
+                            )
+                        }
                     }
+                    audio = synthesized.first
+                    boundaries = synthesized.second
+                    synthesizedSinceStart++
+
+                    // Write chunk immediately so retries preserve all completed chunks on disk
+                    TtsChunkCache.writeWavFile(chunkFile, audio)
                 }
 
                 detectedSampleRate = audio.sampleRate.coerceAtLeast(8000)
@@ -177,10 +280,6 @@ class OfflineTtsDownloadWorker @AssistedInject constructor(
                 val bytesPerFrame = 2 * detectedChannels
                 val frames = (audio.pcmBytes.size / bytesPerFrame).toLong()
                 val chunkDurationMs = ((frames * 1000L) / detectedSampleRate).coerceAtLeast(1L)
-
-                val fileName = "chunk_${chunk.chunkIndex}.wav"
-                val chunkFile = File(tmpDir, fileName)
-                TtsChunkCache.writeWavFile(chunkFile, audio)
                 totalBytes += chunkFile.length()
 
                 val chunkStartMs = chapterCursorMs
@@ -237,7 +336,16 @@ class OfflineTtsDownloadWorker @AssistedInject constructor(
                     ),
                 )
                 setProgress(workDataOf(KEY_PROGRESS to progress))
+                postProgressNotification(
+                    notifId = notifId,
+                    chapterTitle = displayChapterTitle,
+                    completed = completed,
+                    total = chunks.size,
+                    indeterminate = false,
+                )
             }
+
+            runCatching { metaFile.delete() }
 
             val manifest = OfflineChapterManifest(
                 bookId = bookId,
@@ -257,30 +365,176 @@ class OfflineTtsDownloadWorker @AssistedInject constructor(
             )
 
             if (!offlineRepo.promoteTempChapter(bookId, chapterIndex, manifest)) {
-                return failWith(bookId, chapterIndex, tmpDir, "Failed saving offline chapter files.")
+                return failWith(
+                    bookId = bookId,
+                    chapterIndex = chapterIndex,
+                    notifId = notifId,
+                    chapterTitle = displayChapterTitle,
+                    message = "Failed saving offline chapter files.",
+                    clearTmp = false,
+                    tmpDir = tmpDir,
+                )
             }
 
+            val savedSizeBytes = offlineRepo.getChapterSizeBytes(bookId, chapterIndex)
             offlineRepo.updateState(
                 bookId,
                 chapterIndex,
                 OfflineChapterDownloadState.Downloaded(
-                    sizeBytes = offlineRepo.getChapterSizeBytes(bookId, chapterIndex),
+                    sizeBytes = savedSizeBytes,
                     totalDurationMs = manifest.totalDurationMs,
                     mode = manifest.mode,
                     voice = manifest.voice,
                 ),
             )
+            postCompletionNotification(notifId, displayChapterTitle, savedSizeBytes)
             return Result.success()
         } catch (ce: CancellationException) {
             tmpDir.deleteRecursively()
+            runCatching { notificationManager.cancel(notifId) }
             if (!offlineRepo.isChapterDownloaded(bookId, chapterIndex)) {
                 offlineRepo.updateState(bookId, chapterIndex, OfflineChapterDownloadState.NotDownloaded)
             }
             throw ce
         } catch (t: Throwable) {
             Logger.e("OfflineTtsDownloadWorker failed book=$bookId ch=$chapterIndex: ${t.message}")
-            return failWith(bookId, chapterIndex, tmpDir, t.message ?: "Offline download failed.")
+            return failWith(
+                bookId = bookId,
+                chapterIndex = chapterIndex,
+                notifId = notifId,
+                chapterTitle = displayChapterTitle,
+                message = t.message ?: "Offline download failed.",
+                clearTmp = false,
+                tmpDir = tmpDir,
+            )
         }
+    }
+
+    private suspend fun synthesizeGeminiChunkWithDualVoice(
+        text: String,
+        apiKey: String,
+        model: String,
+        voice: String,
+        stylePrompt: String,
+        dualVoiceEnabled: Boolean,
+        hindiDialogueVoice: String,
+        notifId: Int,
+        chapterTitle: String,
+        completedSoFar: Int,
+        totalChunks: Int,
+    ): PcmAudio {
+        if (!dualVoiceEnabled) {
+            return synthesizeGeminiWithRetry(
+                text = text,
+                apiKey = apiKey,
+                model = model,
+                voice = voice,
+                stylePrompt = stylePrompt,
+                notifId = notifId,
+                chapterTitle = chapterTitle,
+                completedSoFar = completedSoFar,
+                totalChunks = totalChunks,
+            )
+        }
+        val spans = HinglishDialogueRouter.splitForDualVoice(text)
+        if (spans.none { it.isHindiDialogue }) {
+            return synthesizeGeminiWithRetry(
+                text = text,
+                apiKey = apiKey,
+                model = model,
+                voice = voice,
+                stylePrompt = stylePrompt,
+                notifId = notifId,
+                chapterTitle = chapterTitle,
+                completedSoFar = completedSoFar,
+                totalChunks = totalChunks,
+            )
+        }
+        val pcms = ArrayList<PcmAudio>(spans.size)
+        for (span in spans) {
+            if (span.isHindiDialogue) {
+                val hindiIsEdge = TtsVoiceCatalog.isEdgeVoiceId(hindiDialogueVoice)
+                if (!hindiIsEdge) {
+                    pcms.add(
+                        synthesizeGeminiWithRetry(
+                            text = span.text,
+                            apiKey = apiKey,
+                            model = model,
+                            voice = hindiDialogueVoice,
+                            stylePrompt = stylePrompt,
+                            notifId = notifId,
+                            chapterTitle = chapterTitle,
+                            completedSoFar = completedSoFar,
+                            totalChunks = totalChunks,
+                        )
+                    )
+                } else {
+                    val edgeOpt = TtsVoiceCatalog.edgeVoices.find { it.shortName == hindiDialogueVoice }
+                        ?: TtsVoiceCatalog.findEdgeVoice("hi-IN-SwaraNeural")
+                    pcms.add(synthesizeEdgeWithRetry(span.text, edgeOpt.shortName, edgeOpt.locale).audio)
+                }
+            } else {
+                pcms.add(
+                    synthesizeGeminiWithRetry(
+                        text = span.text,
+                        apiKey = apiKey,
+                        model = model,
+                        voice = voice,
+                        stylePrompt = stylePrompt,
+                        notifId = notifId,
+                        chapterTitle = chapterTitle,
+                        completedSoFar = completedSoFar,
+                        totalChunks = totalChunks,
+                    )
+                )
+            }
+        }
+        return HinglishDialogueRouter.concatenatePcm(pcms)
+    }
+
+    private suspend fun synthesizeEdgeChunkWithDualVoice(
+        text: String,
+        edgeVoice: String,
+        edgeLocale: String,
+        dualVoiceEnabled: Boolean,
+        hindiDialogueVoice: String,
+        geminiApiKey: String,
+        geminiModel: String,
+        geminiStyle: String,
+    ): Pair<PcmAudio, List<EdgeBoundary>> {
+        if (!dualVoiceEnabled) {
+            val res = synthesizeEdgeWithRetry(text, edgeVoice, edgeLocale)
+            return res.audio to res.boundaries
+        }
+        val spans = HinglishDialogueRouter.splitForDualVoice(text)
+        if (spans.none { it.isHindiDialogue }) {
+            val res = synthesizeEdgeWithRetry(text, edgeVoice, edgeLocale)
+            return res.audio to res.boundaries
+        }
+        val pcms = ArrayList<PcmAudio>(spans.size)
+        for (span in spans) {
+            if (span.isHindiDialogue) {
+                val hindiIsEdge = TtsVoiceCatalog.isEdgeVoiceId(hindiDialogueVoice)
+                if (!hindiIsEdge && geminiApiKey.isNotBlank()) {
+                    pcms.add(
+                        GeminiTtsClient.synthesize(
+                            text = span.text,
+                            apiKey = geminiApiKey,
+                            model = geminiModel,
+                            voice = hindiDialogueVoice,
+                            stylePrompt = geminiStyle,
+                        )
+                    )
+                } else {
+                    val edgeOpt = TtsVoiceCatalog.edgeVoices.find { it.shortName == hindiDialogueVoice }
+                        ?: TtsVoiceCatalog.findEdgeVoice("hi-IN-SwaraNeural")
+                    pcms.add(synthesizeEdgeWithRetry(span.text, edgeOpt.shortName, edgeOpt.locale).audio)
+                }
+            } else {
+                pcms.add(synthesizeEdgeWithRetry(span.text, edgeVoice, edgeLocale).audio)
+            }
+        }
+        return HinglishDialogueRouter.concatenatePcm(pcms) to emptyList()
     }
 
     private suspend fun synthesizeGeminiWithRetry(
@@ -289,9 +543,14 @@ class OfflineTtsDownloadWorker @AssistedInject constructor(
         model: String,
         voice: String,
         stylePrompt: String,
+        notifId: Int,
+        chapterTitle: String,
+        completedSoFar: Int,
+        totalChunks: Int,
     ): PcmAudio {
         var lastError: TtsSynthesisException? = null
         for (attempt in 0 until MAX_GEMINI_RETRIES) {
+            if (isStopped) throw CancellationException("Offline TTS download cancelled")
             try {
                 return GeminiTtsClient.synthesize(
                     text = text,
@@ -309,9 +568,21 @@ class OfflineTtsDownloadWorker @AssistedInject constructor(
                 if (!is429 && !e.isNetworkIssue) {
                     throw e
                 }
-                val backoffMs = e.retryAfterMs
-                    ?: (3000L * (1 shl minOf(attempt, 4))).coerceAtMost(45_000L)
+                if (is429) {
+                    // Adaptively slow down subsequent chunk requests when hitting 429 rate limits
+                    adaptiveGeminiPaceMs = (adaptiveGeminiPaceMs * 3L / 2L).coerceIn(GEMINI_INITIAL_PACE_MS, GEMINI_MAX_PACE_MS)
+                }
+                val backoffMs = (e.retryAfterMs ?: (5000L * (1 shl minOf(attempt, 4))))
+                    .coerceIn(3000L, 60_000L)
+                val waitSec = (backoffMs / 1000L).coerceAtLeast(1L)
                 Logger.w("OfflineTtsDownloadWorker Gemini retry #${attempt + 1} in ${backoffMs}ms (http=${e.httpStatusCode})")
+                postProgressNotification(
+                    notifId = notifId,
+                    chapterTitle = "$chapterTitle · Cooldown ${waitSec}s",
+                    completed = completedSoFar,
+                    total = totalChunks,
+                    indeterminate = false,
+                )
                 delay(backoffMs)
             }
         }
@@ -343,16 +614,149 @@ class OfflineTtsDownloadWorker @AssistedInject constructor(
     private fun failWith(
         bookId: Long,
         chapterIndex: Int,
-        tmpDir: File,
+        notifId: Int,
+        chapterTitle: String,
         message: String,
+        clearTmp: Boolean,
+        tmpDir: File,
     ): Result {
-        tmpDir.deleteRecursively()
+        // Only clear tmpDir on non-resumable metadata failures; keep completed chunk_*.wav on 429/network errors!
+        if (clearTmp) {
+            tmpDir.deleteRecursively()
+        }
         offlineRepo.updateState(
             bookId,
             chapterIndex,
             OfflineChapterDownloadState.Failed(message),
         )
+        postFailureNotification(notifId, chapterTitle, message)
         return Result.failure(workDataOf(KEY_ERROR to message))
+    }
+
+    private fun canPostNotifications(): Boolean {
+        return Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU ||
+            ContextCompat.checkSelfPermission(
+                applicationContext,
+                Manifest.permission.POST_NOTIFICATIONS,
+            ) == PackageManager.PERMISSION_GRANTED
+    }
+
+    private fun ensureDownloadNotificationChannel() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            val channel = NotificationChannel(
+                DOWNLOAD_CHANNEL_ID,
+                applicationContext.getString(R.string.tts_download_notif_channel_name),
+                NotificationManager.IMPORTANCE_LOW,
+            )
+            notificationManager.createNotificationChannel(channel)
+        }
+    }
+
+    private fun buildProgressNotification(
+        chapterTitle: String,
+        completed: Int,
+        total: Int,
+        indeterminate: Boolean,
+    ): Notification {
+        val safeTotal = total.coerceAtLeast(1)
+        val pct = ((completed.toFloat() / safeTotal.toFloat()) * 100f).toInt().coerceIn(0, 100)
+        val contentText = applicationContext.getString(
+            R.string.tts_download_notif_progress,
+            completed.coerceIn(0, safeTotal),
+            safeTotal,
+            pct,
+        )
+        return NotificationCompat.Builder(applicationContext, DOWNLOAD_CHANNEL_ID)
+            .setSmallIcon(R.drawable.ic_tts_notification)
+            .setContentTitle("${applicationContext.getString(R.string.tts_download_notif_title)} · $chapterTitle")
+            .setContentText(contentText)
+            .setOngoing(true)
+            .setOnlyAlertOnce(true)
+            .setProgress(100, pct, indeterminate)
+            .build()
+    }
+
+    private suspend fun promoteToForegroundIfPermitted(
+        notifId: Int,
+        chapterTitle: String,
+        completed: Int,
+        total: Int,
+        indeterminate: Boolean,
+    ) {
+        val notif = buildProgressNotification(chapterTitle, completed, total, indeterminate)
+        val info = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            ForegroundInfo(notifId, notif, ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC)
+        } else {
+            ForegroundInfo(notifId, notif)
+        }
+        runCatching { setForeground(info) }
+    }
+
+    private fun postProgressNotification(
+        notifId: Int,
+        chapterTitle: String,
+        completed: Int,
+        total: Int,
+        indeterminate: Boolean,
+    ) {
+        if (!canPostNotifications()) return
+        runCatching {
+            notificationManager.notify(
+                notifId,
+                buildProgressNotification(chapterTitle, completed, total, indeterminate),
+            )
+        }
+    }
+
+    private fun postCompletionNotification(notifId: Int, chapterTitle: String, sizeBytes: Long) {
+        if (!canPostNotifications()) return
+        val kb = sizeBytes / 1024.0
+        val sizeStr = if (kb >= 1024.0) String.format(Locale.US, "%.1f MB", kb / 1024.0) else String.format(Locale.US, "%.0f KB", kb.coerceAtLeast(1.0))
+        val notif = NotificationCompat.Builder(applicationContext, DOWNLOAD_CHANNEL_ID)
+            .setSmallIcon(R.drawable.ic_tts_notification)
+            .setContentTitle(chapterTitle)
+            .setContentText(applicationContext.getString(R.string.tts_download_notif_done, sizeStr))
+            .setAutoCancel(true)
+            .setOngoing(false)
+            .build()
+        runCatching { notificationManager.notify(notifId, notif) }
+    }
+
+    private fun postFailureNotification(notifId: Int, chapterTitle: String, message: String) {
+        if (!canPostNotifications()) return
+        val notif = NotificationCompat.Builder(applicationContext, DOWNLOAD_CHANNEL_ID)
+            .setSmallIcon(R.drawable.ic_tts_notification)
+            .setContentTitle(chapterTitle)
+            .setContentText(applicationContext.getString(R.string.tts_download_notif_failed, message))
+            .setStyle(NotificationCompat.BigTextStyle().bigText(message))
+            .setAutoCancel(true)
+            .setOngoing(false)
+            .build()
+        runCatching { notificationManager.notify(notifId, notif) }
+    }
+
+    private fun buildResumeSignature(
+        mode: OfflineTtsMode,
+        model: String,
+        voice: String,
+        style: String,
+        totalChunks: Int,
+        dualVoice: Boolean,
+        hindiVoice: String,
+    ): String {
+        val styleHash = MessageDigest.getInstance("SHA-256")
+            .digest(style.trim().toByteArray(Charsets.UTF_8))
+            .take(6)
+            .joinToString("") { "%02x".format(it) }
+        return JSONObject().apply {
+            put("mode", mode.name)
+            put("model", model)
+            put("voice", voice)
+            put("styleHash", styleHash)
+            put("totalChunks", totalChunks)
+            put("dualVoice", dualVoice)
+            put("hindiVoice", if (dualVoice) hindiVoice else "")
+        }.toString()
     }
 
     companion object {
@@ -362,9 +766,16 @@ class OfflineTtsDownloadWorker @AssistedInject constructor(
         const val KEY_PROGRESS = "progress"
         const val KEY_ERROR = "error"
 
-        private const val GEMINI_CHUNK_PACE_MS = 1500L
-        private const val MAX_GEMINI_RETRIES = 5
+        private const val DOWNLOAD_CHANNEL_ID = "tts_offline_download_channel"
+        private const val RESUME_META_FILE = "resume_meta.json"
+        private const val GEMINI_INITIAL_PACE_MS = 1800L
+        private const val GEMINI_MAX_PACE_MS = 8000L
+        private const val MAX_GEMINI_RETRIES = 7
         private const val MAX_EDGE_RETRIES = 3
+
+        private fun notifIdFor(bookId: Long, chapterIndex: Int): Int {
+            return 22000 + ((bookId * 131 + chapterIndex).toInt() and 0x3FFF)
+        }
 
         fun uniqueWorkName(bookId: Long, chapterIndex: Int): String {
             return "offline_tts_${bookId}_$chapterIndex"

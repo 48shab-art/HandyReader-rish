@@ -13,7 +13,11 @@ import com.wxn.base.bean.TtsHighlightStyle
 import com.wxn.bookread.data.model.preference.TtsPreferences
 import com.wxn.bookread.data.source.local.TtsPreferencesUtil
 import com.wxn.reader.domain.repository.BooksRepository
+import com.wxn.reader.util.tts.EdgeVoiceOption
 import com.wxn.reader.util.tts.GeminiTtsCredentialStore
+import com.wxn.reader.util.tts.GeminiVoiceOption
+import com.wxn.reader.util.tts.TtsVoiceCatalog
+import com.wxn.reader.util.tts.TtsVoicePreviewPlayer
 import com.wxn.reader.util.tts.offline.OfflineDownloadedBookSummary
 import com.wxn.reader.util.tts.offline.OfflineTtsDownloadManager
 import dagger.hilt.android.lifecycle.HiltViewModel
@@ -38,6 +42,7 @@ class AudioPlayerSettingsViewModel @Inject constructor(
     private val geminiCredentialStore: GeminiTtsCredentialStore,
     private val offlineDownloadManager: OfflineTtsDownloadManager,
     private val booksRepository: BooksRepository,
+    private val voicePreviewPlayer: TtsVoicePreviewPlayer,
     application: Application,
 ) : AndroidViewModel(application) {
 
@@ -45,6 +50,11 @@ class AudioPlayerSettingsViewModel @Inject constructor(
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), null)
 
     val geminiApiKey: StateFlow<String> = geminiCredentialStore.apiKeyFlow
+
+    val regionalGeminiVoices: StateFlow<List<GeminiVoiceOption>> = TtsVoiceCatalog.regionalGeminiVoicesFlow
+    val playingPreviewVoiceId: StateFlow<String?> = voicePreviewPlayer.playingVoiceId
+    val loadingPreviewVoiceId: StateFlow<String?> = voicePreviewPlayer.loadingVoiceId
+    val previewError: StateFlow<String?> = voicePreviewPlayer.previewError
 
     val downloadedAudioBooks: StateFlow<List<DownloadedAudioBookItem>> = combine(
         offlineDownloadManager.observeAllDownloadedBooks(),
@@ -75,6 +85,26 @@ class AudioPlayerSettingsViewModel @Inject constructor(
 
     fun saveGeminiApiKey(key: String) {
         geminiCredentialStore.saveApiKey(key)
+        refreshGeminiVoices(force = true)
+    }
+
+    fun refreshGeminiVoices(force: Boolean = false) {
+        val key = geminiCredentialStore.getApiKey()
+        viewModelScope.launch(Dispatchers.IO) {
+            TtsVoiceCatalog.refreshAvailableGeminiVoices(key, force = force)
+        }
+    }
+
+    fun toggleGeminiVoicePreview(voice: GeminiVoiceOption, model: String, stylePrompt: String) {
+        voicePreviewPlayer.toggleGeminiPreview(voice, model, stylePrompt)
+    }
+
+    fun toggleEdgeVoicePreview(voice: EdgeVoiceOption) {
+        voicePreviewPlayer.toggleEdgePreview(voice)
+    }
+
+    fun clearPreviewError() {
+        voicePreviewPlayer.clearError()
     }
 
     fun updateGeminiModel(model: String) {
@@ -95,6 +125,14 @@ class AudioPlayerSettingsViewModel @Inject constructor(
 
     fun updateFallbackPolicy(policy: TtsFallbackPolicy) {
         updatePrefs { it.copy(fallbackPolicy = policy) }
+    }
+
+    fun updateDualVoiceHindiDialogue(enabled: Boolean) {
+        updatePrefs { it.copy(dualVoiceHindiDialogue = enabled) }
+    }
+
+    fun updateHindiDialogueVoice(voiceId: String) {
+        updatePrefs { it.copy(hindiDialogueVoice = voiceId) }
     }
 
     fun updatePlayerButtonStyle(style: PlayerButtonStyle) {
@@ -137,5 +175,10 @@ class AudioPlayerSettingsViewModel @Inject constructor(
         viewModelScope.launch(Dispatchers.IO) {
             offlineDownloadManager.deleteAll()
         }
+    }
+
+    override fun onCleared() {
+        super.onCleared()
+        voicePreviewPlayer.stop()
     }
 }

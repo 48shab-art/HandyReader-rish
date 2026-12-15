@@ -104,6 +104,38 @@ object TtsChunker {
             if (pendingSentences.isEmpty()) return
             val sb = StringBuilder(pendingChars + 16)
             val segments = ArrayList<ChunkSegment>(pendingSentences.size)
+            var currentSegPara = -1
+            var currentSegFirstSentenceIdx = -1
+            var currentSegCharStart = 0
+            var currentSegFirstLocator: Locator? = null
+            var currentSegEndOffset = 0
+
+            fun finishParagraphSegment(charEnd: Int) {
+                val firstLoc = currentSegFirstLocator ?: return
+                val alignedStart = if (currentSegFirstSentenceIdx > 0 &&
+                    pendingSentences.any {
+                        it.sentence.locator.startParagraphIndex == currentSegPara &&
+                            it.sentence.locator.startTextOffset == 0
+                    }
+                ) {
+                    0
+                } else {
+                    firstLoc.startTextOffset
+                }
+                segments.add(
+                    ChunkSegment(
+                        sentenceIndex = currentSegFirstSentenceIdx,
+                        paragraphIndex = currentSegPara,
+                        locator = firstLoc.copy(
+                            startTextOffset = alignedStart,
+                            endTextOffset = maxOf(alignedStart, currentSegEndOffset),
+                        ),
+                        charStartInChunk = currentSegCharStart,
+                        charEndInChunk = charEnd,
+                    )
+                )
+            }
+
             var prevPara = -1
             for (item in pendingSentences) {
                 if (sb.isNotEmpty()) {
@@ -113,16 +145,23 @@ object TtsChunker {
                 val startOffset = sb.length
                 sb.append(item.trimmedText)
                 val endOffset = sb.length
-                prevPara = item.sentence.locator.startParagraphIndex
-                segments.add(
-                    ChunkSegment(
-                        sentenceIndex = item.index,
-                        paragraphIndex = item.sentence.locator.startParagraphIndex,
-                        locator = item.sentence.locator,
-                        charStartInChunk = startOffset,
-                        charEndInChunk = endOffset,
-                    )
-                )
+                val itemPara = item.sentence.locator.startParagraphIndex
+                if (prevPara != itemPara) {
+                    if (currentSegFirstLocator != null) {
+                        finishParagraphSegment(startOffset - 1)
+                    }
+                    currentSegPara = itemPara
+                    currentSegFirstSentenceIdx = item.index
+                    currentSegCharStart = startOffset
+                    currentSegFirstLocator = item.sentence.locator
+                    currentSegEndOffset = item.sentence.locator.endTextOffset
+                } else {
+                    currentSegEndOffset = maxOf(currentSegEndOffset, item.sentence.locator.endTextOffset)
+                }
+                prevPara = itemPara
+            }
+            if (currentSegFirstLocator != null) {
+                finishParagraphSegment(sb.length)
             }
             val chunkText = sb.toString()
             if (chunkText.isNotEmpty() && segments.isNotEmpty()) {

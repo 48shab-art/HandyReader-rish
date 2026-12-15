@@ -704,6 +704,13 @@ class PageView : FrameLayout, IDataSource, PageCallback {
             return true
         }
 
+        // Tap-to-jump during active TTS playback: clicking any non-image text paragraph jumps TTS there
+        if (curPage != null && clickLine != null && !clickLine.isImage && !clickLine.isLine) {
+            if (dataProvider?.onTapParagraphForTts(curPage.chapterIndex, clickLine.paragraphIndex) == true) {
+                return true
+            }
+        }
+
         // 根据点击区域模式决定使用哪个区域
         val isClickMenuArea = when (clickAreaMode) {
             0 -> centerRectF.contains(clickX, clickY)  // 中间区域模式

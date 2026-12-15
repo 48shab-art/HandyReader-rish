@@ -25,6 +25,7 @@ data class TtsState(
     val language: Locale = Locale.getDefault(),
 
     val engineType: Int = 0,
+    val activeEngineType: Int = 0,
     val engineModel: String = "",
     val modelType: String = "",
     val baseModelDatas: List<Triple<String, String, String>> = emptyList(),
@@ -38,6 +39,8 @@ data class TtsState(
     val geminiStylePrompt: String = "",
     val edgeVoice: String = "en-US-AriaNeural",
     val fallbackPolicy: TtsFallbackPolicy = TtsFallbackPolicy.AUTO_SWITCH_EDGE,
+    val dualVoiceHindiDialogue: Boolean = false,
+    val hindiDialogueVoice: String = "hi-IN-SwaraNeural",
     val highlightStyle: TtsHighlightStyle = TtsHighlightStyle.EXPRESSIVE_TYPE,
     val miniBarThumbnailShape: MiniBarThumbnailShape = MiniBarThumbnailShape.CLOVER_4_LEAF,
     val miniBarSpinEnabled: Boolean = true,

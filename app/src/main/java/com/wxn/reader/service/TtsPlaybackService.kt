@@ -117,6 +117,8 @@ class TtsPlaybackService : MediaSessionService() {
 
         const val ACTION_SEEK_TO_SENTENCE = "com.wxn.reader.action.SEEK_TO_SENTENCE"
 
+        const val ACTION_SEEK_TO_PARAGRAPH = "com.wxn.reader.action.SEEK_TO_PARAGRAPH"
+
         const val ACTION_SEEK_TO_PROGRESS = "com.wxn.reader.action.SEEK_TO_PROGRESS"
 
         const val ACTION_SEEK_TO_POSITION_MS = "com.wxn.reader.action.SEEK_TO_POSITION_MS"
@@ -132,6 +134,8 @@ class TtsPlaybackService : MediaSessionService() {
         const val EXTRA_CONFIG = "extra_config"
 
         const val EXTRA_SENTENCE_INDEX = "extra_sentence_index"
+
+        const val EXTRA_PARAGRAPH_INDEX = "extra_paragraph_index"
 
         const val EXTRA_PROGRESS = "extra_progress"
 
@@ -172,10 +176,11 @@ class TtsPlaybackService : MediaSessionService() {
                         }
                     }
                     totalSentences.addAll(
-                        BreakParagraphUtil.breakParagraph(
-                            paragraphText,
-                            language,
-                            startChapterIndex, pIndex
+                        BreakParagraphUtil.buildParagraphSentences(
+                            paragraph = paragraphText,
+                            language = language,
+                            chapterIndex = startChapterIndex,
+                            paragraphIndex = pIndex,
                         )
                     )
                 }
@@ -185,25 +190,16 @@ class TtsPlaybackService : MediaSessionService() {
             if (thePage != null && thePage.text.isNotEmpty() && thePage.index > 0) {
                 Logger.d("TtsPlaybackService:calcSpeakSentences:startPageIndex=${thePage.index}")
                 var pageStartParagraph = 0
-                var pageStartOffsetInParagraph = 0
                 for (tline in thePage.textLines) {
                     if (!tline.isImage && !tline.isLine && tline.text.isNotEmpty()) {
                         pageStartParagraph = tline.paragraphIndex
-                        pageStartOffsetInParagraph = tline.charStartOffset
                         break
                     }
                 }
                 for ((sIndex, sentence) in totalSentences.withIndex()) {
-                    if (sentence.locator.startParagraphIndex == pageStartParagraph &&
-                        sentence.locator.startTextOffset >= pageStartOffsetInParagraph
-                    ) {
+                    if (sentence.locator.startParagraphIndex >= pageStartParagraph) {
                         initStartSentenceIndex = sIndex
                         break
-                    } else if (sentence.locator.startParagraphIndex > pageStartParagraph) {
-                        initStartSentenceIndex = sIndex
-                        break
-                    } else {
-                        continue
                     }
                 }
             }
@@ -290,11 +286,11 @@ class TtsPlaybackService : MediaSessionService() {
                     } ?: continue
                     if (paragraphText.isBlank()) continue
                     sentences.addAll(
-                        BreakParagraphUtil.breakParagraph(
-                            paragraphText,
-                            locale,
-                            chapterIndex,
-                            pIndex,
+                        BreakParagraphUtil.buildParagraphSentences(
+                            paragraph = paragraphText,
+                            language = locale,
+                            chapterIndex = chapterIndex,
+                            paragraphIndex = pIndex,
                         )
                     )
                 }
@@ -643,6 +639,14 @@ class TtsPlaybackService : MediaSessionService() {
         }
     }
 
+    fun seekToParagraphTts(paragraphIndex: Int) {
+        Logger.i("TtsPlaybackService: seekToParagraphTts=$paragraphIndex")
+        scope.launchMain {
+            ttsNavigator?.seekToParagraph(paragraphIndex)
+            updateState(ttsStateHolder.state.value)
+        }
+    }
+
     fun seekToProgressTts(progress: Float) {
         Logger.i("TtsPlaybackService: seekToProgressTts=$progress")
         scope.launchMain {
@@ -689,6 +693,11 @@ class TtsPlaybackService : MediaSessionService() {
             ACTION_SEEK_TO_SENTENCE -> {
                 val targetIndex = intent.getIntExtra(EXTRA_SENTENCE_INDEX, 0)
                 seekToSentenceTts(targetIndex)
+            }
+
+            ACTION_SEEK_TO_PARAGRAPH -> {
+                val paragraphIndex = intent.getIntExtra(EXTRA_PARAGRAPH_INDEX, 0)
+                seekToParagraphTts(paragraphIndex)
             }
 
             ACTION_SEEK_TO_PROGRESS -> {
@@ -773,6 +782,8 @@ class TtsPlaybackService : MediaSessionService() {
                             edgeVoice = config.edgeVoice,
                             bookId = config.bookId,
                             fallbackPolicy = config.fallbackPolicy,
+                            dualVoiceHindiDialogue = config.dualVoiceHindiDialogue,
+                            hindiDialogueVoice = config.hindiDialogueVoice,
                         )
                     } else null
 
@@ -925,6 +936,10 @@ class TtsPlaybackService : MediaSessionService() {
 
         override fun onNonBlockingNotice(message: String) {
             ttsStateHolder.showNotice(message)
+        }
+
+        override fun onActiveEngineChanged(engine: TTSEngineType) {
+            ttsStateHolder.updateActiveEngine(engine)
         }
     }
 
