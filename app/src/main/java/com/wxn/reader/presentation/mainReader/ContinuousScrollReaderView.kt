@@ -1408,12 +1408,23 @@ private fun drawTextChars(
         val inlineScale = resolved.fontScale ?: 1.0f
         val inlineColor = resolved.color
         val inlineVerticalAlign = resolved.verticalAlign
-        val isHeading = parentPaint === ChapterProvider.titlePaint ||
-            parentPaint === ChapterProvider.h1Paint ||
+        val isDistinctHeading = parentPaint === ChapterProvider.h1Paint ||
             parentPaint === ChapterProvider.h2Paint ||
-            parentPaint === ChapterProvider.h3Paint ||
+            parentPaint === ChapterProvider.h3Paint
+        val isHeading = isDistinctHeading ||
+            parentPaint === ChapterProvider.titlePaint ||
             parentPaint === ChapterProvider.h4Paint
-        RenderResources.applyCharPaint(ch, isTitle, isBold, isSmall, textCssInfo, inlineScale, inlineColor, isHeading)
+        RenderResources.applyCharPaint(
+            ch = ch,
+            isTitle = isTitle,
+            isBold = isBold,
+            isSmall = isSmall,
+            textCssInfo = textCssInfo,
+            inlineScale = inlineScale,
+            inlineColor = inlineColor,
+            isHeading = isHeading,
+            isDistinctHeading = isDistinctHeading,
+        )
 
         // 计算 sup/sub 垂直偏移（在 applyCharPaint 之后，textSize 已是最终值）
         val baselineOffset = if (!ch.isImage && inlineVerticalAlign != null

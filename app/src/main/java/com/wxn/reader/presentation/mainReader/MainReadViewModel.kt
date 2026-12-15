@@ -1185,7 +1185,7 @@ class MainReadViewModel @Inject constructor(
             if (loadedBook != null) {
                 val autoEditorial = ttsPreferencesUtil.ttsPreferencesFlow.firstOrNull()?.autoGenerateEditorialCovers ?: true
                 val generatedCover = if (autoEditorial) {
-                    EditorialCoverGenerator.ensureCoverForTextBook(context, loadedBook)
+                    EditorialCoverGenerator.ensureCoverForBook(context, loadedBook)
                 } else {
                     loadedBook.coverImage
                 }
@@ -1352,6 +1352,7 @@ class MainReadViewModel @Inject constructor(
                 oldPref.fontVariant != newPref.fontVariant ||
                 oldPref.headingFont != newPref.headingFont ||
                 oldPref.headingFontVariant != newPref.headingFontVariant ||
+                oldPref.keepHeadingsDistinct != newPref.keepHeadingsDistinct ||
                 oldPref.letterSpacing != newPref.letterSpacing ||
                 oldPref.lineHeight != newPref.lineHeight ||
                 oldPref.pageHorizontalMargins != newPref.pageHorizontalMargins ||
@@ -3161,6 +3162,12 @@ class MainReadViewModel @Inject constructor(
             } finally {
                 isDualColumnSwitching = false
             }
+        }
+    }
+
+    fun updateKeepHeadingsDistinct(enabled: Boolean) {
+        viewModelScope.launch {
+            readerPrefsUtil.updateKeepHeadingsDistinct(enabled)
         }
     }
 

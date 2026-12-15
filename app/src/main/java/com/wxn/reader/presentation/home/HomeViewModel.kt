@@ -66,7 +66,9 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
@@ -364,13 +366,46 @@ class HomeViewModel
         if (won) reviewPromptManager.markDailyChecked()
     }
 
+    private val attemptedEditorialCoverIds = java.util.Collections.synchronizedSet(mutableSetOf<Long>())
+
     init {
         observeThemePreferences()
         initializeApp()
         observeBooksFlow()
+        observeAutoEditorialCovers()
         observeExternalIntents()
         observeBookFinishedEvents()
         observeReadingSessionEnded()
+    }
+
+    /** Backfills editorial covers for any existing coverless books (including .epub) when enabled. */
+    private fun observeAutoEditorialCovers() {
+        viewModelScope.launch(Dispatchers.IO) {
+            combine(
+                ttsPreferencesUtil.ttsPreferencesFlow.map { it.autoGenerateEditorialCovers }.distinctUntilChanged(),
+                booksRepository.getAllBooks(),
+            ) { enabled, allBooks ->
+                if (!enabled) emptyList()
+                else allBooks.filter { book ->
+                    book.id !in attemptedEditorialCoverIds &&
+                        book.importStatus >= 0 &&
+                        book.source != SOURCE_SYNC_ORPHAN &&
+                        EditorialCoverGenerator.needsGeneratedCover(book.coverImage)
+                }
+            }.collect { pendingBooks ->
+                for (book in pendingBooks) {
+                    attemptedEditorialCoverIds.add(book.id)
+                    val generated = runCatching {
+                        EditorialCoverGenerator.ensureCoverForBook(context, book)
+                    }.getOrNull()
+                    if (!generated.isNullOrBlank() && generated != book.coverImage) {
+                        runCatching {
+                            booksRepository.updateBook(book.copy(coverImage = generated))
+                        }
+                    }
+                }
+            }
+        }
     }
 
     /** 条件1：收集 MainReadViewModel 发来的"读完书"事件，delay 500ms 后闸门判断。 */
@@ -1052,7 +1087,7 @@ class HomeViewModel
                     } else {
                         val autoEditorial = ttsPreferencesUtil.ttsPreferencesFlow.firstOrNull()?.autoGenerateEditorialCovers ?: true
                         val generatedCover = if (autoEditorial) {
-                            EditorialCoverGenerator.ensureCoverForTextBook(context, book)
+                            EditorialCoverGenerator.ensureCoverForBook(context, book)
                         } else {
                             book.coverImage
                         }
@@ -1497,7 +1532,7 @@ class HomeViewModel
 
             val autoEditorial = ttsPreferencesUtil.ttsPreferencesFlow.firstOrNull()?.autoGenerateEditorialCovers ?: true
             val generatedCover = if (autoEditorial) {
-                EditorialCoverGenerator.ensureCoverForTextBook(context, book)
+                EditorialCoverGenerator.ensureCoverForBook(context, book)
             } else {
                 book.coverImage
             }
@@ -1819,10 +1854,17 @@ class HomeViewModel
                         ?: throw IllegalStateException("resolveFilePath returned null")
                     val (filePath, source) = resolved
 
+                    val autoEditorial = ttsPreferencesUtil.ttsPreferencesFlow.firstOrNull()?.autoGenerateEditorialCovers ?: true
+                    val generatedCover = if (autoEditorial) {
+                        EditorialCoverGenerator.ensureCoverForBook(context, parsedBook)
+                    } else {
+                        parsedBook.coverImage
+                    }
                     val bookToInsert = parsedBook.copy(
                         filePath = filePath,
                         source = source,
                         documentId = null,
+                        coverImage = generatedCover ?: parsedBook.coverImage,
                     )
                     val newBookId = insertBookUseCase(bookToInsert)
                     val route = buildReaderRoute(

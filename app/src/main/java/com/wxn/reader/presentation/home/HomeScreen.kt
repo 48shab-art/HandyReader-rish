@@ -825,34 +825,6 @@ fun HomeScreen(
                 }
             }
 
-            // 4-Leaf Clover Docked Mini-Bar & Dual-Mode Pull-Up Sheet (Home, Library & Mine)
-            AnimatedVisibility(
-                visible = isMiniBarVisible,
-                enter = fadeIn(tween(220)) + slideInVertically(tween(240)) { it / 2 },
-                exit = fadeOut(tween(180)) + slideOutVertically(tween(180)) { it / 2 },
-                modifier = Modifier
-                    .align(Alignment.BottomCenter)
-                    .padding(start = 16.dp, end = 16.dp, bottom = floatingBottomClearance)
-                    .onSizeChanged { miniBarHeightPx = it.height },
-            ) {
-                MiniNowPlayingBar(
-                    ttsState = ttsState,
-                    onTogglePlayPause = { viewModel.toggleTtsPlayPause() },
-                    onClose = { viewModel.stopTtsFromMiniBar() },
-                    onSkipPrev = { viewModel.skipPrevTts() },
-                    onSkipNext = { viewModel.skipNextTts() },
-                    onSpeedChange = { viewModel.setTtsSpeed(it) },
-                    onScrubFinished = { viewModel.seekTtsToProgress(it) },
-                    onSeekToSentence = { viewModel.seekTtsToSentence(it) },
-                    onRememberSheetMode = { viewModel.updateNowPlayingLastSheetMode(it) },
-                    onReadAlong = {
-                        viewModel.openReadAlongBook { route ->
-                            navController.navigate(route)
-                        }
-                    },
-                )
-            }
-
             //单本书籍导入时，snackbar显示加载状态
             SnackbarHost(
                 hostState = snackbarHostState,
@@ -982,6 +954,33 @@ fun HomeScreen(
                     viewModel.dismissLibraryOptions()
                 },
             )
+
+            // Docked Now Playing Mini-Bar pill & Pill-to-Sheet morphing container (Home, Library & Mine)
+            AnimatedVisibility(
+                visible = isMiniBarVisible,
+                enter = fadeIn(tween(220)) + slideInVertically(tween(240)) { it / 2 },
+                exit = fadeOut(tween(180)) + slideOutVertically(tween(180)) { it / 2 },
+                modifier = Modifier.fillMaxSize(),
+            ) {
+                MiniNowPlayingBar(
+                    ttsState = ttsState,
+                    bottomClearance = floatingBottomClearance,
+                    onPillHeightChanged = { miniBarHeightPx = it },
+                    onTogglePlayPause = { viewModel.toggleTtsPlayPause() },
+                    onClose = { viewModel.stopTtsFromMiniBar() },
+                    onSkipPrev = { viewModel.skipPrevTts() },
+                    onSkipNext = { viewModel.skipNextTts() },
+                    onSpeedChange = { viewModel.setTtsSpeed(it) },
+                    onScrubFinished = { viewModel.seekTtsToProgress(it) },
+                    onSeekToSentence = { viewModel.seekTtsToSentence(it) },
+                    onRememberSheetMode = { viewModel.updateNowPlayingLastSheetMode(it) },
+                    onReadAlong = {
+                        viewModel.openReadAlongBook { route ->
+                            navController.navigate(route)
+                        }
+                    },
+                )
+            }
 
             //目录导入书籍时，全屏遮罩显示加载进度
             ImportOverlay(

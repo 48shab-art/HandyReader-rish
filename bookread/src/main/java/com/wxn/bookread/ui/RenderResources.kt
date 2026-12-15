@@ -206,6 +206,10 @@ object RenderResources {
      *  （prefs → 单例，isLayoutChange → updatePageViews → upStyle 链保证绘制前已同步），applyCharPaint 绘制期读取。 */
     var bookColorMode: BookColorMode = BookColorMode.SMART
 
+    /** When true, H1-H3 headings are floored to stay clearly larger than body text. */
+    @Volatile
+    var keepHeadingsDistinct: Boolean = true
+
     /**
      * 作者颜色统一应用点（段级 fontColor 与 span 级 inlineColor 同规则，AS-1 §3.6.1/§3.6.3）：
      * - [BookColorMode.THEME]：不覆盖——保持进入时画笔色（用户主题文字色），即"用户优先"旧语义；
@@ -351,8 +355,15 @@ object RenderResources {
         textCssInfo: TextCssInfo?,
         inlineScale: Float,
         inlineColor : String? = null,
-        isHeading: Boolean = false
+        isHeading: Boolean = false,
+        isDistinctHeading: Boolean = false,
     ) {
+        val headingFloor = if (keepHeadingsDistinct && isDistinctHeading && !isSmall) {
+            drawingPaint.textSize
+        } else {
+            0f
+        }
+
         // ① 段级作者样式（AS-1 §3.1/§3.6.3，display:block 门控退役）：字号归一化（倍率作用于
         //    用户基准，em/rem 直乘、%/100、px 锚定 BASE_FONT_SIZE）+ 颜色按三态模式应用
         if (!isTitle && textCssInfo != null) {
@@ -365,6 +376,10 @@ object RenderResources {
         // ② inline scale
         if (!isTitle && !ch.isImage && inlineScale != 1f) {
             drawingPaint.textSize *= inlineScale
+        }
+
+        if (headingFloor > 0f && drawingPaint.textSize < headingFloor) {
+            drawingPaint.textSize = headingFloor
         }
 
         // ③ inline color：与段级同一三态规则（THEME 不覆盖=继承①之后色；SMART 可读才覆盖；

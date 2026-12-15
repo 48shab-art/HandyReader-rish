@@ -16,12 +16,12 @@ import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -79,6 +79,7 @@ import com.wxn.base.bean.PlayerButtonStyle
 import com.wxn.base.bean.TTSEngineType
 import com.wxn.base.bean.TtsFallbackPolicy
 import com.wxn.base.bean.TtsHighlightStyle
+import com.wxn.bookread.data.model.preference.TtsPreferences
 import com.wxn.reader.R
 import com.wxn.reader.navigation.LocalNavController
 import com.wxn.reader.navigation.Screens
@@ -91,16 +92,17 @@ import com.wxn.reader.presentation.sharedComponents.ExpressiveSubPageScaffold
 import com.wxn.reader.util.tts.TtsVoiceCatalog
 import com.wxn.reader.util.tts.offline.OfflineTtsMode
 
-@OptIn(ExperimentalLayoutApi::class)
+/**
+ * Shared sub-page container providing an M3 Expressive borderless header,
+ * detached circular Back (`←`) button, and scroll-triggered top fade.
+ */
 @Composable
-fun AudioPlayerSettingsScreen(
-    viewModel: AudioPlayerSettingsViewModel = hiltViewModel(),
+private fun AudioSubPageContainer(
+    title: String,
+    ttsPrefs: TtsPreferences?,
+    content: LazyListScope.(prefs: TtsPreferences) -> Unit,
 ) {
     val navController = LocalNavController.current
-    val ttsPrefs by viewModel.ttsPreferences.collectAsStateWithLifecycle()
-    val savedApiKey by viewModel.geminiApiKey.collectAsStateWithLifecycle()
-    val downloadedBooks by viewModel.downloadedAudioBooks.collectAsStateWithLifecycle()
-
     val listState = rememberLazyListState()
     val isScrolled by remember {
         derivedStateOf {
@@ -108,6 +110,37 @@ fun AudioPlayerSettingsScreen(
         }
     }
     val navBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
+
+    ExpressiveSubPageScaffold(
+        title = title,
+        onBack = { navController.navigateUp() },
+        isScrolled = isScrolled,
+    ) { topContentPadding ->
+        val prefs = ttsPrefs ?: return@ExpressiveSubPageScaffold
+        LazyColumn(
+            state = listState,
+            contentPadding = PaddingValues(
+                start = 16.dp,
+                top = topContentPadding + 6.dp,
+                end = 16.dp,
+                bottom = navBottom + 28.dp,
+            ),
+            verticalArrangement = Arrangement.spacedBy(16.dp),
+            modifier = Modifier.fillMaxSize(),
+        ) {
+            content(prefs)
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+fun AudioEnginesVoicesScreen(
+    viewModel: AudioPlayerSettingsViewModel = hiltViewModel(),
+) {
+    val navController = LocalNavController.current
+    val ttsPrefs by viewModel.ttsPreferences.collectAsStateWithLifecycle()
+    val savedApiKey by viewModel.geminiApiKey.collectAsStateWithLifecycle()
 
     var apiKeyDraft by remember { mutableStateOf(savedApiKey) }
     var showApiKey by remember { mutableStateOf(false) }
@@ -128,617 +161,629 @@ fun AudioPlayerSettingsScreen(
 
     var voiceSearchQuery by remember { mutableStateOf("") }
     var showAllGeminiVoices by remember { mutableStateOf(false) }
-    var bookToDeleteOffline by remember { mutableStateOf<DownloadedAudioBookItem?>(null) }
-    var showClearAllOfflineDialog by remember { mutableStateOf(false) }
 
-    ExpressiveSubPageScaffold(
-        title = stringResource(R.string.audio_player_title),
-        onBack = { navController.navigateUp() },
-        isScrolled = isScrolled,
-    ) { topContentPadding ->
-        val prefs = ttsPrefs ?: return@ExpressiveSubPageScaffold
-        val totalOfflineBytes = remember(downloadedBooks) {
-            downloadedBooks.sumOf { it.summary.totalBytes }
+    AudioSubPageContainer(
+        title = stringResource(R.string.audio_engines_voices_title),
+        ttsPrefs = ttsPrefs,
+    ) { prefs ->
+        item {
+            AudioSettingsCard(title = stringResource(R.string.tts_set_engine)) {
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    TTSEngineType.selectableEngines.forEach { engine ->
+                        val label = when (engine) {
+                            TTSEngineType.GEMINI -> stringResource(R.string.tts_engine_gemini)
+                            TTSEngineType.EDGE_TTS -> stringResource(R.string.tts_engine_edge)
+                            TTSEngineType.SYSTEM -> stringResource(R.string.tts_engine_system_short)
+                            TTSEngineType.OFFLINE_NEURAL_AI -> stringResource(R.string.tts_engine_offline_ai)
+                        }
+                        FilterChip(
+                            selected = prefs.ttsEngineType == engine,
+                            onClick = { viewModel.updateEngineType(engine) },
+                            label = { Text(label) },
+                            leadingIcon = if (prefs.ttsEngineType == engine) {
+                                { Icon(Icons.Default.Check, contentDescription = null, modifier = Modifier.size(16.dp)) }
+                            } else null,
+                        )
+                    }
+                }
+            }
         }
 
-        LazyColumn(
-            state = listState,
-            contentPadding = PaddingValues(
-                start = 16.dp,
-                top = topContentPadding + 6.dp,
-                end = 16.dp,
-                bottom = navBottom + 28.dp,
-            ),
-            verticalArrangement = Arrangement.spacedBy(16.dp),
-            modifier = Modifier.fillMaxSize(),
-        ) {
-            // 1. Engines & Voices
-            item {
-                AudioSettingsCard(title = stringResource(R.string.audio_engines_voices_title)) {
-                    Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
-                        Text(
-                            text = stringResource(R.string.tts_set_engine),
-                            style = MaterialTheme.typography.labelLarge,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                        FlowRow(
+        // Gemini 3.8 API Key, Model, Voices, Style Prompt & Fallback Policy
+        item {
+            AudioSettingsCard(title = stringResource(R.string.tts_engine_gemini)) {
+                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            verticalArrangement = Arrangement.spacedBy(8.dp),
-                        ) {
-                            TTSEngineType.selectableEngines.forEach { engine ->
-                                val label = when (engine) {
-                                    TTSEngineType.GEMINI -> stringResource(R.string.tts_engine_gemini)
-                                    TTSEngineType.EDGE_TTS -> stringResource(R.string.tts_engine_edge)
-                                    TTSEngineType.SYSTEM -> stringResource(R.string.tts_engine_system_short)
-                                    TTSEngineType.OFFLINE_NEURAL_AI -> stringResource(R.string.tts_engine_offline_ai)
-                                }
-                                FilterChip(
-                                    selected = prefs.ttsEngineType == engine,
-                                    onClick = { viewModel.updateEngineType(engine) },
-                                    label = { Text(label) },
-                                    leadingIcon = if (prefs.ttsEngineType == engine) {
-                                        { Icon(Icons.Default.Check, contentDescription = null, modifier = Modifier.size(16.dp)) }
-                                    } else null,
-                                )
-                            }
-                        }
-
-                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f))
-
-                        // Gemini 3.8 Section (always accessible so users can pre-configure all 30 voices)
-                        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically,
-                            ) {
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                ) {
-                                    Icon(
-                                        Icons.Outlined.AutoAwesome,
-                                        contentDescription = null,
-                                        tint = MaterialTheme.colorScheme.primary,
-                                        modifier = Modifier.size(18.dp),
-                                    )
-                                    Text(
-                                        text = stringResource(R.string.tts_engine_gemini),
-                                        style = MaterialTheme.typography.titleMedium,
-                                        fontWeight = FontWeight.SemiBold,
-                                    )
-                                }
-                                Surface(
-                                    shape = CircleShape,
-                                    color = MaterialTheme.colorScheme.secondaryContainer,
-                                ) {
-                                    Text(
-                                        text = stringResource(R.string.gemini_voices_count, TtsVoiceCatalog.geminiVoices.size),
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = MaterialTheme.colorScheme.onSecondaryContainer,
-                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
-                                    )
-                                }
-                            }
-
-                            OutlinedTextField(
-                                value = apiKeyDraft,
-                                onValueChange = {
-                                    apiKeyDraft = it
-                                    viewModel.saveGeminiApiKey(it)
-                                },
-                                label = { Text(stringResource(R.string.tts_gemini_api_key_label)) },
-                                placeholder = { Text(stringResource(R.string.tts_gemini_api_key_placeholder)) },
-                                singleLine = true,
-                                visualTransformation = if (showApiKey) VisualTransformation.None else PasswordVisualTransformation(),
-                                trailingIcon = {
-                                    IconButton(onClick = { showApiKey = !showApiKey }) {
-                                        Icon(
-                                            imageVector = if (showApiKey) Icons.Outlined.VisibilityOff else Icons.Outlined.Visibility,
-                                            contentDescription = null,
-                                        )
-                                    }
-                                },
-                                shape = RoundedCornerShape(16.dp),
-                                modifier = Modifier.fillMaxWidth(),
-                            )
-
-                            Text(
-                                text = stringResource(R.string.tts_gemini_model_label),
-                                style = MaterialTheme.typography.labelMedium,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
-                            FlowRow(
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                verticalArrangement = Arrangement.spacedBy(8.dp),
-                            ) {
-                                TtsVoiceCatalog.geminiModels.forEach { modelOption ->
-                                    FilterChip(
-                                        selected = prefs.geminiModel == modelOption.id,
-                                        onClick = { viewModel.updateGeminiModel(modelOption.id) },
-                                        label = { Text(modelOption.label) },
-                                    )
-                                }
-                            }
-
-                            // Active Gemini voice summary + expandable all 30 voices selector
-                            val activeVoiceOption = TtsVoiceCatalog.findGeminiVoice(prefs.geminiVoice)
-                            Surface(
-                                onClick = { showAllGeminiVoices = !showAllGeminiVoices },
-                                shape = RoundedCornerShape(16.dp),
-                                color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                                modifier = Modifier.fillMaxWidth(),
-                            ) {
-                                Row(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .padding(horizontal = 14.dp, vertical = 12.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.SpaceBetween,
-                                ) {
-                                    Column(modifier = Modifier.weight(1f)) {
-                                        Text(
-                                            text = "${stringResource(R.string.tts_gemini_voice_label)}: ${activeVoiceOption.displayName}",
-                                            style = MaterialTheme.typography.titleSmall,
-                                            fontWeight = FontWeight.SemiBold,
-                                        )
-                                        Text(
-                                            text = "${activeVoiceOption.styleHint} · ${stringResource(R.string.gemini_voices_picker_hint)}",
-                                            style = MaterialTheme.typography.bodySmall,
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis,
-                                        )
-                                    }
-                                    Icon(
-                                        imageVector = if (showAllGeminiVoices) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
-                                        contentDescription = null,
-                                    )
-                                }
-                            }
-
-                            AnimatedVisibility(visible = showAllGeminiVoices) {
-                                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                                    OutlinedTextField(
-                                        value = voiceSearchQuery,
-                                        onValueChange = { voiceSearchQuery = it },
-                                        placeholder = { Text(stringResource(R.string.gemini_search_voices_placeholder)) },
-                                        singleLine = true,
-                                        trailingIcon = if (voiceSearchQuery.isNotEmpty()) {
-                                            {
-                                                IconButton(onClick = { voiceSearchQuery = "" }) {
-                                                    Icon(Icons.Default.Close, contentDescription = null)
-                                                }
-                                            }
-                                        } else null,
-                                        shape = RoundedCornerShape(14.dp),
-                                        modifier = Modifier.fillMaxWidth(),
-                                    )
-                                    val filteredVoices = remember(voiceSearchQuery) {
-                                        val q = voiceSearchQuery.trim()
-                                        if (q.isEmpty()) {
-                                            TtsVoiceCatalog.geminiVoices
-                                        } else {
-                                            TtsVoiceCatalog.geminiVoices.filter {
-                                                it.displayName.contains(q, ignoreCase = true) ||
-                                                    it.styleHint.contains(q, ignoreCase = true)
-                                            }
-                                        }
-                                    }
-                                    FlowRow(
-                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                        verticalArrangement = Arrangement.spacedBy(8.dp),
-                                    ) {
-                                        filteredVoices.forEach { voice ->
-                                            val isSelected = prefs.geminiVoice == voice.id
-                                            FilterChip(
-                                                selected = isSelected,
-                                                onClick = { viewModel.updateGeminiVoice(voice.id) },
-                                                label = {
-                                                    Text("${voice.displayName} · ${voice.styleHint}")
-                                                },
-                                                leadingIcon = if (isSelected) {
-                                                    { Icon(Icons.Default.Check, contentDescription = null, modifier = Modifier.size(16.dp)) }
-                                                } else null,
-                                            )
-                                        }
-                                    }
-                                }
-                            }
-
-                            OutlinedTextField(
-                                value = stylePromptDraft,
-                                onValueChange = {
-                                    stylePromptDraft = it
-                                    viewModel.updateGeminiStylePrompt(it)
-                                },
-                                label = { Text(stringResource(R.string.tts_gemini_style_prompt_label)) },
-                                placeholder = { Text(stringResource(R.string.tts_gemini_style_prompt_placeholder)) },
-                                supportingText = { Text(stringResource(R.string.tts_gemini_style_prompt_helper)) },
-                                maxLines = 3,
-                                shape = RoundedCornerShape(16.dp),
-                                modifier = Modifier.fillMaxWidth(),
-                            )
-
-                            Text(
-                                text = stringResource(R.string.tts_fallback_policy_label),
-                                style = MaterialTheme.typography.labelMedium,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
-                            SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
-                                listOf(
-                                    TtsFallbackPolicy.STRICT_LOCK to R.string.tts_fallback_strict_lock,
-                                    TtsFallbackPolicy.AUTO_SWITCH_EDGE to R.string.tts_fallback_auto_edge,
-                                    TtsFallbackPolicy.OFFLINE_SYSTEM_ONLY to R.string.tts_fallback_offline_only,
-                                ).forEachIndexed { index, (policy, labelRes) ->
-                                    SegmentedButton(
-                                        selected = prefs.fallbackPolicy == policy,
-                                        onClick = { viewModel.updateFallbackPolicy(policy) },
-                                        shape = SegmentedButtonDefaults.itemShape(index = index, count = 3),
-                                    ) {
-                                        Text(
-                                            text = stringResource(labelRes),
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis,
-                                        )
-                                    }
-                                }
-                            }
-                        }
-
-                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f))
-
-                        // Edge TTS Voices
-                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically,
-                            ) {
-                                Text(
-                                    text = stringResource(R.string.tts_engine_edge),
-                                    style = MaterialTheme.typography.titleMedium,
-                                    fontWeight = FontWeight.SemiBold,
-                                )
-                                Text(
-                                    text = stringResource(R.string.tts_edge_free_badge),
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                )
-                            }
-                            FlowRow(
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                verticalArrangement = Arrangement.spacedBy(8.dp),
-                            ) {
-                                TtsVoiceCatalog.edgeVoices.forEach { edgeVoice ->
-                                    val isSelected = prefs.edgeVoice == edgeVoice.shortName
-                                    FilterChip(
-                                        selected = isSelected,
-                                        onClick = { viewModel.updateEdgeVoice(edgeVoice.shortName) },
-                                        label = {
-                                            Text("${edgeVoice.displayName} (${edgeVoice.locale})")
-                                        },
-                                    )
-                                }
-                            }
-                        }
-
-                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f))
-
-                        // System & Offline Neural AI actions
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clip(RoundedCornerShape(14.dp))
-                                .clickable { navController.navigate(Screens.TTSModelsListPageScreen.route) }
-                                .padding(vertical = 8.dp, horizontal = 4.dp),
-                            verticalAlignment = Alignment.CenterVertically,
                         ) {
                             Icon(
-                                Icons.Outlined.RecordVoiceOver,
+                                Icons.Outlined.AutoAwesome,
                                 contentDescription = null,
-                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.size(20.dp),
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(18.dp),
                             )
-                            Spacer(modifier = Modifier.width(12.dp))
                             Text(
-                                text = stringResource(R.string.tts_model_management),
-                                style = MaterialTheme.typography.bodyLarge,
-                                modifier = Modifier.weight(1f),
-                            )
-                            Icon(
-                                Icons.AutoMirrored.Filled.KeyboardArrowRight,
-                                contentDescription = null,
-                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                text = stringResource(R.string.tts_engine_gemini),
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.SemiBold,
                             )
                         }
-
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clip(RoundedCornerShape(14.dp))
-                                .clickable { navController.navigate(Screens.TtsSetScreen.route) }
-                                .padding(vertical = 8.dp, horizontal = 4.dp),
-                            verticalAlignment = Alignment.CenterVertically,
+                        Surface(
+                            shape = CircleShape,
+                            color = MaterialTheme.colorScheme.secondaryContainer,
                         ) {
-                            Icon(
-                                Icons.Outlined.GraphicEq,
-                                contentDescription = null,
-                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.size(20.dp),
-                            )
-                            Spacer(modifier = Modifier.width(12.dp))
                             Text(
-                                text = stringResource(R.string.system_tts_speakers_manage),
-                                style = MaterialTheme.typography.bodyLarge,
-                                modifier = Modifier.weight(1f),
-                            )
-                            Icon(
-                                Icons.AutoMirrored.Filled.KeyboardArrowRight,
-                                contentDescription = null,
-                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                text = stringResource(R.string.gemini_voices_count, TtsVoiceCatalog.geminiVoices.size),
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSecondaryContainer,
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
                             )
                         }
                     }
-                }
-            }
 
-            // 2. Player Button Layout & Spoken Highlight Style
-            item {
-                AudioSettingsCard(title = stringResource(R.string.audio_player_highlights_title)) {
-                    Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
-                        Text(
-                            text = stringResource(R.string.tts_player_layout_label),
-                            style = MaterialTheme.typography.labelLarge,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                        SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
-                            listOf(
-                                PlayerButtonStyle.CLASSIC_CENTERED to R.string.tts_player_layout_classic,
-                                PlayerButtonStyle.EXPRESSIVE_ASYMMETRIC to R.string.tts_player_layout_asymmetric,
-                            ).forEachIndexed { index, (style, labelRes) ->
-                                SegmentedButton(
-                                    selected = prefs.playerButtonStyle == style,
-                                    onClick = { viewModel.updatePlayerButtonStyle(style) },
-                                    shape = SegmentedButtonDefaults.itemShape(index = index, count = 2),
-                                ) {
-                                    Text(stringResource(labelRes))
-                                }
-                            }
-                        }
-                        Text(
-                            text = if (prefs.playerButtonStyle == PlayerButtonStyle.CLASSIC_CENTERED) {
-                                stringResource(R.string.player_layout_classic_desc)
-                            } else {
-                                stringResource(R.string.player_layout_asymmetric_desc)
-                            },
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-
-                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f))
-
-                        Text(
-                            text = stringResource(R.string.tts_highlight_style_label),
-                            style = MaterialTheme.typography.labelLarge,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                        FlowRow(
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            verticalArrangement = Arrangement.spacedBy(8.dp),
-                        ) {
-                            listOf(
-                                TtsHighlightStyle.EXPRESSIVE_TYPE to R.string.tts_highlight_expressive_type,
-                                TtsHighlightStyle.FOCUS_DIMMING to R.string.tts_highlight_focus_dimming,
-                                TtsHighlightStyle.SOFT_TONAL_PILL to R.string.tts_highlight_soft_pill,
-                                TtsHighlightStyle.LEFT_ACCENT_BAR to R.string.tts_highlight_left_bar,
-                            ).forEach { (style, labelRes) ->
-                                FilterChip(
-                                    selected = prefs.highlightStyle == style,
-                                    onClick = { viewModel.updateHighlightStyle(style) },
-                                    label = { Text(stringResource(labelRes)) },
-                                    leadingIcon = if (prefs.highlightStyle == style) {
-                                        { Icon(Icons.Default.Check, contentDescription = null, modifier = Modifier.size(16.dp)) }
-                                    } else null,
-                                )
-                            }
-                        }
-                    }
-                }
-            }
-
-            // 3. Mini-Bar Shape, Spin Toggle, Expanded Sheet Default & Editorial Covers
-            item {
-                AudioSettingsCard(title = stringResource(R.string.audio_minibar_covers_title)) {
-                    Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
-                        Text(
-                            text = stringResource(R.string.minibar_thumbnail_shape_label),
-                            style = MaterialTheme.typography.labelLarge,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                        FlowRow(
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            verticalArrangement = Arrangement.spacedBy(8.dp),
-                        ) {
-                            listOf(
-                                MiniBarThumbnailShape.CLOVER_4_LEAF to R.string.minibar_shape_clover,
-                                MiniBarThumbnailShape.COOKIE to R.string.minibar_shape_cookie,
-                                MiniBarThumbnailShape.SOFT_BURST to R.string.minibar_shape_soft_burst,
-                                MiniBarThumbnailShape.SUNNY to R.string.minibar_shape_sunny,
-                                MiniBarThumbnailShape.CIRCLE to R.string.minibar_shape_circle,
-                            ).forEach { (shapeOpt, labelRes) ->
-                                val isSelected = prefs.miniBarThumbnailShape == shapeOpt
-                                FilterChip(
-                                    selected = isSelected,
-                                    onClick = { viewModel.updateMiniBarThumbnailShape(shapeOpt) },
-                                    leadingIcon = {
-                                        Box(
-                                            modifier = Modifier
-                                                .size(18.dp)
-                                                .clip(miniBarShapeFor(shapeOpt))
-                                                .background(
-                                                    if (isSelected) MaterialTheme.colorScheme.primary
-                                                    else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.55f),
-                                                ),
-                                        )
-                                    },
-                                    label = { Text(stringResource(labelRes)) },
-                                )
-                            }
-                        }
-
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                        ) {
-                            Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
-                                Text(
-                                    text = stringResource(R.string.minibar_spin_label),
-                                    style = MaterialTheme.typography.bodyLarge,
-                                    fontWeight = FontWeight.Medium,
-                                )
-                                Text(
-                                    text = stringResource(R.string.minibar_spin_desc),
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                )
-                            }
-                            Switch(
-                                checked = prefs.miniBarSpinEnabled,
-                                onCheckedChange = { viewModel.updateMiniBarSpinEnabled(it) },
-                            )
-                        }
-
-                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f))
-
-                        Text(
-                            text = stringResource(R.string.now_playing_default_sheet_label),
-                            style = MaterialTheme.typography.labelLarge,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                        SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
-                            listOf(
-                                NowPlayingSheetDefaultMode.COVER to R.string.now_playing_default_cover,
-                                NowPlayingSheetDefaultMode.FADED_TEXT to R.string.now_playing_default_text,
-                                NowPlayingSheetDefaultMode.REMEMBER_LAST to R.string.now_playing_default_remember,
-                            ).forEachIndexed { index, (defaultMode, labelRes) ->
-                                SegmentedButton(
-                                    selected = prefs.nowPlayingSheetDefaultMode == defaultMode,
-                                    onClick = { viewModel.updateNowPlayingSheetDefaultMode(defaultMode) },
-                                    shape = SegmentedButtonDefaults.itemShape(index = index, count = 3),
-                                ) {
-                                    Text(
-                                        text = stringResource(labelRes),
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                    )
-                                }
-                            }
-                        }
-
-                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f))
-
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                        ) {
-                            Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
-                                Text(
-                                    text = stringResource(R.string.editorial_covers_toggle_label),
-                                    style = MaterialTheme.typography.bodyLarge,
-                                    fontWeight = FontWeight.Medium,
-                                )
-                                Text(
-                                    text = stringResource(R.string.editorial_covers_toggle_desc),
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                )
-                            }
-                            Switch(
-                                checked = prefs.autoGenerateEditorialCovers,
-                                onCheckedChange = { viewModel.updateAutoGenerateEditorialCovers(it) },
-                            )
-                        }
-                    }
-                }
-            }
-
-            // 4. Offline Downloaded Audio Manager
-            item {
-                AudioSettingsCard(title = stringResource(R.string.audio_offline_manager_title)) {
-                    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            val totalChapters = remember(downloadedBooks) {
-                                downloadedBooks.sumOf { it.summary.chapters.size }
-                            }
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            ) {
+                    OutlinedTextField(
+                        value = apiKeyDraft,
+                        onValueChange = {
+                            apiKeyDraft = it
+                            viewModel.saveGeminiApiKey(it)
+                        },
+                        label = { Text(stringResource(R.string.tts_gemini_api_key_label)) },
+                        placeholder = { Text(stringResource(R.string.tts_gemini_api_key_placeholder)) },
+                        singleLine = true,
+                        visualTransformation = if (showApiKey) VisualTransformation.None else PasswordVisualTransformation(),
+                        trailingIcon = {
+                            IconButton(onClick = { showApiKey = !showApiKey }) {
                                 Icon(
-                                    Icons.Outlined.CloudDownload,
+                                    imageVector = if (showApiKey) Icons.Outlined.VisibilityOff else Icons.Outlined.Visibility,
                                     contentDescription = null,
-                                    tint = MaterialTheme.colorScheme.primary,
-                                    modifier = Modifier.size(20.dp),
                                 )
+                            }
+                        },
+                        shape = RoundedCornerShape(16.dp),
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+
+                    Text(
+                        text = stringResource(R.string.tts_gemini_model_label),
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        TtsVoiceCatalog.geminiModels.forEach { modelOption ->
+                            FilterChip(
+                                selected = prefs.geminiModel == modelOption.id,
+                                onClick = { viewModel.updateGeminiModel(modelOption.id) },
+                                label = { Text(modelOption.label) },
+                            )
+                        }
+                    }
+
+                    val activeVoiceOption = TtsVoiceCatalog.findGeminiVoice(prefs.geminiVoice)
+                    Surface(
+                        onClick = { showAllGeminiVoices = !showAllGeminiVoices },
+                        shape = RoundedCornerShape(16.dp),
+                        color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 14.dp, vertical = 12.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
                                 Text(
-                                    text = if (totalChapters > 0) {
-                                        stringResource(R.string.audio_offline_summary, totalChapters, formatBytesLabel(totalOfflineBytes))
-                                    } else {
-                                        stringResource(R.string.audio_offline_empty)
-                                    },
+                                    text = "${stringResource(R.string.tts_gemini_voice_label)}: ${activeVoiceOption.displayName}",
                                     style = MaterialTheme.typography.titleSmall,
                                     fontWeight = FontWeight.SemiBold,
                                 )
+                                Text(
+                                    text = "${activeVoiceOption.styleHint} · ${stringResource(R.string.gemini_voices_picker_hint)}",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
                             }
-                            if (downloadedBooks.isNotEmpty()) {
-                                TextButton(
-                                    onClick = { showClearAllOfflineDialog = true },
-                                    colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.error),
-                                ) {
-                                    Text(stringResource(R.string.audio_offline_clear_all))
+                            Icon(
+                                imageVector = if (showAllGeminiVoices) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
+                                contentDescription = null,
+                            )
+                        }
+                    }
+
+                    AnimatedVisibility(visible = showAllGeminiVoices) {
+                        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                            OutlinedTextField(
+                                value = voiceSearchQuery,
+                                onValueChange = { voiceSearchQuery = it },
+                                placeholder = { Text(stringResource(R.string.gemini_search_voices_placeholder)) },
+                                singleLine = true,
+                                trailingIcon = if (voiceSearchQuery.isNotEmpty()) {
+                                    {
+                                        IconButton(onClick = { voiceSearchQuery = "" }) {
+                                            Icon(Icons.Default.Close, contentDescription = null)
+                                        }
+                                    }
+                                } else null,
+                                shape = RoundedCornerShape(14.dp),
+                                modifier = Modifier.fillMaxWidth(),
+                            )
+                            val filteredVoices = remember(voiceSearchQuery) {
+                                val q = voiceSearchQuery.trim()
+                                if (q.isEmpty()) {
+                                    TtsVoiceCatalog.geminiVoices
+                                } else {
+                                    TtsVoiceCatalog.geminiVoices.filter {
+                                        it.displayName.contains(q, ignoreCase = true) ||
+                                            it.styleHint.contains(q, ignoreCase = true)
+                                    }
+                                }
+                            }
+                            FlowRow(
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                filteredVoices.forEach { voice ->
+                                    val isSelected = prefs.geminiVoice == voice.id
+                                    FilterChip(
+                                        selected = isSelected,
+                                        onClick = { viewModel.updateGeminiVoice(voice.id) },
+                                        label = {
+                                            Text("${voice.displayName} · ${voice.styleHint}")
+                                        },
+                                        leadingIcon = if (isSelected) {
+                                            { Icon(Icons.Default.Check, contentDescription = null, modifier = Modifier.size(16.dp)) }
+                                        } else null,
+                                    )
                                 }
                             }
                         }
+                    }
 
-                        if (downloadedBooks.isEmpty()) {
+                    OutlinedTextField(
+                        value = stylePromptDraft,
+                        onValueChange = {
+                            stylePromptDraft = it
+                            viewModel.updateGeminiStylePrompt(it)
+                        },
+                        label = { Text(stringResource(R.string.tts_gemini_style_prompt_label)) },
+                        placeholder = { Text(stringResource(R.string.tts_gemini_style_prompt_placeholder)) },
+                        supportingText = { Text(stringResource(R.string.tts_gemini_style_prompt_helper)) },
+                        maxLines = 3,
+                        shape = RoundedCornerShape(16.dp),
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+
+                    Text(
+                        text = stringResource(R.string.tts_fallback_policy_label),
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
+                        listOf(
+                            TtsFallbackPolicy.STRICT_LOCK to R.string.tts_fallback_strict_lock,
+                            TtsFallbackPolicy.AUTO_SWITCH_EDGE to R.string.tts_fallback_auto_edge,
+                            TtsFallbackPolicy.OFFLINE_SYSTEM_ONLY to R.string.tts_fallback_offline_only,
+                        ).forEachIndexed { index, (policy, labelRes) ->
+                            SegmentedButton(
+                                selected = prefs.fallbackPolicy == policy,
+                                onClick = { viewModel.updateFallbackPolicy(policy) },
+                                shape = SegmentedButtonDefaults.itemShape(index = index, count = 3),
+                            ) {
+                                Text(
+                                    text = stringResource(labelRes),
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // Edge TTS Voices
+        item {
+            AudioSettingsCard(title = stringResource(R.string.tts_engine_edge)) {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            text = stringResource(R.string.tts_engine_edge),
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                        Text(
+                            text = stringResource(R.string.tts_edge_free_badge),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        TtsVoiceCatalog.edgeVoices.forEach { edgeVoice ->
+                            val isSelected = prefs.edgeVoice == edgeVoice.shortName
+                            FilterChip(
+                                selected = isSelected,
+                                onClick = { viewModel.updateEdgeVoice(edgeVoice.shortName) },
+                                label = {
+                                    Text("${edgeVoice.displayName} (${edgeVoice.locale})")
+                                },
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        // System & Offline Neural AI actions
+        item {
+            AudioSettingsCard(title = stringResource(R.string.tts_engine_system_short)) {
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(14.dp))
+                            .clickable { navController.navigate(Screens.TTSModelsListPageScreen.route) }
+                            .padding(vertical = 8.dp, horizontal = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Icon(
+                            Icons.Outlined.RecordVoiceOver,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(20.dp),
+                        )
+                        Spacer(modifier = Modifier.width(12.dp))
+                        Text(
+                            text = stringResource(R.string.tts_model_management),
+                            style = MaterialTheme.typography.bodyLarge,
+                            modifier = Modifier.weight(1f),
+                        )
+                        Icon(
+                            Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f))
+
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(14.dp))
+                            .clickable { navController.navigate(Screens.TtsSetScreen.route) }
+                            .padding(vertical = 8.dp, horizontal = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Icon(
+                            Icons.Outlined.GraphicEq,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(20.dp),
+                        )
+                        Spacer(modifier = Modifier.width(12.dp))
+                        Text(
+                            text = stringResource(R.string.system_tts_speakers_manage),
+                            style = MaterialTheme.typography.bodyLarge,
+                            modifier = Modifier.weight(1f),
+                        )
+                        Icon(
+                            Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+fun AudioPlayerHighlightsScreen(
+    viewModel: AudioPlayerSettingsViewModel = hiltViewModel(),
+) {
+    val ttsPrefs by viewModel.ttsPreferences.collectAsStateWithLifecycle()
+
+    AudioSubPageContainer(
+        title = stringResource(R.string.audio_player_highlights_title),
+        ttsPrefs = ttsPrefs,
+    ) { prefs ->
+        item {
+            AudioSettingsCard(title = stringResource(R.string.tts_player_layout_label)) {
+                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
+                        listOf(
+                            PlayerButtonStyle.CLASSIC_CENTERED to R.string.tts_player_layout_classic,
+                            PlayerButtonStyle.EXPRESSIVE_ASYMMETRIC to R.string.tts_player_layout_asymmetric,
+                        ).forEachIndexed { index, (style, labelRes) ->
+                            SegmentedButton(
+                                selected = prefs.playerButtonStyle == style,
+                                onClick = { viewModel.updatePlayerButtonStyle(style) },
+                                shape = SegmentedButtonDefaults.itemShape(index = index, count = 2),
+                            ) {
+                                Text(stringResource(labelRes))
+                            }
+                        }
+                    }
+                    Text(
+                        text = if (prefs.playerButtonStyle == PlayerButtonStyle.CLASSIC_CENTERED) {
+                            stringResource(R.string.player_layout_classic_desc)
+                        } else {
+                            stringResource(R.string.player_layout_asymmetric_desc)
+                        },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            }
+        }
+
+        item {
+            AudioSettingsCard(title = stringResource(R.string.tts_highlight_style_label)) {
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    listOf(
+                        TtsHighlightStyle.EXPRESSIVE_TYPE to R.string.tts_highlight_expressive_type,
+                        TtsHighlightStyle.FOCUS_DIMMING to R.string.tts_highlight_focus_dimming,
+                        TtsHighlightStyle.SOFT_TONAL_PILL to R.string.tts_highlight_soft_pill,
+                        TtsHighlightStyle.LEFT_ACCENT_BAR to R.string.tts_highlight_left_bar,
+                    ).forEach { (style, labelRes) ->
+                        FilterChip(
+                            selected = prefs.highlightStyle == style,
+                            onClick = { viewModel.updateHighlightStyle(style) },
+                            label = { Text(stringResource(labelRes)) },
+                            leadingIcon = if (prefs.highlightStyle == style) {
+                                { Icon(Icons.Default.Check, contentDescription = null, modifier = Modifier.size(16.dp)) }
+                            } else null,
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+fun AudioMiniBarCoversScreen(
+    viewModel: AudioPlayerSettingsViewModel = hiltViewModel(),
+) {
+    val ttsPrefs by viewModel.ttsPreferences.collectAsStateWithLifecycle()
+
+    AudioSubPageContainer(
+        title = stringResource(R.string.audio_minibar_covers_title),
+        ttsPrefs = ttsPrefs,
+    ) { prefs ->
+        item {
+            AudioSettingsCard(title = stringResource(R.string.minibar_thumbnail_shape_label)) {
+                Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        listOf(
+                            MiniBarThumbnailShape.CLOVER_4_LEAF to R.string.minibar_shape_clover,
+                            MiniBarThumbnailShape.COOKIE to R.string.minibar_shape_cookie,
+                            MiniBarThumbnailShape.SOFT_BURST to R.string.minibar_shape_soft_burst,
+                            MiniBarThumbnailShape.SUNNY to R.string.minibar_shape_sunny,
+                            MiniBarThumbnailShape.CIRCLE to R.string.minibar_shape_circle,
+                        ).forEach { (shapeOpt, labelRes) ->
+                            val isSelected = prefs.miniBarThumbnailShape == shapeOpt
+                            FilterChip(
+                                selected = isSelected,
+                                onClick = { viewModel.updateMiniBarThumbnailShape(shapeOpt) },
+                                leadingIcon = {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(18.dp)
+                                            .clip(miniBarShapeFor(shapeOpt))
+                                            .background(
+                                                if (isSelected) MaterialTheme.colorScheme.primary
+                                                else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.55f),
+                                            ),
+                                    )
+                                },
+                                label = { Text(stringResource(labelRes)) },
+                            )
+                        }
+                    }
+
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f))
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                    ) {
+                        Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
                             Text(
-                                text = stringResource(R.string.audio_offline_empty_desc),
+                                text = stringResource(R.string.minibar_spin_label),
+                                style = MaterialTheme.typography.bodyLarge,
+                                fontWeight = FontWeight.Medium,
+                            )
+                            Text(
+                                text = stringResource(R.string.minibar_spin_desc),
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
-                        } else {
-                            downloadedBooks.forEachIndexed { idx, item ->
-                                OfflineAudioBookSection(
-                                    item = item,
-                                    onOpenBook = { book ->
-                                        navController.navigate(
-                                            buildReaderRoute(
-                                                bookId = book.id,
-                                                fileType = book.fileType,
-                                                filePath = book.filePath,
-                                                coverImage = book.coverImage,
-                                                title = book.title,
-                                                author = book.author,
-                                            )
+                        }
+                        Switch(
+                            checked = prefs.miniBarSpinEnabled,
+                            onCheckedChange = { viewModel.updateMiniBarSpinEnabled(it) },
+                        )
+                    }
+                }
+            }
+        }
+
+        item {
+            AudioSettingsCard(title = stringResource(R.string.now_playing_default_sheet_label)) {
+                SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
+                    listOf(
+                        NowPlayingSheetDefaultMode.COVER to R.string.now_playing_default_cover,
+                        NowPlayingSheetDefaultMode.FADED_TEXT to R.string.now_playing_default_text,
+                        NowPlayingSheetDefaultMode.REMEMBER_LAST to R.string.now_playing_default_remember,
+                    ).forEachIndexed { index, (defaultMode, labelRes) ->
+                        SegmentedButton(
+                            selected = prefs.nowPlayingSheetDefaultMode == defaultMode,
+                            onClick = { viewModel.updateNowPlayingSheetDefaultMode(defaultMode) },
+                            shape = SegmentedButtonDefaults.itemShape(index = index, count = 3),
+                        ) {
+                            Text(
+                                text = stringResource(labelRes),
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        item {
+            AudioSettingsCard(title = stringResource(R.string.editorial_covers_toggle_label)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
+                        Text(
+                            text = stringResource(R.string.editorial_covers_toggle_label),
+                            style = MaterialTheme.typography.bodyLarge,
+                            fontWeight = FontWeight.Medium,
+                        )
+                        Text(
+                            text = stringResource(R.string.editorial_covers_toggle_desc),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    Switch(
+                        checked = prefs.autoGenerateEditorialCovers,
+                        onCheckedChange = { viewModel.updateAutoGenerateEditorialCovers(it) },
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun AudioOfflineManagerScreen(
+    viewModel: AudioPlayerSettingsViewModel = hiltViewModel(),
+) {
+    val navController = LocalNavController.current
+    val ttsPrefs by viewModel.ttsPreferences.collectAsStateWithLifecycle()
+    val downloadedBooks by viewModel.downloadedAudioBooks.collectAsStateWithLifecycle()
+
+    var bookToDeleteOffline by remember { mutableStateOf<DownloadedAudioBookItem?>(null) }
+    var showClearAllOfflineDialog by remember { mutableStateOf(false) }
+    val totalOfflineBytes = remember(downloadedBooks) {
+        downloadedBooks.sumOf { it.summary.totalBytes }
+    }
+
+    AudioSubPageContainer(
+        title = stringResource(R.string.audio_offline_manager_title),
+        ttsPrefs = ttsPrefs,
+    ) { _ ->
+        item {
+            AudioSettingsCard(title = stringResource(R.string.audio_offline_manager_title)) {
+                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        val totalChapters = remember(downloadedBooks) {
+                            downloadedBooks.sumOf { it.summary.chapters.size }
+                        }
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Icon(
+                                Icons.Outlined.CloudDownload,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(20.dp),
+                            )
+                            Text(
+                                text = if (totalChapters > 0) {
+                                    stringResource(R.string.audio_offline_summary, totalChapters, formatBytesLabel(totalOfflineBytes))
+                                } else {
+                                    stringResource(R.string.audio_offline_empty)
+                                },
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.SemiBold,
+                            )
+                        }
+                        if (downloadedBooks.isNotEmpty()) {
+                            TextButton(
+                                onClick = { showClearAllOfflineDialog = true },
+                                colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.error),
+                            ) {
+                                Text(stringResource(R.string.audio_offline_clear_all))
+                            }
+                        }
+                    }
+
+                    if (downloadedBooks.isEmpty()) {
+                        Text(
+                            text = stringResource(R.string.audio_offline_empty_desc),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    } else {
+                        downloadedBooks.forEachIndexed { idx, item ->
+                            OfflineAudioBookSection(
+                                item = item,
+                                onOpenBook = { book ->
+                                    navController.navigate(
+                                        buildReaderRoute(
+                                            bookId = book.id,
+                                            fileType = book.fileType,
+                                            filePath = book.filePath,
+                                            coverImage = book.coverImage,
+                                            title = book.title,
+                                            author = book.author,
                                         )
-                                    },
-                                    onDeleteChapter = { chIdx ->
-                                        viewModel.deleteOfflineChapter(item.bookId, chIdx)
-                                    },
-                                    onDeleteBook = {
-                                        bookToDeleteOffline = item
-                                    },
-                                )
-                                if (idx < downloadedBooks.lastIndex) {
-                                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f))
-                                }
+                                    )
+                                },
+                                onDeleteChapter = { chIdx ->
+                                    viewModel.deleteOfflineChapter(item.bookId, chIdx)
+                                },
+                                onDeleteBook = {
+                                    bookToDeleteOffline = item
+                                },
+                            )
+                            if (idx < downloadedBooks.lastIndex) {
+                                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f))
                             }
                         }
                     }
@@ -784,11 +829,10 @@ fun AudioPlayerSettingsScreen(
     }
 
     if (showClearAllOfflineDialog) {
-        val totalSize = downloadedBooks.sumOf { it.summary.totalBytes }
         AlertDialog(
             onDismissRequest = { showClearAllOfflineDialog = false },
             title = { Text(stringResource(R.string.audio_offline_clear_all)) },
-            text = { Text(stringResource(R.string.audio_offline_clear_all_desc, formatBytesLabel(totalSize))) },
+            text = { Text(stringResource(R.string.audio_offline_clear_all_desc, formatBytesLabel(totalOfflineBytes))) },
             confirmButton = {
                 Button(
                     onClick = {

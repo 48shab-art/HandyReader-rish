@@ -28,6 +28,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -57,6 +58,7 @@ import androidx.compose.material.icons.rounded.SkipPrevious
 import androidx.compose.material.icons.rounded.Visibility
 import androidx.compose.material.icons.rounded.VisibilityOff
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.BottomSheetDefaults
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -64,6 +66,7 @@ import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.SegmentedButton
@@ -72,6 +75,7 @@ import androidx.compose.material3.SingleChoiceSegmentedButtonRow
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -237,9 +241,10 @@ fun TtsPlayer(
     }
 
     val buttonStyle = ttsPrefs?.playerButtonStyle ?: PlayerButtonStyle.CLASSIC_CENTERED
-    val isExpandedPanel = ttsPanelStatus != TtsPlayerPanelStatus.PanelShowPlayer
+    val isExpandedPanel = ttsPanelStatus != TtsPlayerPanelStatus.PanelShowPlayer &&
+        ttsPanelStatus != TtsPlayerPanelStatus.PanelClose
     val themeBgColor = MaterialTheme.colorScheme.background
-    val topVeilBrush = remember(themeBgColor, isExpandedPanel) {
+    val topVeilBrush = remember(themeBgColor) {
         Brush.verticalGradient(
             0.0f to Color.Transparent,
             0.35f to themeBgColor.copy(alpha = 0.45f),
@@ -274,7 +279,7 @@ fun TtsPlayer(
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(if (isExpandedPanel) 72.dp else 240.dp)
+                    .height(240.dp)
                     .background(brush = topVeilBrush),
             )
             Box(
@@ -297,7 +302,58 @@ fun TtsPlayer(
                         .widthIn(max = 540.dp)
                         .fillMaxWidth(),
                 ) {
-                    AnimatedContent(
+                    ExpressiveListenCardContent(
+                        ttsPlayStatus = ttsPlayStatus,
+                        buttonStyle = buttonStyle,
+                        chapterProgress = chapterProgress,
+                        hasChapterSentences = totalSentences > 1,
+                        canSkipPrev = ttsState.canSkipPrev,
+                        canSkipNext = ttsState.canSkipNext,
+                        speed = speed,
+                        engineBadgeLabel = engineBadgeLabel,
+                        errorBanner = ttsErrorBanner,
+                        nonBlockingNotice = ttsState.nonBlockingNotice,
+                        onScrubFinished = { target -> viewModel.seekTtsToProgress(target) },
+                        onPlay = onPlay,
+                        onPause = onPause,
+                        onEnd = onEnd,
+                        onSkipPrev = onSkipToPreviousUtterance,
+                        onSkipNext = onSkipToNextUtterance,
+                        onSpeedChange = onSpeedChange,
+                        onOpenSettings = {
+                            viewModel.setTtsPanelStatus(TtsPlayerPanelStatus.PanelShowSettings)
+                        },
+                        onDismissError = { viewModel.dismissTtsErrorBanner() },
+                    )
+                }
+            }
+        }
+    }
+
+    if (isExpandedPanel) {
+        val quickSettingsSheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+        ModalBottomSheet(
+            onDismissRequest = {
+                viewModel.setTtsPanelStatus(TtsPlayerPanelStatus.PanelShowPlayer)
+            },
+            sheetState = quickSettingsSheetState,
+            dragHandle = { BottomSheetDefaults.DragHandle() },
+            containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+            shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
+        ) {
+            if (ttsPanelStatus != TtsPlayerPanelStatus.PanelShowSettings) {
+                BackHandler {
+                    viewModel.setTtsPanelStatus(TtsPlayerPanelStatus.PanelShowSettings)
+                }
+            }
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .navigationBarsPadding()
+                    .padding(horizontal = 18.dp)
+                    .padding(bottom = 16.dp),
+            ) {
+                AnimatedContent(
                     targetState = ttsPanelStatus,
                     transitionSpec = {
                         fadeIn(tween(M3Motion.Duration.SHORT)) togetherWith
@@ -311,36 +367,40 @@ fun TtsPlayer(
                                 stiffness = Spring.StiffnessMedium,
                             ),
                         ),
-                    label = "ttsCardPanelContent",
+                    label = "ttsQuickSettingsSheetContent",
                 ) { panel ->
                     when (panel) {
-                        TtsPlayerPanelStatus.PanelShowPlayer -> {
-                            ExpressiveListenCardContent(
-                                ttsPlayStatus = ttsPlayStatus,
-                                buttonStyle = buttonStyle,
-                                chapterProgress = chapterProgress,
-                                hasChapterSentences = totalSentences > 1,
-                                canSkipPrev = ttsState.canSkipPrev,
-                                canSkipNext = ttsState.canSkipNext,
-                                speed = speed,
-                                engineBadgeLabel = engineBadgeLabel,
-                                errorBanner = ttsErrorBanner,
-                                nonBlockingNotice = ttsState.nonBlockingNotice,
-                                onScrubFinished = { target -> viewModel.seekTtsToProgress(target) },
-                                onPlay = onPlay,
-                                onPause = onPause,
-                                onEnd = onEnd,
-                                onSkipPrev = onSkipToPreviousUtterance,
-                                onSkipNext = onSkipToNextUtterance,
-                                onSpeedChange = onSpeedChange,
-                                onOpenSettings = {
+                        TtsPlayerPanelStatus.PanelShowVoiceSelect -> {
+                            VoicePickerCardContent(
+                                activeEngine = activeEngine,
+                                selectedGeminiVoice = ttsPrefs?.geminiVoice ?: TtsPreferences.DEFAULT_GEMINI_VOICE,
+                                selectedEdgeVoice = ttsPrefs?.edgeVoice ?: TtsPreferences.DEFAULT_EDGE_VOICE,
+                                onSelectGeminiVoice = { voiceId ->
+                                    viewModel.updateGeminiVoice(voiceId)
                                     viewModel.setTtsPanelStatus(TtsPlayerPanelStatus.PanelShowSettings)
                                 },
-                                onDismissError = { viewModel.dismissTtsErrorBanner() },
+                                onSelectEdgeVoice = { shortName ->
+                                    viewModel.updateEdgeVoice(shortName)
+                                    viewModel.setTtsPanelStatus(TtsPlayerPanelStatus.PanelShowSettings)
+                                },
+                                onBack = {
+                                    viewModel.setTtsPanelStatus(TtsPlayerPanelStatus.PanelShowSettings)
+                                },
                             )
                         }
 
-                        TtsPlayerPanelStatus.PanelShowSettings -> {
+                        TtsPlayerPanelStatus.PanelShowLanguageSelect -> {
+                            SystemLanguagePickerCardContent(
+                                viewModel = viewModel,
+                                currentLanguage = language,
+                                onLanguageChange = onLanguageChange,
+                                onBack = {
+                                    viewModel.setTtsPanelStatus(TtsPlayerPanelStatus.PanelShowSettings)
+                                },
+                            )
+                        }
+
+                        else -> {
                             TtsSettingsCardContent(
                                 ttsPrefs = ttsPrefs,
                                 geminiApiKey = geminiApiKey,
@@ -386,64 +446,7 @@ fun TtsPlayer(
                                 },
                             )
                         }
-
-                        TtsPlayerPanelStatus.PanelShowVoiceSelect -> {
-                            VoicePickerCardContent(
-                                activeEngine = activeEngine,
-                                selectedGeminiVoice = ttsPrefs?.geminiVoice ?: TtsPreferences.DEFAULT_GEMINI_VOICE,
-                                selectedEdgeVoice = ttsPrefs?.edgeVoice ?: TtsPreferences.DEFAULT_EDGE_VOICE,
-                                onSelectGeminiVoice = { voiceId ->
-                                    viewModel.updateGeminiVoice(voiceId)
-                                    viewModel.setTtsPanelStatus(TtsPlayerPanelStatus.PanelShowSettings)
-                                },
-                                onSelectEdgeVoice = { shortName ->
-                                    viewModel.updateEdgeVoice(shortName)
-                                    viewModel.setTtsPanelStatus(TtsPlayerPanelStatus.PanelShowSettings)
-                                },
-                                onBack = {
-                                    viewModel.setTtsPanelStatus(TtsPlayerPanelStatus.PanelShowSettings)
-                                },
-                            )
-                        }
-
-                        TtsPlayerPanelStatus.PanelShowLanguageSelect -> {
-                            SystemLanguagePickerCardContent(
-                                viewModel = viewModel,
-                                currentLanguage = language,
-                                onLanguageChange = onLanguageChange,
-                                onBack = {
-                                    viewModel.setTtsPanelStatus(TtsPlayerPanelStatus.PanelShowSettings)
-                                },
-                            )
-                        }
-
-                        else -> {
-                            ExpressiveListenCardContent(
-                                ttsPlayStatus = ttsPlayStatus,
-                                buttonStyle = buttonStyle,
-                                chapterProgress = chapterProgress,
-                                hasChapterSentences = totalSentences > 1,
-                                canSkipPrev = ttsState.canSkipPrev,
-                                canSkipNext = ttsState.canSkipNext,
-                                speed = speed,
-                                engineBadgeLabel = engineBadgeLabel,
-                                errorBanner = ttsErrorBanner,
-                                nonBlockingNotice = ttsState.nonBlockingNotice,
-                                onScrubFinished = { target -> viewModel.seekTtsToProgress(target) },
-                                onPlay = onPlay,
-                                onPause = onPause,
-                                onEnd = onEnd,
-                                onSkipPrev = onSkipToPreviousUtterance,
-                                onSkipNext = onSkipToNextUtterance,
-                                onSpeedChange = onSpeedChange,
-                                onOpenSettings = {
-                                    viewModel.setTtsPanelStatus(TtsPlayerPanelStatus.PanelShowSettings)
-                                },
-                                onDismissError = { viewModel.dismissTtsErrorBanner() },
-                            )
-                        }
                     }
-                }
                 }
             }
         }
@@ -958,7 +961,7 @@ private fun TtsSettingsCardContent(
     onOpenLanguagePicker: () -> Unit,
     onBack: () -> Unit,
 ) {
-    val maxSettingsHeight = (LocalConfiguration.current.screenHeightDp * 0.56f).dp.coerceIn(280.dp, 460.dp)
+    val maxSettingsHeight = (LocalConfiguration.current.screenHeightDp * 0.70f).dp.coerceIn(320.dp, 560.dp)
     val activeEngine = ttsPrefs?.ttsEngineType ?: TTSEngineType.SYSTEM
 
     var speedPreview by remember(speed) { mutableFloatStateOf(speed) }
@@ -1551,14 +1554,14 @@ private fun VoicePickerCardContent(
     onSelectEdgeVoice: (String) -> Unit,
     onBack: () -> Unit,
 ) {
-    val maxPickerHeight = (LocalConfiguration.current.screenHeightDp * 0.50f).dp.coerceIn(240.dp, 380.dp)
+    val maxPickerHeight = (LocalConfiguration.current.screenHeightDp * 0.62f).dp.coerceIn(280.dp, 480.dp)
     var edgeFilter by remember { mutableStateOf("All") }
 
     Column(
         modifier = Modifier
             .fillMaxWidth()
             .heightIn(max = maxPickerHeight)
-            .padding(horizontal = 18.dp, vertical = 14.dp),
+            .padding(vertical = 4.dp),
     ) {
         Row(
             modifier = Modifier.fillMaxWidth(),
@@ -1719,14 +1722,14 @@ private fun SystemLanguagePickerCardContent(
     onLanguageChange: (LanguageInfo) -> Unit,
     onBack: () -> Unit,
 ) {
-    val maxPickerHeight = (LocalConfiguration.current.screenHeightDp * 0.48f).dp.coerceIn(220.dp, 360.dp)
+    val maxPickerHeight = (LocalConfiguration.current.screenHeightDp * 0.58f).dp.coerceIn(260.dp, 460.dp)
     val languages = remember(currentLanguage) { viewModel.getSupportedLanguages() }
 
     Column(
         modifier = Modifier
             .fillMaxWidth()
             .heightIn(max = maxPickerHeight)
-            .padding(horizontal = 18.dp, vertical = 14.dp),
+            .padding(vertical = 4.dp),
     ) {
         Row(
             modifier = Modifier.fillMaxWidth(),

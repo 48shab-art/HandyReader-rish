@@ -19,7 +19,7 @@ import kotlin.math.abs
 
 /**
  * Generates an editorial cover Bitmap (theme gradient + crisp serif title + subtle spine/frame)
- * for coverless .txt / .md books and MediaSession artwork fallback.
+ * for coverless books (including .epub, .pdf, .mobi, .txt, .md) and MediaSession artwork fallback.
  */
 object EditorialCoverGenerator {
 
@@ -183,25 +183,36 @@ object EditorialCoverGenerator {
         return bitmap
     }
 
+    fun needsGeneratedCover(coverImage: String?): Boolean {
+        val trimmed = coverImage?.trim().orEmpty()
+        if (trimmed.isEmpty()) return true
+        if (trimmed.startsWith("http://", ignoreCase = true) ||
+            trimmed.startsWith("https://", ignoreCase = true) ||
+            trimmed.startsWith("content://", ignoreCase = true)
+        ) {
+            return false
+        }
+        val path = if (trimmed.startsWith("file://")) trimmed.removePrefix("file://") else trimmed
+        val file = File(path)
+        return !file.exists() || file.length() <= 0L
+    }
+
     /**
-     * Ensures a coverless .txt or .md book has a generated editorial cover saved to disk.
+     * Ensures any coverless book (including .epub, .pdf, .mobi, .fb2, .html, .txt, .md)
+     * has a generated editorial cover saved to disk.
      * Returns the existing valid cover path, or the newly saved cover file path.
      */
-    fun ensureCoverForTextBook(
+    fun ensureCoverForBook(
         context: Context,
         book: Book,
         themeStartColor: Int? = null,
         themeEndColor: Int? = null,
     ): String? {
-        val existing = book.coverImage
-        if (!existing.isNullOrBlank() && File(existing).exists()) {
-            return existing
+        if (!needsGeneratedCover(book.coverImage)) {
+            return book.coverImage
         }
         val ext = book.fileType.trim().lowercase()
         val pathExt = book.filePath.substringAfterLast('.', "").substringBefore('?').lowercase()
-        if (ext !in setOf("txt", "md") && pathExt !in setOf("txt", "md")) {
-            return existing
-        }
         val bmp = generateCoverBitmap(
             title = book.title,
             author = book.author,
@@ -215,6 +226,21 @@ object EditorialCoverGenerator {
             bmp.recycle()
         }
     }
+
+    /**
+     * Backwards-compatible delegate for [ensureCoverForBook].
+     */
+    fun ensureCoverForTextBook(
+        context: Context,
+        book: Book,
+        themeStartColor: Int? = null,
+        themeEndColor: Int? = null,
+    ): String? = ensureCoverForBook(
+        context = context,
+        book = book,
+        themeStartColor = themeStartColor,
+        themeEndColor = themeEndColor,
+    )
 
     private fun pickPalette(
         title: String,

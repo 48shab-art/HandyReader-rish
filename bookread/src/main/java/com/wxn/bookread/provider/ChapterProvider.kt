@@ -238,6 +238,9 @@ object ChapterProvider {
      */
     val styleVersion = java.util.concurrent.atomic.AtomicInteger(0)
 
+    @Volatile
+    private var keepHeadingsDistinct: Boolean = true
+
 
     private val typerfaceMap = mutableMapOf<String, Typeface>()
     private val titleTypefaceMap = mutableMapOf<String, Typeface>()
@@ -585,6 +588,9 @@ object ChapterProvider {
         val textFont = typeface
 
         val baseTextSize = (prefs.fontSize.toFloat() ?: 1.0f) * BASE_FONT_SIZE
+        val distinctHeadings = prefs.keepHeadingsDistinct
+        keepHeadingsDistinct = distinctHeadings
+        RenderResources.keepHeadingsDistinct = distinctHeadings
 
         //标题的Paint
         titlePaint.color = prefs.textColor ?: Color.BLACK
@@ -597,21 +603,21 @@ object ChapterProvider {
         h1Paint.color = prefs.textColor ?: Color.BLACK
         h1Paint.letterSpacing = prefs.letterSpacing.toFloat() ?: 0f
         h1Paint.typeface = titleFont
-        h1Paint.textSize = baseTextSize * 1.5f
+        h1Paint.textSize = baseTextSize * if (distinctHeadings) 1.55f else 1.5f
         h1Paint.isAntiAlias = true
 
         //h2的Paint
         h2Paint.color = prefs.textColor ?: Color.BLACK
         h2Paint.letterSpacing = prefs.letterSpacing.toFloat() ?: 0f
         h2Paint.typeface = titleFont
-        h2Paint.textSize = baseTextSize * 1.35f
+        h2Paint.textSize = baseTextSize * if (distinctHeadings) 1.38f else 1.35f
         h2Paint.isAntiAlias = true
 
         //h3的Paint
         h3Paint.color = prefs.textColor ?: Color.BLACK
         h3Paint.letterSpacing = prefs.letterSpacing.toFloat() ?: 0f
         h3Paint.typeface = titleFont
-        h3Paint.textSize = baseTextSize * 1.2f
+        h3Paint.textSize = baseTextSize * if (distinctHeadings) 1.24f else 1.2f
         h3Paint.isAntiAlias = true
 
         //h4的Paint
@@ -1056,7 +1062,8 @@ object ChapterProvider {
      */
     internal fun buildSpannedText(
         text: String,
-        inlineStyles: List<InlineStyle>?
+        inlineStyles: List<InlineStyle>?,
+        clampMinScaleOne: Boolean = false,
     ): CharSequence {
         if (inlineStyles.isNullOrEmpty() ||
             inlineStyles.none { it.props.fontScale != null }) return text
@@ -1064,7 +1071,8 @@ object ChapterProvider {
         inlineStyles.forEach { style ->
             val start = style.start.coerceIn(0, text.length)
             val end = style.end.coerceIn(start, text.length)
-            val fontScale = style.props.fontScale
+            val rawScale = style.props.fontScale
+            val fontScale = if (rawScale != null && clampMinScaleOne) rawScale.coerceAtLeast(1f) else rawScale
             if (end > start && fontScale != null) {
                 ssb.setSpan(
                     RelativeSizeSpan(fontScale),
@@ -1208,6 +1216,9 @@ object ChapterProvider {
             // 字号归一化：倍率作用于用户基准（em/rem 直乘、%/100、px 锚定 BASE_FONT_SIZE）
             paragraph.textCssInfo.fontSize.toFontScale(BASE_FONT_SIZE)?.let { scale ->
                 textPaint.textSize *= scale
+            }
+            if (keepHeadingsDistinct && isHeadingParagraph && textPaint.textSize < parentPaint.textSize) {
+                textPaint.textSize = parentPaint.textSize
             }
 
             val userSetIndent = (readerPrefs?.paragraphIndent?.toFloat() ?: 0f)   //用户设置的首航缩进
@@ -1401,7 +1412,11 @@ object ChapterProvider {
             } else {
                 null  // 标题(ReaderText.Chapter)/图片走旧路径
             }
-            val charSequence: CharSequence = buildSpannedText(text, paragraphInlineFontSizes)
+            val charSequence: CharSequence = buildSpannedText(
+                text = text,
+                inlineStyles = paragraphInlineFontSizes,
+                clampMinScaleOne = keepHeadingsDistinct && isHeadingParagraph,
+            )
 
             // buildSpannedText 内部判断 null/empty → 直接返回原 String 引用(零开销)
 

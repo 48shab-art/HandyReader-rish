@@ -238,21 +238,21 @@ fun HomeMinePanel(
                         title = stringResource(R.string.audio_engines_voices_title),
                         subtitle = activeEngineSummary,
                         icon = Icons.Outlined.RecordVoiceOver,
-                        onClick = { navController.navigate(Screens.AudioPlayerSettingsScreen.route) },
+                        onClick = { navController.navigate(Screens.AudioEnginesVoicesScreen.route) },
                     )
                     MineCardDivider()
                     MineCardRow(
                         title = stringResource(R.string.audio_player_highlights_title),
                         subtitle = "$playerLayoutLabel · $highlightLabel",
                         icon = Icons.Outlined.GraphicEq,
-                        onClick = { navController.navigate(Screens.AudioPlayerSettingsScreen.route) },
+                        onClick = { navController.navigate(Screens.AudioPlayerHighlightsScreen.route) },
                     )
                     MineCardDivider()
                     MineCardRow(
                         title = stringResource(R.string.audio_minibar_covers_title),
                         subtitle = miniBarShapeLabel,
                         icon = Icons.Outlined.PlayCircle,
-                        onClick = { navController.navigate(Screens.AudioPlayerSettingsScreen.route) },
+                        onClick = { navController.navigate(Screens.AudioMiniBarCoversScreen.route) },
                     )
                     MineCardDivider()
                     MineCardSwitchRow(
@@ -275,7 +275,7 @@ fun HomeMinePanel(
                             stringResource(R.string.audio_offline_none)
                         },
                         icon = Icons.Outlined.CloudDownload,
-                        onClick = { navController.navigate(Screens.AudioPlayerSettingsScreen.route) },
+                        onClick = { navController.navigate(Screens.AudioOfflineManagerScreen.route) },
                     )
                 }
             }

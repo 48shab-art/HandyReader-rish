@@ -83,6 +83,7 @@ class ReaderPreferencesUtil @Inject constructor(context: Context) {
         val BRIGHTNESS_SET = booleanPreferencesKey("brightness_set")                         //是否手动设置过亮度
         val COLUMNS = intPreferencesKey("columns")                               //双列显示开关, ==2 即开始
         val AUTO_READ_SPEED = intPreferencesKey("auto_read_speed")                 //自动阅读速度（字/分钟）
+        val KEEP_HEADINGS_DISTINCT = booleanPreferencesKey("keep_headings_distinct") //保证 H1-H3 标题明显大于正文
         // v2 裁决（2026-09-08 仲裁方案 §3.4）：AUTO_READ_MODE 键删除，自动阅读模式由 VM 层现算派生不落盘
 
         // Default values
@@ -129,6 +130,7 @@ class ReaderPreferencesUtil @Inject constructor(context: Context) {
             brightnessSet = false,
             columns = 1,
             autoReadSpeed = ReaderPreferences.AUTO_READ_SPEED_DEFAULT,
+            keepHeadingsDistinct = true,
         )
     }
 
@@ -182,6 +184,7 @@ class ReaderPreferencesUtil @Inject constructor(context: Context) {
 
                 pref[COLUMNS] = defaultPreferences.columns
                 pref[AUTO_READ_SPEED] = defaultPreferences.autoReadSpeed
+                pref[KEEP_HEADINGS_DISTINCT] = defaultPreferences.keepHeadingsDistinct
             }
         }
     }
@@ -259,6 +262,7 @@ class ReaderPreferencesUtil @Inject constructor(context: Context) {
 
             columns = preferences[COLUMNS] ?: defaultPreferences.columns,
             autoReadSpeed = ReaderPreferences.coerceAutoReadSpeed(preferences[AUTO_READ_SPEED] ?: defaultPreferences.autoReadSpeed),  //读取钳制：防异常存量值越出滑杆范围（方案 A 审查 N2）
+            keepHeadingsDistinct = preferences[KEEP_HEADINGS_DISTINCT] ?: defaultPreferences.keepHeadingsDistinct,
         )
     }
 
@@ -447,6 +451,13 @@ class ReaderPreferencesUtil @Inject constructor(context: Context) {
         }
     }
 
+    suspend fun updateKeepHeadingsDistinct(enabled: Boolean) {
+        Logger.d("ReaderPreferencesUtil::updateKeepHeadingsDistinct[$enabled]")
+        dataStore.edit { prefs ->
+            prefs[KEEP_HEADINGS_DISTINCT] = enabled
+        }
+    }
+
     /**
      * 批量更新阅读偏好（C-01 修复 + Q-10 关键）。
      *
@@ -510,6 +521,7 @@ class ReaderPreferencesUtil @Inject constructor(context: Context) {
             preferences[BRIGHTNESS] = newPreferences.brightness
             preferences[BRIGHTNESS_SET] = newPreferences.brightnessSet
             preferences[COLUMNS] = newPreferences.columns
+            preferences[KEEP_HEADINGS_DISTINCT] = newPreferences.keepHeadingsDistinct
         }
     }
 
@@ -565,6 +577,7 @@ class ReaderPreferencesUtil @Inject constructor(context: Context) {
             // Q-02-B：重置 UI 偏好时同时清除主题选中态（readerThemeId=null → 主题卡无选中）
             preferences.remove(READER_THEME_ID)
             preferences[READER_THEME_MODE] = defaultPreferences.readerThemeMode.name
+            preferences[KEEP_HEADINGS_DISTINCT] = defaultPreferences.keepHeadingsDistinct
         }
     }
 

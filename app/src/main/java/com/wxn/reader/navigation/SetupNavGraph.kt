@@ -22,7 +22,10 @@ import com.wxn.reader.presentation.settings.components.FeedbackScreen
 import com.wxn.reader.presentation.settings.components.GeneralSettings
 import com.wxn.reader.presentation.settings.components.SpeakerScreen
 import com.wxn.reader.presentation.settings.components.AboutAppScreen
-import com.wxn.reader.presentation.settings.components.AudioPlayerSettingsScreen
+import com.wxn.reader.presentation.settings.components.AudioEnginesVoicesScreen
+import com.wxn.reader.presentation.settings.components.AudioMiniBarCoversScreen
+import com.wxn.reader.presentation.settings.components.AudioOfflineManagerScreen
+import com.wxn.reader.presentation.settings.components.AudioPlayerHighlightsScreen
 import com.wxn.reader.presentation.shelves.ShelvesScreen
 import com.wxn.reader.presentation.settings.components.ThemeScreen
 import com.wxn.reader.presentation.sharedComponents.PremiumScreen
@@ -170,9 +173,27 @@ fun SetupNavGraph(startDestination: String) {
         }
 
         composable(
-            route = Screens.AudioPlayerSettingsScreen.route,
+            route = Screens.AudioEnginesVoicesScreen.route,
         ) {
-            AudioPlayerSettingsScreen()
+            AudioEnginesVoicesScreen()
+        }
+
+        composable(
+            route = Screens.AudioPlayerHighlightsScreen.route,
+        ) {
+            AudioPlayerHighlightsScreen()
+        }
+
+        composable(
+            route = Screens.AudioMiniBarCoversScreen.route,
+        ) {
+            AudioMiniBarCoversScreen()
+        }
+
+        composable(
+            route = Screens.AudioOfflineManagerScreen.route,
+        ) {
+            AudioOfflineManagerScreen()
         }
 
         //composable(

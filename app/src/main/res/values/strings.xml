@@ -646,6 +646,8 @@
     <string name="heading_font">Heading Font</string>
     <string name="heading_font_match_body">Match Body Font</string>
     <string name="heading_font_match_body_desc">Use the active Body Font for chapter titles and headings</string>
+    <string name="keep_headings_distinct">Keep Headings Distinct</string>
+    <string name="keep_headings_distinct_desc">Keep H1–H3 headings clearly larger than body text</string>
     <string name="delete_font">Delete Font</string>
     <string name="delete_font_confirm">Are you sure you want to delete \"%1$s\"? This will remove all downloaded font files.</string>
     <string name="system_fonts">System Fonts</string>
@@ -1153,7 +1155,7 @@
     <string name="now_playing_default_text">Faded Text</string>
     <string name="now_playing_default_remember">Remember Last</string>
     <string name="editorial_covers_toggle_label">Auto-Generated Editorial Covers</string>
-    <string name="editorial_covers_toggle_desc">Create typographic covers for coverless .txt and .md books</string>
+    <string name="editorial_covers_toggle_desc">Create typographic covers for all coverless books including .epub</string>
     <string name="google_sans_flex_label">Google Sans Flex UI</string>
     <string name="google_sans_flex_desc">Apply Google Sans Flex across app chrome; book reading fonts remain independent</string>
     <string name="home_background_label">Home Background</string>
