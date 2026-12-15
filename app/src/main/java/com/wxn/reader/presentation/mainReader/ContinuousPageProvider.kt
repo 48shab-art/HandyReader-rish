@@ -922,9 +922,16 @@ class ContinuousPageProvider(
     }
 
 
+    private var wasTtsActiveOnContent = false
+
     // ========== IDataSource 实现 ==========
     override fun upContent(relativePosition: Int, resetPageOffset: Boolean) {
         bumpAnnotationRevision()  // ← 单次 ++，无条件执行，放在 guard 之前
+        val isTtsActive = pageController.getSpeakBookStatus().speakingStatus != com.wxn.base.bean.TtsPlaybackStatus.IDLE
+        if (isTtsActive || wasTtsActiveOnContent) {
+            wasTtsActiveOnContent = isTtsActive
+            bumpContentRenderRevision()
+        }
         if (isSelectionGestureActive) return
         Logger.i("ContinuousPageProvider: upContent:relativePosition=$relativePosition, resetPageOffset=$resetPageOffset")
         if (pageController.isBatchLoading) return

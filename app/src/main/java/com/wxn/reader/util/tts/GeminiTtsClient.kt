@@ -17,6 +17,8 @@ import java.io.IOException
 import java.time.ZonedDateTime
 import java.time.format.DateTimeFormatter
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
+import kotlinx.coroutines.CancellationException
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
 
@@ -84,12 +86,37 @@ object GeminiTtsClient {
             .post(payload.toString().toRequestBody(jsonMediaType))
             .build()
 
-        val response = executeCall(request)
+        val response = try {
+            executeCall(request)
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (e: TtsSynthesisException) {
+            throw e
+        } catch (t: Throwable) {
+            Logger.w("GeminiTtsClient synthesize error: ${t.message}")
+            throw TtsSynthesisException(
+                userMessage = "Network error reaching Gemini TTS. Check internet or switch to Edge TTS.",
+                isNetworkIssue = true,
+                cause = t,
+            )
+        }
         if (response.httpCode !in 200..299) {
             throw mapHttpError(response.httpCode, response.body, safeModel, response.retryAfterMs)
         }
 
-        return parseAudioResponse(response.body)
+        return try {
+            parseAudioResponse(response.body)
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (e: TtsSynthesisException) {
+            throw e
+        } catch (t: Throwable) {
+            Logger.w("GeminiTtsClient audio decode error: ${t.message}")
+            throw TtsSynthesisException(
+                userMessage = "Failed to decode Gemini TTS audio: ${t.message ?: "Unknown error"}",
+                cause = t,
+            )
+        }
     }
 
     internal fun buildRequestPayload(
@@ -148,12 +175,19 @@ object GeminiTtsClient {
 
     private suspend fun executeCall(request: Request): HttpCallResult =
         suspendCancellableCoroutine { continuation ->
+            val settled = AtomicBoolean(false)
             val call: Call = client.newCall(request)
-            continuation.invokeOnCancellation { call.cancel() }
+            continuation.invokeOnCancellation {
+                settled.set(true)
+                try {
+                    call.cancel()
+                } catch (_: Throwable) {
+                }
+            }
 
             call.enqueue(object : Callback {
                 override fun onFailure(call: Call, e: IOException) {
-                    if (continuation.isCancelled) return
+                    if (!settled.compareAndSet(false, true) || !continuation.isActive) return
                     Logger.w("GeminiTtsClient network failure: ${e.message}")
                     continuation.resumeWithException(
                         TtsSynthesisException(
@@ -172,7 +206,7 @@ object GeminiTtsClient {
                             ""
                         }
                         val retryAfterMs = parseRetryAfterMs(res.header("Retry-After"))
-                        if (!continuation.isCancelled) {
+                        if (settled.compareAndSet(false, true) && continuation.isActive) {
                             continuation.resume(HttpCallResult(res.code, bodyStr, retryAfterMs))
                         }
                     }

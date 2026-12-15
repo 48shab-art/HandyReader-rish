@@ -29,14 +29,20 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.MenuBook
 import androidx.compose.material.icons.filled.DeleteOutline
+import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.Download
+import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -64,8 +70,11 @@ import com.wxn.base.ext.toStringColor
 import com.wxn.reader.R
 import com.wxn.reader.domain.model.BookAnnotation
 import com.wxn.reader.domain.model.Note
+import com.wxn.reader.presentation.bookReader.components.OfflineChapterQualityDialog
+import com.wxn.reader.presentation.bookReader.components.formatOfflineBytesCompact
 import com.wxn.reader.presentation.mainReader.MainReadViewModel
 import com.wxn.reader.presentation.sharedComponents.FloatingMenuCard
+import com.wxn.reader.util.tts.offline.OfflineChapterDownloadState
 import kotlinx.coroutines.launch
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -342,7 +351,15 @@ fun ChaptersPager(
 ) {
     val tableOfContents by viewModel.showOutChapters.collectAsStateWithLifecycle()
     val curChapterIndex by viewModel.curChapterIndex.collectAsStateWithLifecycle()
+    val currentBook by viewModel.book.collectAsStateWithLifecycle()
+    val geminiApiKey by viewModel.geminiApiKey.collectAsStateWithLifecycle()
+    val offlineStatuses by remember(currentBook?.id) {
+        viewModel.observeOfflineChapterStatuses()
+    }.collectAsStateWithLifecycle(initialValue = emptyMap())
     val listState = rememberLazyListState()
+
+    var pendingDownloadChapter by remember { mutableStateOf<BookChapter?>(null) }
+    var pendingDeleteChapter by remember { mutableStateOf<Pair<BookChapter, Long>?>(null) }
 
     val activeListIndex = remember(tableOfContents, curChapterIndex) {
         val exact = tableOfContents.indexOfFirst { it.chapterIndex == curChapterIndex }
@@ -390,12 +407,70 @@ fun ChaptersPager(
             items = tableOfContents,
             key = { index, chapter -> "${chapter.chapterIndex}_$index" },
         ) { index, chapter ->
+            val downloadState = offlineStatuses[chapter.chapterIndex]
+                ?: OfflineChapterDownloadState.NotDownloaded
             ChapterItem(
                 chapter = chapter,
                 isCurrentChapter = index == activeListIndex,
+                downloadState = downloadState,
                 onClick = { onChapterSelect(chapter) },
+                onDownloadAction = {
+                    when (downloadState) {
+                        is OfflineChapterDownloadState.Queued,
+                        is OfflineChapterDownloadState.Downloading -> {
+                            viewModel.cancelOfflineChapterDownload(chapter.chapterIndex)
+                        }
+                        is OfflineChapterDownloadState.Downloaded -> {
+                            pendingDeleteChapter = chapter to downloadState.sizeBytes
+                        }
+                        else -> {
+                            pendingDownloadChapter = chapter
+                        }
+                    }
+                },
             )
         }
+    }
+
+    pendingDownloadChapter?.let { targetChapter ->
+        OfflineChapterQualityDialog(
+            chapterTitle = targetChapter.chapterName,
+            hasGeminiKey = geminiApiKey.isNotBlank(),
+            onSelectMode = { mode ->
+                viewModel.downloadOfflineChapter(targetChapter.chapterIndex, mode)
+            },
+            onDismiss = { pendingDownloadChapter = null },
+        )
+    }
+
+    pendingDeleteChapter?.let { (targetChapter, sizeBytes) ->
+        AlertDialog(
+            onDismissRequest = { pendingDeleteChapter = null },
+            title = { Text(stringResource(R.string.tts_delete_offline_audio)) },
+            text = {
+                Text(
+                    stringResource(
+                        R.string.tts_delete_offline_audio_desc,
+                        formatOfflineBytesCompact(sizeBytes),
+                    )
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        viewModel.deleteOfflineChapter(targetChapter.chapterIndex)
+                        pendingDeleteChapter = null
+                    },
+                ) {
+                    Text(stringResource(R.string.delete), color = MaterialTheme.colorScheme.error)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { pendingDeleteChapter = null }) {
+                    Text(stringResource(R.string.cancel))
+                }
+            },
+        )
     }
 }
 
@@ -403,7 +478,9 @@ fun ChaptersPager(
 fun ChapterItem(
     chapter: BookChapter,
     isCurrentChapter: Boolean,
+    downloadState: OfflineChapterDownloadState = OfflineChapterDownloadState.NotDownloaded,
     onClick: () -> Unit,
+    onDownloadAction: () -> Unit = {},
 ) {
     Surface(
         onClick = onClick,
@@ -423,9 +500,9 @@ fun ChapterItem(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 16.dp, vertical = 12.dp),
+                .padding(start = 16.dp, end = 8.dp, top = 10.dp, bottom = 10.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(12.dp),
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
         ) {
             if (isCurrentChapter) {
                 Icon(
@@ -452,6 +529,53 @@ fun ChapterItem(
                 },
                 modifier = Modifier.weight(1f),
             )
+
+            IconButton(
+                onClick = onDownloadAction,
+                modifier = Modifier.size(36.dp),
+            ) {
+                when (downloadState) {
+                    is OfflineChapterDownloadState.Queued -> {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(18.dp),
+                            strokeWidth = 2.dp,
+                            color = MaterialTheme.colorScheme.primary,
+                        )
+                    }
+                    is OfflineChapterDownloadState.Downloading -> {
+                        CircularProgressIndicator(
+                            progress = { downloadState.progress.coerceIn(0f, 1f) },
+                            modifier = Modifier.size(20.dp),
+                            strokeWidth = 2.4.dp,
+                            color = MaterialTheme.colorScheme.primary,
+                        )
+                    }
+                    is OfflineChapterDownloadState.Downloaded -> {
+                        Icon(
+                            imageVector = Icons.Rounded.CheckCircle,
+                            contentDescription = stringResource(R.string.tts_chapter_offline_ready),
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(20.dp),
+                        )
+                    }
+                    is OfflineChapterDownloadState.Failed -> {
+                        Icon(
+                            imageVector = Icons.Rounded.Refresh,
+                            contentDescription = stringResource(R.string.tts_download_chapter),
+                            tint = MaterialTheme.colorScheme.error,
+                            modifier = Modifier.size(19.dp),
+                        )
+                    }
+                    is OfflineChapterDownloadState.NotDownloaded -> {
+                        Icon(
+                            imageVector = Icons.Rounded.Download,
+                            contentDescription = stringResource(R.string.tts_download_chapter),
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(19.dp),
+                        )
+                    }
+                }
+            }
         }
     }
 }

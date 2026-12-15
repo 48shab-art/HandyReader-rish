@@ -40,12 +40,19 @@ import com.wxn.base.bean.TtsPlaybackStatus
 import com.wxn.base.util.BreakParagraphUtil
 import com.wxn.base.util.Logger
 import com.wxn.base.util.PathUtil
+import com.wxn.base.util.launchIO
 import com.wxn.base.util.launchMain
+import com.wxn.base.util.toLocale
+import com.wxn.bookparser.TextParser
 import com.wxn.bookread.data.model.TextChapter
 import com.wxn.bookread.data.model.TextPage
 import com.wxn.bookread.data.source.local.TtsPreferencesUtil
 import com.wxn.reader.MainActivity
 import com.wxn.reader.R
+import com.wxn.reader.data.source.local.AppPreferencesUtil
+import com.wxn.reader.domain.repository.BooksRepository
+import com.wxn.reader.domain.repository.ChaptersRepository
+import com.wxn.reader.domain.use_case.chapters.BookHelper
 import com.wxn.reader.ui.theme.stringResource
 import com.wxn.reader.util.EditorialCoverGenerator
 import com.wxn.reader.util.tts.CloudTtsAudioEngine
@@ -59,6 +66,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.flow.firstOrNull
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.util.Locale
@@ -217,6 +225,18 @@ class TtsPlaybackService : MediaSessionService() {
     @Inject
     lateinit var resumeStore: TtsResumeStore
 
+    @Inject
+    lateinit var booksRepository: BooksRepository
+
+    @Inject
+    lateinit var chaptersRepository: ChaptersRepository
+
+    @Inject
+    lateinit var textParser: TextParser
+
+    @Inject
+    lateinit var appPreferencesUtil: AppPreferencesUtil
+
     private val scope = CoroutineScope(
         SupervisorJob() +
                 Dispatchers.Main +
@@ -240,6 +260,67 @@ class TtsPlaybackService : MediaSessionService() {
     // (e.g. an incoming call). Lets us auto-resume on focus gain without resuming
     // a pause the user requested manually.
     private var pausedByFocusLoss = false
+
+    private fun loadNextChapterInBackground(bookId: Long, chapterIndex: Int) {
+        scope.launchIO {
+            try {
+                val book = booksRepository.getBookById(bookId) ?: run {
+                    serviceCallback.onPlaybackComplete(true, null)
+                    return@launchIO
+                }
+                var chapter = chaptersRepository.getChapter(bookId, chapterIndex).firstOrNull()
+                if (chapter == null) {
+                    chapter = BookHelper.getChapters(applicationContext, bookId, book.filePath, textParser)
+                        .firstOrNull { it.chapterIndex == chapterIndex }
+                }
+                if (chapter == null) {
+                    serviceCallback.onPlaybackComplete(true, null)
+                    return@launchIO
+                }
+                val rawTexts = BookHelper.loadChapterContent(applicationContext, book, chapter, textParser)
+                val readerTexts = BookHelper.disposeContent(appPreferencesUtil, chapter, rawTexts)
+                val locale = book.language?.takeIf { it.isNotBlank() }?.toLocale()
+                    ?: ttsStateHolder.state.value.language
+                val sentences = ArrayList<SpeakSentence>()
+                for ((pIndex, paragraph) in readerTexts.withIndex()) {
+                    val paragraphText = when (paragraph) {
+                        is ReaderText.Chapter -> paragraph.title
+                        is ReaderText.Text -> paragraph.line
+                        else -> null
+                    } ?: continue
+                    if (paragraphText.isBlank()) continue
+                    sentences.addAll(
+                        BreakParagraphUtil.breakParagraph(
+                            paragraphText,
+                            locale,
+                            chapterIndex,
+                            pIndex,
+                        )
+                    )
+                }
+                if (sentences.isEmpty()) {
+                    serviceCallback.onPlaybackComplete(true, null)
+                    return@launchIO
+                }
+                ttsStateHolder.update {
+                    it.copy(
+                        speakingSentences = sentences,
+                        currentSentenceIndex = 0,
+                        currentChapterIndex = chapterIndex,
+                        chapterTitle = chapter.chapterName,
+                        currentLocator = sentences.first().locator,
+                    )
+                }
+                ttsNavigator?.setSpeakSentences(sentences, 0)
+                scope.launchMain {
+                    updateState(ttsStateHolder.state.value)
+                }
+            } catch (t: Throwable) {
+                Logger.e("TtsPlaybackService: background next chapter failed: ${t.message}", t)
+                serviceCallback.onPlaybackComplete(false, t.message)
+            }
+        }
+    }
 
     private var lastCoverKey: String? = null
     private var lastCoverBitmap: Bitmap? = null
@@ -286,10 +367,12 @@ class TtsPlaybackService : MediaSessionService() {
 
         override fun loadNextChapter(currentChapterIndex: Int): TextChapter? {
             Logger.i("TtsPlaybackService: 需要加载下一章: currentChapterIndex=$currentChapterIndex")
-            // 更新状态以请求下一章
             val nextChapterIndex = currentChapterIndex + 1
+            val currentState = ttsStateHolder.state.value
             ttsStateHolder.update { it.copy(currentChapterIndex = nextChapterIndex) }
-            // UI层应该监听状态变化，然后通过ACTION_SET_SPEAK_DATA发送章节
+            if (!currentState.hasReaderAttached && currentState.bookId > 0L) {
+                loadNextChapterInBackground(currentState.bookId, nextChapterIndex)
+            }
             return null
         }
 
@@ -341,11 +424,13 @@ class TtsPlaybackService : MediaSessionService() {
         updatePlayerMetadata(state)
         updateNotification(state)
 
-        mediaSession?.player?.let { p ->
-            if (state.isPlaying && !p.playWhenReady) {
-                p.play()
-            } else if (!state.isPlaying && p.playWhenReady && state.ttsPlayerStatus == TtsPlaybackStatus.PAUSED) {
-                p.pause()
+        runCatching {
+            mediaSession?.player?.let { p ->
+                if (state.isPlaying && !p.playWhenReady) {
+                    p.play()
+                } else if (!state.isPlaying && p.playWhenReady && state.ttsPlayerStatus == TtsPlaybackStatus.PAUSED) {
+                    p.pause()
+                }
             }
         }
 
@@ -1099,8 +1184,10 @@ class TtsPlaybackService : MediaSessionService() {
             .build()
 
         // 替换当前 MediaItem
-        val currentIndex = player.currentMediaItemIndex
-        player.replaceMediaItems(currentIndex, currentIndex + 1, listOf(newItem))
+        runCatching {
+            val currentIndex = player.currentMediaItemIndex
+            player.replaceMediaItems(currentIndex, currentIndex + 1, listOf(newItem))
+        }
     }
 
     override fun onDestroy() {

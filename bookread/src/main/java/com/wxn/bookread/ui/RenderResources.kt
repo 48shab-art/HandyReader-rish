@@ -2,16 +2,19 @@ package com.wxn.bookread.ui
 
 import android.content.Context
 import android.graphics.Bitmap
+import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Paint
 import android.graphics.Path
 import android.graphics.RectF
 import android.os.Build
 import android.text.TextPaint
+import androidx.core.graphics.ColorUtils
 import androidx.core.graphics.toColorInt
 import com.wxn.base.bean.CssFontStyle
 import com.wxn.base.bean.CssFontWeight
 import com.wxn.base.bean.TextCssInfo
+import com.wxn.base.bean.TtsHighlightStyle
 import com.wxn.base.ext.DpExt
 import com.wxn.base.ext.getCompatColor
 import com.wxn.base.ext.isReadableOn
@@ -77,6 +80,109 @@ object RenderResources {
     val noteCirclePaint = Paint().apply { style = Paint.Style.FILL }
 
     val readAloudBgPaint = Paint().apply { style = Paint.Style.FILL }
+    val readAloudAccentPaint = Paint().apply {
+        style = Paint.Style.FILL
+        isAntiAlias = true
+    }
+
+    var ttsAccentColor: Int = 0xFF6750A4.toInt()
+    var ttsTonalPillColor: Int = 0x336750A4
+    private var themePrimaryArgb: Int? = null
+    private var themeSecondaryContainerArgb: Int? = null
+
+    fun updateTtsThemeColors(primaryArgb: Int, secondaryContainerArgb: Int) {
+        themePrimaryArgb = primaryArgb
+        themeSecondaryContainerArgb = secondaryContainerArgb
+        refreshTtsPalette()
+    }
+
+    private fun refreshTtsPalette() {
+        val isDark = AccentPalette.isDarkBackground(pageBgColor)
+        val fallbackAccent = if (isDark) 0xFFD0BCFF.toInt() else 0xFF6750A4.toInt()
+        val candidate = themePrimaryArgb ?: fallbackAccent
+        ttsAccentColor = if (candidate.isReadableOn(pageBgColor)) candidate else fallbackAccent
+        val pillBase = themeSecondaryContainerArgb ?: ttsAccentColor
+        ttsTonalPillColor = ColorUtils.setAlphaComponent(pillBase, if (isDark) 0x52 else 0x66)
+    }
+
+    fun applyTtsSpokenTextStyle(
+        paint: TextPaint,
+        isSpokenChar: Boolean,
+        style: TtsHighlightStyle,
+    ) {
+        when (style) {
+            TtsHighlightStyle.EXPRESSIVE_TYPE -> {
+                if (isSpokenChar) {
+                    paint.isFakeBoldText = true
+                    paint.textSkewX = -0.14f
+                    val shifted = if (ttsAccentColor.isReadableOn(pageBgColor)) {
+                        ColorUtils.blendARGB(paint.color, ttsAccentColor, 0.65f)
+                    } else {
+                        paint.color
+                    }
+                    paint.color = ColorUtils.setAlphaComponent(shifted, 255)
+                } else {
+                    paint.alpha = (paint.alpha * 0.72f).toInt().coerceAtLeast(95)
+                }
+            }
+            TtsHighlightStyle.FOCUS_DIMMING -> {
+                if (isSpokenChar) {
+                    paint.isFakeBoldText = true
+                    paint.alpha = 255
+                } else {
+                    paint.alpha = (paint.alpha * 0.36f).toInt().coerceAtLeast(60)
+                }
+            }
+            TtsHighlightStyle.SOFT_TONAL_PILL,
+            TtsHighlightStyle.LEFT_ACCENT_BAR -> {
+                // Keep typography crisp without dimming surrounding text
+            }
+        }
+    }
+
+    fun drawTtsHighlightBg(
+        canvas: Canvas,
+        style: TtsHighlightStyle,
+        left: Float,
+        top: Float,
+        right: Float,
+        bottom: Float,
+        isRtl: Boolean = false,
+        marginHorizontalPx: Float = 0f,
+    ) {
+        when (style) {
+            TtsHighlightStyle.EXPRESSIVE_TYPE,
+            TtsHighlightStyle.FOCUS_DIMMING -> Unit
+            TtsHighlightStyle.SOFT_TONAL_PILL -> {
+                val padX = dp4 * 1.1f
+                val padY = dp4 * 0.4f
+                val radius = dp6 * 1.5f
+                readAloudBgPaint.color = ttsTonalPillColor
+                readAloudBgRect.set(left - padX, top - padY, right + padX, bottom + padY)
+                canvas.drawRoundRect(readAloudBgRect, radius, radius, readAloudBgPaint)
+            }
+            TtsHighlightStyle.LEFT_ACCENT_BAR -> {
+                val washColor = ColorUtils.setAlphaComponent(ttsAccentColor, 0x1A)
+                readAloudBgPaint.color = washColor
+                val padX = dp4 * 0.75f
+                readAloudBgRect.set(left - padX, top, right + padX, bottom)
+                canvas.drawRoundRect(readAloudBgRect, dp4, dp4, readAloudBgPaint)
+
+                val barW = dp4 * 0.85f
+                val barGap = dp6 * 1.1f
+                val barLeft = if (isRtl) {
+                    right + barGap
+                } else {
+                    (left - barGap - barW).coerceAtLeast(
+                        if (marginHorizontalPx > dp6) marginHorizontalPx * 0.35f else dp4
+                    )
+                }
+                readAloudAccentPaint.color = ttsAccentColor
+                readAloudBgRect.set(barLeft, top + dp4 * 0.25f, barLeft + barW, bottom - dp4 * 0.25f)
+                canvas.drawRoundRect(readAloudBgRect, barW * 0.5f, barW * 0.5f, readAloudAccentPaint)
+            }
+        }
+    }
 
     val searchHighlightPaint = Paint().apply {
         color = AccentPalette.LIGHT.searchHighlight
@@ -140,6 +246,7 @@ object RenderResources {
         if (resolvedBg == bg) return
         resolvedBg = bg
         resolved = AccentPalette.resolve(bg)
+        refreshTtsPalette()
         searchHighlightPaint.color = resolved.searchHighlight
         handlePaint.color = resolved.selectionHandle
         handleStrokePaint.color = resolved.selectionHandle

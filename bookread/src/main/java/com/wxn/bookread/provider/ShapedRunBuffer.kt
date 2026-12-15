@@ -58,10 +58,13 @@ class ShapedRunBuffer {
         // ch.start 为准 → justify 组内分布（CHAR_DISTRIBUTE/HYBRID perChar）可见。
         val runShaped = ch.needsRunShaping && rg != 0
 
-        val sameTypeface = livePaint.typeface === paint.typeface
+        val sameStyle = livePaint.typeface === paint.typeface &&
+            livePaint.color == paint.color &&
+            livePaint.isFakeBoldText == paint.isFakeBoldText &&
+            livePaint.textSkewX == paint.textSkewX
 
         // ① 累积 / 开新 run / rg==0 逐字画
-        if (runShaped && group != NONE && rg == group && sameTypeface) {
+        if (runShaped && group != NONE && rg == group && sameStyle) {
             sb.append(ch.charData)
             if (ch.start < minStart) {
                 minStart = ch.start

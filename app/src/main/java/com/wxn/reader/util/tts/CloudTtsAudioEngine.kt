@@ -12,6 +12,7 @@ import com.wxn.base.util.Logger
 import com.wxn.reader.util.tts.offline.OfflineTtsRepository
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
@@ -19,6 +20,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
@@ -80,8 +82,13 @@ class CloudTtsAudioEngine(
         val usedEngine: TTSEngineType,
     )
 
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
-    private val prefetchCache = ConcurrentHashMap<Int, Deferred<SynthesizedChunk>>()
+    private val exceptionHandler = CoroutineExceptionHandler { _, throwable ->
+        if (throwable !is CancellationException) {
+            Logger.e("CloudTtsAudioEngine uncaught coroutine error: ${throwable.message}", throwable)
+        }
+    }
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO + exceptionHandler)
+    private val prefetchCache = ConcurrentHashMap<Int, Deferred<Result<SynthesizedChunk>>>()
     private val observedChunkDurationsMs = ConcurrentHashMap<Int, Long>()
     private val trackLock = Any()
 
@@ -230,10 +237,28 @@ class CloudTtsAudioEngine(
             return
         }
 
-        playJob?.cancel()
+        val prevJob = playJob
         isPlayingFlag = true
-        playJob = scope.launch {
-            runPlaybackLoop()
+        playJob = scope.launch(exceptionHandler) {
+            try {
+                prevJob?.cancelAndJoin()
+            } catch (_: CancellationException) {
+            } catch (t: Throwable) {
+                Logger.w("CloudTtsAudioEngine: previous playJob join error: ${t.message}")
+            }
+            if (!scope.isActive || !isPlayingFlag) return@launch
+            try {
+                runPlaybackLoop()
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (t: Throwable) {
+                Logger.e("CloudTtsAudioEngine runPlaybackLoop uncaught error: ${t.message}", t)
+                pendingResumeOffsetMs = currentChunkPositionMs
+                persistResumeState()
+                isPlayingFlag = false
+                pauseAndFlushTrack()
+                listener?.onError("Audio playback error: ${t.message ?: "Unknown error"}", false, false)
+            }
         }
     }
 
@@ -485,26 +510,41 @@ class CloudTtsAudioEngine(
             triggerLookaheadPrefetch(idx)
             evictCacheOutsideWindow(minIdx = idx, maxIdx = idx + 3)
 
-            val synthesized = try {
+            val synthesizedResult = try {
                 currentDeferred.await()
             } catch (ce: CancellationException) {
                 throw ce
-            } catch (e: TtsSynthesisException) {
-                Logger.w("CloudTtsAudioEngine synthesis error at chunk=$idx: ${e.userMessage}")
-                pendingResumeOffsetMs = currentChunkPositionMs
-                persistResumeState()
-                isPlayingFlag = false
-                pauseAndFlushTrack()
-                listener?.onError(e.userMessage, e.isApiKeyIssue, e.isNetworkIssue)
-                return
             } catch (t: Throwable) {
-                Logger.e("CloudTtsAudioEngine unexpected error: ${t.message}")
-                pendingResumeOffsetMs = currentChunkPositionMs
-                persistResumeState()
-                isPlayingFlag = false
-                pauseAndFlushTrack()
-                listener?.onError("Audio synthesis failed: ${t.message ?: "Unknown error"}", false, false)
-                return
+                Result.failure(t)
+            }
+
+            val synthesized = synthesizedResult.getOrElse { err ->
+                when (err) {
+                    is CancellationException -> throw err
+                    is TtsSynthesisException -> {
+                        Logger.w("CloudTtsAudioEngine synthesis error at chunk=$idx: ${err.userMessage}")
+                        pendingResumeOffsetMs = currentChunkPositionMs
+                        persistResumeState()
+                        isPlayingFlag = false
+                        pauseAndFlushTrack()
+                        if (err.httpStatusCode == 429 && config.fallbackPolicy == TtsFallbackPolicy.STRICT_LOCK) {
+                            listener?.onNonBlockingNotice("Gemini rate limit (429) — fetcher paused. Tap Play to resume.")
+                            listener?.onError(err.userMessage, err.isApiKeyIssue, err.isNetworkIssue)
+                        } else {
+                            listener?.onError(err.userMessage, err.isApiKeyIssue, err.isNetworkIssue)
+                        }
+                        return
+                    }
+                    else -> {
+                        Logger.e("CloudTtsAudioEngine unexpected error: ${err.message}", err)
+                        pendingResumeOffsetMs = currentChunkPositionMs
+                        persistResumeState()
+                        isPlayingFlag = false
+                        pauseAndFlushTrack()
+                        listener?.onError("Audio synthesis failed: ${err.message ?: "Unknown error"}", false, false)
+                        return
+                    }
+                }
             }
 
             if (!scope.isActive || !isPlayingFlag) return
@@ -594,7 +634,15 @@ class CloudTtsAudioEngine(
         if (remainingFrames <= 0L) return true
 
         val currentHead = synchronized(trackLock) {
-            val h = track.playbackHeadPosition.toLong() and 0xFFFFFFFFL
+            val h = try {
+                if (track.state == AudioTrack.STATE_INITIALIZED) {
+                    track.playbackHeadPosition.toLong() and 0xFFFFFFFFL
+                } else {
+                    totalFramesWritten
+                }
+            } catch (_: Throwable) {
+                totalFramesWritten
+            }
             if (totalFramesWritten < h) totalFramesWritten = h
             totalFramesWritten
         }
@@ -606,7 +654,17 @@ class CloudTtsAudioEngine(
         var lastProgressEmitMs = 0L
 
         fun updateLiveProgress(forceEmit: Boolean) {
-            val head = track.playbackHeadPosition.toLong() and 0xFFFFFFFFL
+            val head = try {
+                synchronized(trackLock) {
+                    if (audioTrack === track && track.state == AudioTrack.STATE_INITIALIZED) {
+                        track.playbackHeadPosition.toLong() and 0xFFFFFFFFL
+                    } else {
+                        clipStartFrame
+                    }
+                }
+            } catch (_: Throwable) {
+                clipStartFrame
+            }
             val framesPlayedInThisSlice = (head - clipStartFrame).coerceIn(0L, remainingFrames)
             val totalPlayedFrames = startFrame + framesPlayedInThisSlice
             val playedMs = ((totalPlayedFrames * 1000L) / audio.sampleRate).coerceIn(0L, chunkDurationMs)
@@ -639,7 +697,12 @@ class CloudTtsAudioEngine(
         val writeSliceBytes = 4096
         while (offset < audio.pcmBytes.size && scope.isActive && isPlayingFlag) {
             val toWrite = minOf(writeSliceBytes, audio.pcmBytes.size - offset)
-            val written = track.write(audio.pcmBytes, offset, toWrite, AudioTrack.WRITE_BLOCKING)
+            val written = try {
+                track.write(audio.pcmBytes, offset, toWrite, AudioTrack.WRITE_BLOCKING)
+            } catch (t: Throwable) {
+                Logger.w("CloudTtsAudioEngine: AudioTrack write threw ${t.message}")
+                return false
+            }
             if (written < 0) {
                 Logger.w("CloudTtsAudioEngine: AudioTrack write returned $written")
                 return false
@@ -661,7 +724,17 @@ class CloudTtsAudioEngine(
         val estimatedRemainingMs = ((remainingFrames * 1000.0) / audio.sampleRate / speed.coerceAtLeast(0.25f)).toLong()
         val deadlineMs = System.currentTimeMillis() + estimatedRemainingMs + 3000L
         while (scope.isActive && isPlayingFlag && System.currentTimeMillis() < deadlineMs) {
-            val head = track.playbackHeadPosition.toLong() and 0xFFFFFFFFL
+            val head = try {
+                synchronized(trackLock) {
+                    if (audioTrack === track && track.state == AudioTrack.STATE_INITIALIZED) {
+                        track.playbackHeadPosition.toLong() and 0xFFFFFFFFL
+                    } else {
+                        targetHead
+                    }
+                }
+            } catch (_: Throwable) {
+                break
+            }
             updateLiveProgress(forceEmit = false)
             if (head >= targetHead) break
             delay(25L)
@@ -672,7 +745,9 @@ class CloudTtsAudioEngine(
     private fun triggerLookaheadPrefetch(currentIdx: Int) {
         val cfg = currentConfig ?: return
         if (cfg.fallbackPolicy == TtsFallbackPolicy.OFFLINE_SYSTEM_ONLY) return
-        val lookaheadCount = if (geminiCooldownUntilMs > System.currentTimeMillis()) 1 else 2
+        val inCooldown = cfg.engineType == TTSEngineType.GEMINI && geminiCooldownUntilMs > System.currentTimeMillis()
+        if (inCooldown) return
+        val lookaheadCount = 2
         for (offset in 1..lookaheadCount) {
             val nextIdx = currentIdx + offset
             if (nextIdx in chunks.indices) {
@@ -681,14 +756,26 @@ class CloudTtsAudioEngine(
         }
     }
 
-    private fun getOrStartPrefetch(chunkIdx: Int, isPrefetch: Boolean): Deferred<SynthesizedChunk> {
+    private fun getOrStartPrefetch(chunkIdx: Int, isPrefetch: Boolean): Deferred<Result<SynthesizedChunk>> {
         prefetchCache[chunkIdx]?.let { existing ->
-            if (!existing.isCancelled) return existing
+            val failedCompleted = existing.isCompleted && runCatching { existing.getCompleted().isFailure }.getOrDefault(false)
+            if (!existing.isCancelled && (isPrefetch || !failedCompleted)) {
+                return existing
+            }
         }
-        val chunk = chunks[chunkIdx]
-        val config = currentConfig ?: error("CloudTtsAudioEngine config not set")
-        val job = scope.async {
-            loadOrSynthesizeChunk(chunk, config, isPrefetch)
+        val chunk = chunks.getOrNull(chunkIdx)
+            ?: return CompletableDeferred(Result.failure(TtsSynthesisException("Chunk index out of bounds.")))
+        val config = currentConfig
+            ?: return CompletableDeferred(Result.failure(TtsSynthesisException("TTS config not initialized.")))
+        val job = scope.async(exceptionHandler) {
+            try {
+                Result.success(loadOrSynthesizeChunk(chunk, config, isPrefetch))
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (t: Throwable) {
+                Logger.w("CloudTtsAudioEngine prefetch/load error chunk=$chunkIdx isPrefetch=$isPrefetch: ${t.message}")
+                Result.failure(t)
+            }
         }
         prefetchCache[chunkIdx] = job
         return job
@@ -760,12 +847,22 @@ class CloudTtsAudioEngine(
             return synthesizeEdgeAndCache(chunk, config)
         }
 
-        val maxAttempts = if (config.fallbackPolicy == TtsFallbackPolicy.STRICT_LOCK) 4 else 1
+        val maxAttempts = if (config.fallbackPolicy == TtsFallbackPolicy.STRICT_LOCK) {
+            if (isPrefetch) 1 else 4
+        } else {
+            1
+        }
         var lastError: TtsSynthesisException? = null
 
         for (attempt in 0 until maxAttempts) {
             val waitMs = geminiCooldownUntilMs - System.currentTimeMillis()
             if (waitMs > 0L) {
+                if (isPrefetch && config.fallbackPolicy == TtsFallbackPolicy.STRICT_LOCK) {
+                    throw TtsSynthesisException(
+                        userMessage = "Gemini fetcher cooling down after 429.",
+                        httpStatusCode = 429,
+                    )
+                }
                 delay(waitMs)
             }
 
@@ -781,13 +878,23 @@ class CloudTtsAudioEngine(
                 geminiCooldownUntilMs = 0L
                 if (config.bookId > 0L) {
                     val key = cacheKeyFor(config, chapterIndex, chunk.chunkIndex, TTSEngineType.GEMINI)
-                    chunkCache?.put(key, audio)
+                    runCatching { chunkCache?.put(key, audio) }
                 }
                 return SynthesizedChunk(audio, emptyList(), TTSEngineType.GEMINI)
+            } catch (ce: CancellationException) {
+                throw ce
             } catch (e: TtsSynthesisException) {
                 lastError = e
                 val isRateLimited = e.httpStatusCode == 429
                 if (!isRateLimited) {
+                    if (config.fallbackPolicy == TtsFallbackPolicy.AUTO_SWITCH_EDGE &&
+                        e.isNetworkIssue &&
+                        !isPrefetch
+                    ) {
+                        edgeFallbackChunksRemaining = 1
+                        listener?.onNonBlockingNotice("Gemini unreachable — switched to Edge TTS")
+                        return synthesizeEdgeAndCache(chunk, config)
+                    }
                     throw e
                 }
 
@@ -798,15 +905,16 @@ class CloudTtsAudioEngine(
 
                 when (config.fallbackPolicy) {
                     TtsFallbackPolicy.STRICT_LOCK -> {
-                        if (attempt < maxAttempts - 1) {
-                            Logger.w("Gemini 429 under STRICT_LOCK; cooling down ${backoffMs}ms (attempt ${attempt + 1}/$maxAttempts)")
+                        val backoffSec = (backoffMs / 1000L).coerceAtLeast(1L)
+                        listener?.onNonBlockingNotice("Gemini rate limit (429) — fetcher paused for ${backoffSec}s")
+                        if (!isPrefetch && attempt < maxAttempts - 1) {
+                            Logger.w("Gemini 429 under STRICT_LOCK; pausing fetcher ${backoffMs}ms (attempt ${attempt + 1}/$maxAttempts)")
                             continue
                         }
                         throw e
                     }
                     TtsFallbackPolicy.AUTO_SWITCH_EDGE -> {
                         if (isPrefetch) {
-                            // Don't consume active fallback counter during background prefetch
                             throw e
                         }
                         // Silent 2-chunk Edge fallback (this chunk + next chunk), then auto-recover to Gemini
@@ -816,6 +924,18 @@ class CloudTtsAudioEngine(
                     }
                     TtsFallbackPolicy.OFFLINE_SYSTEM_ONLY -> throw e
                 }
+            } catch (t: Throwable) {
+                val wrapped = TtsSynthesisException(
+                    userMessage = "Gemini TTS error: ${t.message ?: "Unknown error"}",
+                    isNetworkIssue = true,
+                    cause = t,
+                )
+                if (config.fallbackPolicy == TtsFallbackPolicy.AUTO_SWITCH_EDGE && !isPrefetch) {
+                    edgeFallbackChunksRemaining = 1
+                    listener?.onNonBlockingNotice("Gemini error — using Edge TTS")
+                    return synthesizeEdgeAndCache(chunk, config)
+                }
+                throw wrapped
             }
         }
         throw lastError ?: TtsSynthesisException("Gemini TTS synthesis failed.")
@@ -828,19 +948,31 @@ class CloudTtsAudioEngine(
         val chapterIndex = chunk.locator.chapterIndex
         val edgeKey = cacheKeyFor(config, chapterIndex, chunk.chunkIndex, TTSEngineType.EDGE_TTS)
         if (config.bookId > 0L) {
-            chunkCache?.get(edgeKey)?.let { cached ->
+            runCatching { chunkCache?.get(edgeKey) }.getOrNull()?.let { cached ->
                 return SynthesizedChunk(cached.audio, cached.boundaries, TTSEngineType.EDGE_TTS)
             }
         }
 
         val voiceInfo = TtsVoiceCatalog.findEdgeVoice(config.edgeVoice)
-        val result = EdgeTtsClient.synthesizeWithBoundaries(
-            text = chunk.text,
-            voiceShortName = config.edgeVoice,
-            locale = voiceInfo.locale,
-        )
+        val result = try {
+            EdgeTtsClient.synthesizeWithBoundaries(
+                text = chunk.text,
+                voiceShortName = config.edgeVoice,
+                locale = voiceInfo.locale,
+            )
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (e: TtsSynthesisException) {
+            throw e
+        } catch (t: Throwable) {
+            throw TtsSynthesisException(
+                userMessage = "Edge TTS synthesis failed: ${t.message ?: "Unknown error"}",
+                isNetworkIssue = true,
+                cause = t,
+            )
+        }
         if (config.bookId > 0L) {
-            chunkCache?.put(edgeKey, result.audio, result.boundaries)
+            runCatching { chunkCache?.put(edgeKey, result.audio, result.boundaries) }
         }
         return SynthesizedChunk(result.audio, result.boundaries, TTSEngineType.EDGE_TTS)
     }
@@ -1003,62 +1135,70 @@ class CloudTtsAudioEngine(
 
     private fun ensureAudioTrack(sampleRate: Int, channelCount: Int, speed: Float): AudioTrack? {
         synchronized(trackLock) {
-            val existing = audioTrack
-            if (existing != null &&
-                existing.state == AudioTrack.STATE_INITIALIZED &&
-                trackSampleRate == sampleRate &&
-                trackChannelCount == channelCount
-            ) {
-                applySpeedInternal(existing, speed)
-                if (existing.playState != AudioTrack.PLAYSTATE_PLAYING) {
-                    existing.play()
+            try {
+                val safeRate = sampleRate.coerceIn(8000, 192000)
+                val safeChannels = channelCount.coerceIn(1, 2)
+                val existing = audioTrack
+                if (existing != null &&
+                    existing.state == AudioTrack.STATE_INITIALIZED &&
+                    trackSampleRate == safeRate &&
+                    trackChannelCount == safeChannels
+                ) {
+                    applySpeedInternal(existing, speed)
+                    if (existing.playState != AudioTrack.PLAYSTATE_PLAYING) {
+                        existing.play()
+                    }
+                    return existing
                 }
-                return existing
-            }
 
-            releaseTrackInternal()
+                releaseTrackInternal()
 
-            val channelMask = if (channelCount == 2) {
-                AudioFormat.CHANNEL_OUT_STEREO
-            } else {
-                AudioFormat.CHANNEL_OUT_MONO
-            }
-            val minBuf = AudioTrack.getMinBufferSize(
-                sampleRate,
-                channelMask,
-                AudioFormat.ENCODING_PCM_16BIT,
-            ).coerceAtLeast(8192)
+                val channelMask = if (safeChannels == 2) {
+                    AudioFormat.CHANNEL_OUT_STEREO
+                } else {
+                    AudioFormat.CHANNEL_OUT_MONO
+                }
+                val minBuf = AudioTrack.getMinBufferSize(
+                    safeRate,
+                    channelMask,
+                    AudioFormat.ENCODING_PCM_16BIT,
+                ).coerceAtLeast(8192)
 
-            val track = AudioTrack.Builder()
-                .setAudioAttributes(
-                    AudioAttributes.Builder()
-                        .setUsage(AudioAttributes.USAGE_MEDIA)
-                        .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
-                        .build(),
-                )
-                .setAudioFormat(
-                    AudioFormat.Builder()
-                        .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
-                        .setSampleRate(sampleRate)
-                        .setChannelMask(channelMask)
-                        .build(),
-                )
-                .setTransferMode(AudioTrack.MODE_STREAM)
-                .setBufferSizeInBytes(minBuf * 2)
-                .build()
+                val track = AudioTrack.Builder()
+                    .setAudioAttributes(
+                        AudioAttributes.Builder()
+                            .setUsage(AudioAttributes.USAGE_MEDIA)
+                            .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+                            .build(),
+                    )
+                    .setAudioFormat(
+                        AudioFormat.Builder()
+                            .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
+                            .setSampleRate(safeRate)
+                            .setChannelMask(channelMask)
+                            .build(),
+                    )
+                    .setTransferMode(AudioTrack.MODE_STREAM)
+                    .setBufferSizeInBytes(minBuf * 2)
+                    .build()
 
-            if (track.state != AudioTrack.STATE_INITIALIZED) {
-                track.release()
+                if (track.state != AudioTrack.STATE_INITIALIZED) {
+                    runCatching { track.release() }
+                    return null
+                }
+
+                applySpeedInternal(track, speed)
+                track.play()
+                audioTrack = track
+                trackSampleRate = safeRate
+                trackChannelCount = safeChannels
+                totalFramesWritten = 0L
+                return track
+            } catch (t: Throwable) {
+                Logger.e("CloudTtsAudioEngine: ensureAudioTrack failed: ${t.message}", t)
+                releaseTrackInternal()
                 return null
             }
-
-            applySpeedInternal(track, speed)
-            track.play()
-            audioTrack = track
-            trackSampleRate = sampleRate
-            trackChannelCount = channelCount
-            totalFramesWritten = 0L
-            return track
         }
     }
 

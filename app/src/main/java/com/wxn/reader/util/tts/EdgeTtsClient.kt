@@ -17,6 +17,8 @@ import java.time.format.DateTimeFormatter
 import java.util.Locale
 import java.util.UUID
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
+import kotlinx.coroutines.CancellationException
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
 
@@ -84,12 +86,23 @@ object EdgeTtsClient {
                 )
                 val pcm = PcmAudioDecoder.decodeCompressedAudio(mp3Bytes)
                 return EdgeSynthesisResult(audio = pcm, boundaries = boundaries)
+            } catch (ce: CancellationException) {
+                throw ce
             } catch (e: ClockSkewRetryException) {
                 lastError = e
                 if (attempt == 0) {
                     delay(250L)
                     continue
                 }
+            } catch (e: TtsSynthesisException) {
+                throw e
+            } catch (t: Throwable) {
+                Logger.w("EdgeTtsClient unexpected synthesis error: ${t.message}")
+                throw TtsSynthesisException(
+                    userMessage = "Edge TTS error: ${t.message ?: "Unknown error"}. Check internet or switch to System TTS.",
+                    isNetworkIssue = true,
+                    cause = t,
+                )
             }
         }
         val skewErr = lastError as? ClockSkewRetryException
@@ -138,24 +151,40 @@ object EdgeTtsClient {
 
         val audioStream = ByteArrayOutputStream(32_768)
         val boundaries = ArrayList<EdgeBoundary>()
-        var settled = false
+        val settled = AtomicBoolean(false)
 
         val ws = client.newWebSocket(request, object : WebSocketListener() {
             override fun onOpen(webSocket: WebSocket, response: Response) {
-                val configFrame = buildSpeechConfigFrame()
-                val ssmlFrame = buildSsmlFrame(text = text, voiceName = voiceName, locale = locale)
-                webSocket.send(configFrame)
-                webSocket.send(ssmlFrame)
+                try {
+                    val configFrame = buildSpeechConfigFrame()
+                    val ssmlFrame = buildSsmlFrame(text = text, voiceName = voiceName, locale = locale)
+                    webSocket.send(configFrame)
+                    webSocket.send(ssmlFrame)
+                } catch (t: Throwable) {
+                    if (settled.compareAndSet(false, true) && continuation.isActive) {
+                        continuation.resumeWithException(
+                            TtsSynthesisException(
+                                userMessage = "Edge TTS connection failed during handshake.",
+                                isNetworkIssue = true,
+                                cause = t,
+                            ),
+                        )
+                    }
+                }
             }
 
             override fun onMessage(webSocket: WebSocket, text: String) {
-                if (settled) return
+                if (settled.get()) return
                 if (text.contains("Path:audio.metadata")) {
                     parseMetadataBoundaries(text, boundaries)
                 }
                 if (text.contains("Path:turn.end")) {
-                    settled = true
-                    webSocket.close(1000, "done")
+                    if (!settled.compareAndSet(false, true)) return
+                    try {
+                        webSocket.close(1000, "done")
+                    } catch (_: Throwable) {
+                    }
+                    if (!continuation.isActive) return
                     val bytes = audioStream.toByteArray()
                     if (bytes.isEmpty()) {
                         continuation.resumeWithException(
@@ -168,7 +197,7 @@ object EdgeTtsClient {
             }
 
             override fun onMessage(webSocket: WebSocket, bytes: ByteString) {
-                if (settled) return
+                if (settled.get()) return
                 val arr = bytes.toByteArray()
                 if (arr.size < 2) return
                 val headerLen = ((arr[0].toInt() and 0xFF) shl 8) or (arr[1].toInt() and 0xFF)
@@ -179,8 +208,7 @@ object EdgeTtsClient {
             }
 
             override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
-                if (settled || continuation.isCancelled) return
-                settled = true
+                if (!settled.compareAndSet(false, true) || !continuation.isActive) return
                 val httpCode = response?.code
                 val httpMessage = response?.message.orEmpty()
                 if (httpCode == 403) {
@@ -208,8 +236,7 @@ object EdgeTtsClient {
             }
 
             override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
-                if (settled || continuation.isCancelled) return
-                settled = true
+                if (!settled.compareAndSet(false, true) || !continuation.isActive) return
                 val bytes = audioStream.toByteArray()
                 if (bytes.isNotEmpty()) {
                     continuation.resume(bytes to boundaries.toList())
@@ -227,8 +254,11 @@ object EdgeTtsClient {
         })
 
         continuation.invokeOnCancellation {
-            settled = true
-            ws.cancel()
+            settled.set(true)
+            try {
+                ws.cancel()
+            } catch (_: Throwable) {
+            }
         }
     }
 

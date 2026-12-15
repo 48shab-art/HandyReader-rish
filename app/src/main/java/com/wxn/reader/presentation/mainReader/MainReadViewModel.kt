@@ -20,9 +20,11 @@ import com.wxn.base.bean.Bookmark
 import com.wxn.base.bean.DownloadFileType
 import com.wxn.base.bean.Locator
 import com.wxn.base.bean.ReaderText
+import com.wxn.base.bean.PlayerButtonStyle
 import com.wxn.base.bean.TTSEngineType
 import com.wxn.base.bean.TtsConfig
 import com.wxn.base.bean.TtsFallbackPolicy
+import com.wxn.base.bean.TtsHighlightStyle
 import com.wxn.base.bean.TtsPlaybackStatus
 import com.wxn.base.exception.NotTextFileException
 import com.wxn.base.ext.statusBarHeight
@@ -1683,6 +1685,18 @@ class MainReadViewModel @Inject constructor(
                         _showProgressBar.value = newBook.wordCount > 0L
                         if (newBook.wordCount == 0L) {
                             loadChapterWords()
+                        }
+
+                        val activeTts = pageController.ttsStateHolder.state.value
+                        if (activeTts.ttsPlayerStatus != TtsPlaybackStatus.IDLE && activeTts.bookId == newBook.id) {
+                            pageController.reattachActiveTtsSession()
+                            _ttsPlayStatus.value = activeTts.ttsPlayerStatus
+                            setTtsPanelStatus(TtsPlayerPanelStatus.PanelShowPlayer)
+                            activeTts.currentLocator?.let { syncedLoc ->
+                                viewModelScope.launchIO {
+                                    navigateTo(syncedLoc)
+                                }
+                            }
                         }
                     } else {
                         // P0-2 修复：章节加载失败 → Error（原先无论成败都置 LOAD_CHAPTER_SUCCESS 导致白屏）
@@ -4267,7 +4281,14 @@ class MainReadViewModel @Inject constructor(
         _ttsErrorBanner.value = null
 
         val currentEngine = _ttsPrefs.value?.ttsEngineType ?: TTSEngineType.SYSTEM
-        if (currentEngine == TTSEngineType.GEMINI && geminiTtsCredentialStore.getApiKey().isBlank()) {
+        val activeBookId = _book.value?.id ?: _currentBookId.value ?: 0L
+        val activeChapterIdx = pageController.durChapterIndex
+        val isOfflineDownloaded = activeBookId > 0L &&
+            offlineTtsDownloadManager.getChapterStatus(activeBookId, activeChapterIdx) is OfflineChapterDownloadState.Downloaded
+        if (currentEngine == TTSEngineType.GEMINI &&
+            geminiTtsCredentialStore.getApiKey().isBlank() &&
+            !isOfflineDownloaded
+        ) {
             _ttsPlayStatus.value = TtsPlaybackStatus.PAUSED
             _ttsErrorBanner.value = TtsErrorBanner(
                 message = context.getString(R.string.tts_error_gemini_api_key_missing),
@@ -4599,6 +4620,20 @@ class MainReadViewModel @Inject constructor(
             val prefs = _ttsPrefs.value ?: return@launchIO
             ttsPreferencesUtil.updatePreferences(prefs.copy(fallbackPolicy = policy))
             pageController.ttsStateHolder.updateEngineInitState(TtsEngineStatus.IDLE)
+        }
+    }
+
+    fun updatePlayerButtonStyle(style: PlayerButtonStyle) {
+        viewModelScope.launchIO {
+            val prefs = _ttsPrefs.value ?: return@launchIO
+            ttsPreferencesUtil.updatePreferences(prefs.copy(playerButtonStyle = style))
+        }
+    }
+
+    fun updateTtsHighlightStyle(style: TtsHighlightStyle) {
+        viewModelScope.launchIO {
+            val prefs = _ttsPrefs.value ?: return@launchIO
+            ttsPreferencesUtil.updatePreferences(prefs.copy(highlightStyle = style))
         }
     }
 

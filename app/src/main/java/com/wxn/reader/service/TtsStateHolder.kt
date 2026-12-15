@@ -75,6 +75,7 @@ class TtsStateHolder @Inject constructor(
                         geminiStylePrompt = preferences.geminiStylePrompt,
                         edgeVoice = preferences.edgeVoice,
                         fallbackPolicy = preferences.fallbackPolicy,
+                        highlightStyle = preferences.highlightStyle,
                         ttsEngineStatus = newStatus
                     )
                 }
@@ -183,6 +184,10 @@ class TtsStateHolder @Inject constructor(
 
     fun showNotice(message: String?) {
         update { it.copy(nonBlockingNotice = message) }
+    }
+
+    fun setReaderAttached(attached: Boolean) {
+        update { it.copy(hasReaderAttached = attached) }
     }
 
     fun clearNotice() {

@@ -1,0 +1,48 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+
+    <!-- Scaled 0.72x around center (54,54) inside Android's 66x66dp adaptive safe zone -->
+    <group
+        android:pivotX="54"
+        android:pivotY="54"
+        android:scaleX="0.72"
+        android:scaleY="0.72">
+
+        <!-- Top book (orange): spine on left, open right -->
+        <path
+            android:fillColor="#FFFF9E5E"
+            android:pathData="M80,24 L33,24 A9,9 0 0,0 33,42 L80,42 A2.2,2.2 0 0,0 80,37.6 L33,37.6 A4.6,4.6 0 0,1 33,28.4 L80,28.4 A2.2,2.2 0 0,0 80,24 Z" />
+
+        <!-- Middle book (teal): spine on right, open left -->
+        <path
+            android:fillColor="#FF519CA0"
+            android:pathData="M28,45 L75,45 A9,9 0 0,1 75,63 L28,63 A2.2,2.2 0 0,1 28,58.6 L75,58.6 A4.6,4.6 0 0,0 75,49.4 L28,49.4 A2.2,2.2 0 0,1 28,45 Z" />
+
+        <!-- Middle book spine subtle depth -->
+        <path
+            android:fillColor="#FF419296"
+            android:pathData="M71,45 L75,45 A9,9 0 0,1 75,63 L71,63 L71,58.6 L75,58.6 A4.6,4.6 0 0,0 75,49.4 L71,49.4 Z" />
+
+        <!-- Middle book page line -->
+        <path
+            android:fillColor="#FFFFE6B8"
+            android:pathData="M34.3,52.7 L73,52.7 A1.3,1.3 0 0,1 73,55.3 L34.3,55.3 A1.3,1.3 0 0,1 34.3,52.7 Z" />
+
+        <!-- Bottom book (dark slate): spine on left, open right -->
+        <path
+            android:fillColor="#FF222831"
+            android:pathData="M80,66 L33,66 A9,9 0 0,0 33,84 L80,84 A2.2,2.2 0 0,0 80,79.6 L33,79.6 A4.6,4.6 0 0,1 33,70.4 L80,70.4 A2.2,2.2 0 0,0 80,66 Z" />
+
+        <!-- Hanging two-tone gold bookmark ribbon (rendered over bottom book) -->
+        <path
+            android:fillColor="#FFFFD88F"
+            android:pathData="M60,55.3 L63.5,55.3 L63.5,70.2 L60,73.5 Z" />
+        <path
+            android:fillColor="#FFFFC85F"
+            android:pathData="M63.5,55.3 L67,55.3 L67,73.5 L63.5,70.2 Z" />
+    </group>
+</vector>

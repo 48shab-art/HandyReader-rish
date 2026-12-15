@@ -33,6 +33,7 @@ fun GridLayout(
     isLoading: Boolean,
     appPreferences: AppPreferences,
     openBook: (Book) -> Unit,
+    topPadding: Dp = 0.dp,
     bottomPadding: Dp = 0.dp,
 ) {
     val navController = LocalNavController.current
@@ -56,7 +57,7 @@ fun GridLayout(
         columns = GridCells.Fixed(appPreferences.gridCount),
         contentPadding = PaddingValues(
             start = 12.dp,
-            top = 12.dp,
+            top = 12.dp + topPadding,
             end = 12.dp,
             bottom = 12.dp + bottomPadding,
         ),

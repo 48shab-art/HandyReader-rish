@@ -1267,9 +1267,11 @@ private fun drawPageContent(
                     canvas,
                     context,
                     book,
+                    chapterIndex,
                     textLine,
                     tags,
                     cssInfo,
+                    pageProvider.pageController.getSpeakBookStatus(),
                     isTitle = textLine.isTitle,
                     inlineStyles
                 )
@@ -1294,9 +1296,11 @@ private fun drawTextChars(
     canvas: Canvas,
     context: Context,
     book: Book?,
+    chapterIndex: Int,
     textLine: TextLine,
     textTags: List<TextTag>,
     textCssInfo: TextCssInfo?,
+    speakStatus: com.wxn.bookread.data.model.SpeekBookStatus,
     isTitle: Boolean,
     inlineStyles: List<InlineStyle>? = null
 ) {
@@ -1327,6 +1331,10 @@ private fun drawTextChars(
     }
 
     ListDotRenderer.draw(canvas, textLine)
+
+    val spokenLocator = if (speakStatus.speakingStatus != TtsPlaybackStatus.IDLE) {
+        speakStatus.readBookLocator
+    } else null
 
     var textOnlyIdx = 0
     textLine.textChars.forEachIndexed { index, ch ->
@@ -1421,6 +1429,16 @@ private fun drawTextChars(
         if (ch.isImage) {
             drawImage(canvas, ch, textLine.lineTop, textLine.lineBottom)
         } else {
+            if (spokenLocator != null) {
+                val isSpoken = spokenLocator.chapterIndex == chapterIndex &&
+                    spokenLocator.startParagraphIndex == textLine.paragraphIndex &&
+                    charIndex in spokenLocator.startTextOffset until spokenLocator.endTextOffset
+                RenderResources.applyTtsSpokenTextStyle(
+                    paint = RenderResources.drawingPaint,
+                    isSpokenChar = isSpoken,
+                    style = speakStatus.highlightStyle,
+                )
+            }
             RenderResources.shapedRunBuffer.draw(
                 canvas,
                 ch,
@@ -2051,15 +2069,21 @@ private fun drawTtsReadAloudBg(
         if (lineStartOffset > end || lineEndOffset < start) continue
 
         val (left, right) = textLine.textChars.visualSpan { index ->
-            (index + lineStartOffset) in start until end
+            (textLine.textIndexAt(index) + lineStartOffset) in start until end
         } ?: continue
         val top = textLine.lineTop - RenderResources.dp4
         val bottom = textLine.lineBottom + RenderResources.dp4
 
-        RenderResources.readAloudBgPaint.color = RenderResources.resolved.readAloudBg
-        RenderResources.readAloudBgPaint.alpha = (0.4f * 255).toInt()
-        RenderResources.readAloudBgRect.set(left, top, right, bottom)
-        canvas.drawRect(RenderResources.readAloudBgRect, RenderResources.readAloudBgPaint)
+        RenderResources.drawTtsHighlightBg(
+            canvas = canvas,
+            style = speakBookStatus.highlightStyle,
+            left = left,
+            top = top,
+            right = right,
+            bottom = bottom,
+            isRtl = textLine.isRtl,
+            marginHorizontalPx = ChapterProvider.paddingHorizontal.toFloat(),
+        )
     }
 }
 

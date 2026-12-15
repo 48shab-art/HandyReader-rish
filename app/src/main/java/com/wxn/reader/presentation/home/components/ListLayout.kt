@@ -28,6 +28,7 @@ fun ListLayout(
     isLoading: Boolean,
     appPreferences: AppPreferences,
     openBook: (Book) -> Unit,
+    topPadding: Dp = 0.dp,
     bottomPadding: Dp = 0.dp,
 ) {
     val navController: NavHostController = LocalNavController.current
@@ -41,7 +42,7 @@ fun ListLayout(
         userScrollEnabled = !isAddingBook,
         contentPadding = PaddingValues(
             start = 16.dp,
-            top = 16.dp,
+            top = 16.dp + topPadding,
             end = 16.dp,
             bottom = 16.dp + bottomPadding,
         ),

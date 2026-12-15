@@ -258,10 +258,10 @@ class ContentTextView(context: Context, attrs: AttributeSet?) : View(context, at
 
             drawRelativePage = 0
             drawLineIndex = index
-            tryDrawReadAloudBg(canvas, textLine, relativeOffset, marginTop, marginBottom)
+            tryDrawReadAloudBg(canvas, chapterIndex, textLine, relativeOffset, marginTop, marginBottom)
             tryDrawSearchResultsBg(canvas, textPage, textLine, relativeOffset)
             tryDrawNote(canvas, textLine, tags, relativeOffset, noteIds, marginTop, marginBottom)
-            drawLine(canvas, textLine, tags, textCssInfo, relativeOffset, paragraphInlineStyle)
+            drawLine(canvas, chapterIndex, textLine, tags, textCssInfo, relativeOffset, paragraphInlineStyle)
         }
 
         Logger.i("ContentTextView::drawPage:when(no scroll and no next): spend:${System.currentTimeMillis() - startTime}")
@@ -300,7 +300,7 @@ class ContentTextView(context: Context, attrs: AttributeSet?) : View(context, at
 
                 drawRelativePage = 1
                 drawLineIndex = index
-                tryDrawReadAloudBg(canvas, textLine, relativeOffset, marginTop, marginBottom)
+                tryDrawReadAloudBg(canvas, chapterIdx, textLine, relativeOffset, marginTop, marginBottom)
                 tryDrawSearchResultsBg(canvas, nextPage, textLine, relativeOffset)
                 tryDrawNote(
                     canvas,
@@ -311,7 +311,7 @@ class ContentTextView(context: Context, attrs: AttributeSet?) : View(context, at
                     marginTop,
                     marginBottom
                 )
-                drawLine(canvas, textLine, tags, textCssInfo, relativeOffset, paragraphInlineStyle)
+                drawLine(canvas, chapterIdx, textLine, tags, textCssInfo, relativeOffset, paragraphInlineStyle)
             }
         }
 
@@ -348,7 +348,7 @@ class ContentTextView(context: Context, attrs: AttributeSet?) : View(context, at
 
                     drawRelativePage = 2
                     drawLineIndex = index
-                    tryDrawReadAloudBg(canvas, textLine, relativeOffset, marginTop, marginBottom)
+                    tryDrawReadAloudBg(canvas, chapterIdx, textLine, relativeOffset, marginTop, marginBottom)
                     tryDrawSearchResultsBg(canvas, nextNextPage, textLine, relativeOffset)
                     tryDrawNote(
                         canvas,
@@ -359,7 +359,7 @@ class ContentTextView(context: Context, attrs: AttributeSet?) : View(context, at
                         marginTop,
                         marginBottom
                     )
-                    drawLine(canvas, textLine, tags, textCssInfo, relativeOffset, paragraphInlineStyle)
+                    drawLine(canvas, chapterIdx, textLine, tags, textCssInfo, relativeOffset, paragraphInlineStyle)
                 }
             }
         }
@@ -386,6 +386,7 @@ class ContentTextView(context: Context, attrs: AttributeSet?) : View(context, at
 
     private fun tryDrawReadAloudBg(
         canvas: Canvas,
+        curChapterIndex: Int,
         textLine: TextLine,
         relativeOffset: Float,
         marginTop: Int,
@@ -396,17 +397,13 @@ class ContentTextView(context: Context, attrs: AttributeSet?) : View(context, at
             speakBookStatus.speakingStatus == TtsPlaybackStatus.IDLE ||
             speakBookStatus.readBookLocator == null
         ) {
-//            Logger.d("ContentTextView:tryDrawReadAloudBg:speakBookStatus=${speakBookStatus}")
             return
         }
-//        Logger.i("ContentTextView:tryDrawReadAloudBg2:${speakBookStatus}")
         val readBookLocator = speakBookStatus.readBookLocator
-        val curChapterIndex = this.textPage.chapterIndex
         val curLineParagraphIndex = textLine.paragraphIndex
         if (readBookLocator.chapterIndex != curChapterIndex ||
             readBookLocator.startParagraphIndex != curLineParagraphIndex
         ) {
-//            Logger.d("ContentTextView:tryDrawReadAloudBg:curChapterIndex=${curChapterIndex},curLineParagraphIndex=$curLineParagraphIndex, pass")
             return
         }
         val start = readBookLocator.startTextOffset
@@ -416,7 +413,6 @@ class ContentTextView(context: Context, attrs: AttributeSet?) : View(context, at
         val lineEndOffset = textLine.charEndOffset
 
         if (lineStartOffset > end || lineEndOffset < start) {
-//            Logger.d("ContentTextView:tryDrawReadAloudBg:lineStartOffset=$lineStartOffset,lineEndOffset=$lineEndOffset, pass")
             return
         }
 
@@ -427,10 +423,16 @@ class ContentTextView(context: Context, attrs: AttributeSet?) : View(context, at
         val top = lineTop - (marginTop / 2)
         val bottom = lineBottom + (marginBottom / 2)
 
-        RenderResources.readAloudBgPaint.color = RenderResources.resolved.readAloudBg
-        RenderResources.readAloudBgPaint.alpha = (0.4f * 255).toInt()
-        RenderResources.readAloudBgRect.set(left, top, right, bottom)
-        canvas.drawRect(RenderResources.readAloudBgRect, RenderResources.readAloudBgPaint)
+        RenderResources.drawTtsHighlightBg(
+            canvas = canvas,
+            style = speakBookStatus.highlightStyle,
+            left = left,
+            top = top,
+            right = right,
+            bottom = bottom,
+            isRtl = textLine.isRtl,
+            marginHorizontalPx = ChapterProvider.paddingHorizontal.toFloat(),
+        )
     }
 
     private fun tryDrawSearchResultsBg(
@@ -524,6 +526,7 @@ class ContentTextView(context: Context, attrs: AttributeSet?) : View(context, at
      */
     private fun drawLine(
         canvas: Canvas,
+        chapterIndex: Int,
         textLine: TextLine,
         tags: List<TextTag>,
         textCssInfo: TextCssInfo?,
@@ -555,7 +558,7 @@ class ContentTextView(context: Context, attrs: AttributeSet?) : View(context, at
                 drawLine(startx, starty, endx, endy, RenderResources.linePaint)
             } else {                                            //绘制一行文字
                 drawChars(
-                    this, textLine, tags, textCssInfo, lineTop, lineBase, lineBottom,
+                    this, chapterIndex, textLine, tags, textCssInfo, lineTop, lineBase, lineBottom,
                     isTitle = textLine.isTitle,
                     inlineStyles = inlineStyles
                 )
@@ -570,6 +573,7 @@ class ContentTextView(context: Context, attrs: AttributeSet?) : View(context, at
 
     private fun drawChars(
         canvas: Canvas,
+        chapterIndex: Int,
         textLine: TextLine,
         textTags: List<TextTag>,
         textCssInfo: TextCssInfo?,
@@ -614,6 +618,11 @@ class ContentTextView(context: Context, attrs: AttributeSet?) : View(context, at
 
         var hightlightColor: Int? = null    // AD-1：Int? 直存（r1-F7），null→色板 fallback
         var underlineColor: Int? = null
+
+        val speakStatus = pageFactory?.getSpeekBookStatus()
+        val spokenLocator = if (speakStatus != null && speakStatus.speakingStatus != TtsPlaybackStatus.IDLE) {
+            speakStatus.readBookLocator
+        } else null
 
         var textOnlyIdx = 0
         textLine.textChars.forEachIndexed { index, ch ->
@@ -769,6 +778,16 @@ class ContentTextView(context: Context, attrs: AttributeSet?) : View(context, at
                 Logger.d("ContentTextView::drawLine:drawInnerImage:lineTop=${lTop}, lineBottom=${lBottom}")
                 drawImage(canvas, ch, lTop, lBottom)
             } else {
+                if (spokenLocator != null && speakStatus != null) {
+                    val isSpoken = spokenLocator.chapterIndex == chapterIndex &&
+                        spokenLocator.startParagraphIndex == textLine.paragraphIndex &&
+                        charIndex in spokenLocator.startTextOffset until spokenLocator.endTextOffset
+                    RenderResources.applyTtsSpokenTextStyle(
+                        paint = RenderResources.drawingPaint,
+                        isSpokenChar = isSpoken,
+                        style = speakStatus.highlightStyle,
+                    )
+                }
                 RenderResources.shapedRunBuffer.draw(canvas,
                     ch,
                     lineBase + baselineOffset,

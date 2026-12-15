@@ -1,0 +1,715 @@
+package com.wxn.reader.presentation.home.components
+
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectVerticalDragGestures
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.MenuBook
+import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.Pause
+import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.SkipNext
+import androidx.compose.material.icons.rounded.SkipPrevious
+import androidx.compose.material3.BottomSheetDefaults
+import androidx.compose.material3.Button
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.SegmentedButton
+import androidx.compose.material3.SegmentedButtonDefaults
+import androidx.compose.material3.SingleChoiceSegmentedButtonRow
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.rememberModalBottomSheetState
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Outline
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.Shape
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Density
+import androidx.compose.ui.unit.LayoutDirection
+import androidx.compose.ui.unit.dp
+import com.wxn.base.bean.TTSEngineType
+import com.wxn.base.bean.TtsPlaybackStatus
+import com.wxn.reader.R
+import com.wxn.reader.presentation.bookReader.components.GboardSpeedPill
+import com.wxn.reader.presentation.sharedComponents.BookCover
+import com.wxn.reader.service.TtsState
+import com.wxn.reader.ui.theme.M3Motion
+import com.wxn.reader.ui.theme.Slider
+import kotlin.math.cos
+import kotlin.math.sin
+
+/**
+ * Material 3 Expressive 4-Leaf Clover scalloped shape (`Clover4Leaf`).
+ */
+val Clover4LeafShape: Shape = object : Shape {
+    override fun createOutline(
+        size: Size,
+        layoutDirection: LayoutDirection,
+        density: Density,
+    ): Outline {
+        val w = size.width
+        val h = size.height
+        val cx = w * 0.5f
+        val cy = h * 0.5f
+        val baseR = minOf(w, h) * 0.44f
+        val lobeAmp = minOf(w, h) * 0.085f
+        val steps = 96
+        val path = Path()
+        for (i in 0..steps) {
+            val theta = (2.0 * Math.PI * i) / steps
+            val r = baseR + lobeAmp * cos(4.0 * theta).toFloat()
+            val x = cx + r * cos(theta).toFloat()
+            val y = cy + r * sin(theta).toFloat()
+            if (i == 0) path.moveTo(x, y) else path.lineTo(x, y)
+        }
+        path.close()
+        return Outline.Generic(path)
+    }
+}
+
+private enum class NowPlayingSheetMode {
+    COVER,
+    TEXT,
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun MiniNowPlayingBar(
+    ttsState: TtsState,
+    onTogglePlayPause: () -> Unit,
+    onClose: () -> Unit,
+    onSkipPrev: () -> Unit,
+    onSkipNext: () -> Unit,
+    onSpeedChange: (Float) -> Unit,
+    onScrubFinished: (Float) -> Unit,
+    onSeekToSentence: (Int) -> Unit,
+    onReadAlong: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    var showSheet by rememberSaveable { mutableStateOf(false) }
+
+    val isPlaying = ttsState.ttsPlayerStatus.isPlaying
+    val isPending = ttsState.ttsPlayerStatus == TtsPlaybackStatus.PENDING_PLAYING ||
+        ttsState.ttsPlayerStatus == TtsPlaybackStatus.PENDING_PAUSE
+
+    val engineLabel = when (TTSEngineType.fromCode(ttsState.engineType)) {
+        TTSEngineType.GEMINI -> stringResource(R.string.tts_engine_gemini)
+        TTSEngineType.EDGE_TTS -> stringResource(R.string.tts_engine_edge)
+        TTSEngineType.SYSTEM -> stringResource(R.string.tts_engine_system_short)
+        TTSEngineType.OFFLINE_NEURAL_AI -> stringResource(R.string.tts_engine_offline_ai)
+    }
+
+    val totalSentences = ttsState.speakingSentences.size
+    val chapterProgress = if (ttsState.chapterDurationMs > 0L) {
+        (ttsState.chapterPositionMs.toFloat() / ttsState.chapterDurationMs.toFloat()).coerceIn(0f, 1f)
+    } else if (totalSentences > 1) {
+        (ttsState.currentSentenceIndex.toFloat() / (totalSentences - 1).toFloat()).coerceIn(0f, 1f)
+    } else {
+        0f
+    }
+
+    var cloverSpinDeg by remember { mutableFloatStateOf(0f) }
+    LaunchedEffect(isPlaying) {
+        if (!isPlaying) return@LaunchedEffect
+        var lastNanos = 0L
+        while (true) {
+            withFrameNanos { frameNanos ->
+                if (lastNanos != 0L) {
+                    val dtSec = (frameNanos - lastNanos) / 1_000_000_000f
+                    cloverSpinDeg = (cloverSpinDeg + dtSec * 16f) % 360f
+                }
+                lastNanos = frameNanos
+            }
+        }
+    }
+
+    val isLightTheme = MaterialTheme.colorScheme.surface.luminance() > 0.5f
+    val borderColor = MaterialTheme.colorScheme.outlineVariant.copy(
+        alpha = if (isLightTheme) 0.50f else 0.32f,
+    )
+    val dragThresholdPx = with(LocalDensity.current) { 20.dp.toPx() }
+
+    Surface(
+        shape = RoundedCornerShape(24.dp),
+        color = MaterialTheme.colorScheme.surfaceContainerHigh,
+        tonalElevation = 6.dp,
+        shadowElevation = 10.dp,
+        border = BorderStroke(1.dp, borderColor),
+        modifier = modifier
+            .widthIn(max = 520.dp)
+            .fillMaxWidth()
+            .pointerInput(Unit) {
+                var draggedUp = 0f
+                detectVerticalDragGestures(
+                    onDragStart = { draggedUp = 0f },
+                    onVerticalDrag = { _, dragAmount ->
+                        if (dragAmount < 0f) {
+                            draggedUp += -dragAmount
+                            if (draggedUp >= dragThresholdPx) {
+                                showSheet = true
+                                draggedUp = 0f
+                            }
+                        }
+                    },
+                )
+            }
+            .clickable { showSheet = true },
+    ) {
+        Box(modifier = Modifier.fillMaxWidth()) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(start = 10.dp, end = 8.dp, top = 8.dp, bottom = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(42.dp)
+                        .graphicsLayer { rotationZ = cloverSpinDeg }
+                        .clip(Clover4LeafShape),
+                ) {
+                    BookCover(
+                        coverImage = ttsState.bookCover,
+                        title = ttsState.bookTitle,
+                        author = "",
+                        isAudiobook = true,
+                        modifier = Modifier.fillMaxSize(),
+                        shape = Clover4LeafShape,
+                        showText = false,
+                        contentScale = ContentScale.Crop,
+                    )
+                }
+
+                Column(
+                    modifier = Modifier.weight(1f),
+                    verticalArrangement = Arrangement.spacedBy(1.dp),
+                ) {
+                    Text(
+                        text = ttsState.chapterTitle.ifBlank { ttsState.bookTitle },
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.Bold,
+                        color = MaterialTheme.colorScheme.onSurface,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    Text(
+                        text = if (ttsState.bookTitle.isNotBlank()) {
+                            "${ttsState.bookTitle} · $engineLabel"
+                        } else {
+                            engineLabel
+                        },
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+
+                Surface(
+                    onClick = onTogglePlayPause,
+                    shape = CircleShape,
+                    color = MaterialTheme.colorScheme.primaryContainer,
+                    contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
+                    modifier = Modifier.size(36.dp),
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        if (isPending) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(18.dp),
+                                strokeWidth = 2.dp,
+                                color = MaterialTheme.colorScheme.onPrimaryContainer,
+                            )
+                        } else {
+                            Icon(
+                                imageVector = if (isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
+                                contentDescription = stringResource(
+                                    if (isPlaying) R.string.tts_action_pause else R.string.tts_action_play
+                                ),
+                                modifier = Modifier.size(20.dp),
+                            )
+                        }
+                    }
+                }
+
+                IconButton(
+                    onClick = onClose,
+                    modifier = Modifier.size(32.dp),
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Close,
+                        contentDescription = stringResource(R.string.close),
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.size(18.dp),
+                    )
+                }
+            }
+
+            // Hairline progress bar along the bottom edge of the pill
+            Box(
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .fillMaxWidth()
+                    .height(2.5.dp)
+                    .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.14f)),
+            ) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxHeight()
+                        .fillMaxWidth(chapterProgress)
+                        .background(MaterialTheme.colorScheme.primary),
+                )
+            }
+        }
+    }
+
+    if (showSheet) {
+        DualModeNowPlayingSheet(
+            ttsState = ttsState,
+            engineLabel = engineLabel,
+            chapterProgress = chapterProgress,
+            cloverSpinDeg = cloverSpinDeg,
+            onDismiss = { showSheet = false },
+            onTogglePlayPause = onTogglePlayPause,
+            onSkipPrev = onSkipPrev,
+            onSkipNext = onSkipNext,
+            onSpeedChange = onSpeedChange,
+            onScrubFinished = onScrubFinished,
+            onSeekToSentence = onSeekToSentence,
+            onReadAlong = {
+                showSheet = false
+                onReadAlong()
+            },
+        )
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun DualModeNowPlayingSheet(
+    ttsState: TtsState,
+    engineLabel: String,
+    chapterProgress: Float,
+    cloverSpinDeg: Float,
+    onDismiss: () -> Unit,
+    onTogglePlayPause: () -> Unit,
+    onSkipPrev: () -> Unit,
+    onSkipNext: () -> Unit,
+    onSpeedChange: (Float) -> Unit,
+    onScrubFinished: (Float) -> Unit,
+    onSeekToSentence: (Int) -> Unit,
+    onReadAlong: () -> Unit,
+) {
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    var mode by rememberSaveable { mutableStateOf(NowPlayingSheetMode.COVER) }
+
+    val isPlaying = ttsState.ttsPlayerStatus.isPlaying
+    val isPending = ttsState.ttsPlayerStatus == TtsPlaybackStatus.PENDING_PLAYING ||
+        ttsState.ttsPlayerStatus == TtsPlaybackStatus.PENDING_PAUSE
+    val totalSentences = ttsState.speakingSentences.size
+
+    var isScrubbing by remember { mutableStateOf(false) }
+    var scrubProgress by remember { mutableFloatStateOf(chapterProgress) }
+    val displayedProgress = if (isScrubbing) scrubProgress else chapterProgress
+
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = sheetState,
+        dragHandle = { BottomSheetDefaults.DragHandle() },
+        containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+        shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .navigationBarsPadding()
+                .padding(horizontal = 22.dp, vertical = 6.dp),
+            verticalArrangement = Arrangement.spacedBy(14.dp),
+        ) {
+            // Top bar: 1-tap Cover | Text toggle + Engine pill
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                SingleChoiceSegmentedButtonRow {
+                    listOf(
+                        NowPlayingSheetMode.COVER to stringResource(R.string.tts_now_playing_cover),
+                        NowPlayingSheetMode.TEXT to stringResource(R.string.tts_now_playing_text),
+                    ).forEachIndexed { index, (tabMode, label) ->
+                        SegmentedButton(
+                            selected = mode == tabMode,
+                            onClick = { mode = tabMode },
+                            shape = SegmentedButtonDefaults.itemShape(index = index, count = 2),
+                        ) {
+                            Text(
+                                text = label,
+                                style = MaterialTheme.typography.labelMedium,
+                                maxLines = 1,
+                                softWrap = false,
+                            )
+                        }
+                    }
+                }
+
+                Surface(
+                    shape = CircleShape,
+                    color = MaterialTheme.colorScheme.secondaryContainer,
+                    contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
+                ) {
+                    Text(
+                        text = engineLabel,
+                        style = MaterialTheme.typography.labelSmall,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                    )
+                }
+            }
+
+            // Dual-Mode Content: Cover View OR Faded Scrolling Text View
+            AnimatedContent(
+                targetState = mode,
+                transitionSpec = {
+                    fadeIn(tween(M3Motion.Duration.SHORT)) togetherWith
+                        fadeOut(tween(M3Motion.Duration.SHORT))
+                },
+                label = "nowPlayingSheetMode",
+            ) { currentMode ->
+                if (currentMode == NowPlayingSheetMode.COVER) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(vertical = 8.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(14.dp),
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(210.dp)
+                                .graphicsLayer { rotationZ = cloverSpinDeg }
+                                .clip(Clover4LeafShape),
+                        ) {
+                            BookCover(
+                                coverImage = ttsState.bookCover,
+                                title = ttsState.bookTitle,
+                                author = "",
+                                isAudiobook = true,
+                                modifier = Modifier.fillMaxSize(),
+                                shape = Clover4LeafShape,
+                                contentScale = ContentScale.Crop,
+                            )
+                        }
+
+                        Column(
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
+                            Text(
+                                text = ttsState.chapterTitle.ifBlank { ttsState.bookTitle },
+                                style = MaterialTheme.typography.titleLarge,
+                                fontWeight = FontWeight.Bold,
+                                color = MaterialTheme.colorScheme.onSurface,
+                                textAlign = TextAlign.Center,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            Text(
+                                text = "${ttsState.bookTitle} · $engineLabel",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                textAlign = TextAlign.Center,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                    }
+                } else {
+                    FadedSyncedTextView(
+                        ttsState = ttsState,
+                        onSeekToSentence = onSeekToSentence,
+                    )
+                }
+            }
+
+            // Wavy scrubber
+            Slider(
+                value = displayedProgress,
+                onValueChange = { next ->
+                    isScrubbing = true
+                    scrubProgress = next
+                },
+                onValueChangeFinished = {
+                    val committed = scrubProgress
+                    isScrubbing = false
+                    onScrubFinished(committed)
+                },
+                enabled = totalSentences > 1,
+                wavyActiveTrack = true,
+                animateWave = isPlaying,
+                thumbSize = 16.dp,
+                trackHeight = 3.5.dp,
+                modifier = Modifier.fillMaxWidth(),
+            )
+
+            // Transport controls
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(18.dp, Alignment.CenterHorizontally),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Surface(
+                    onClick = onSkipPrev,
+                    enabled = ttsState.canSkipPrev,
+                    shape = CircleShape,
+                    color = MaterialTheme.colorScheme.surfaceContainerHighest.copy(
+                        alpha = if (ttsState.canSkipPrev) 1f else 0.45f,
+                    ),
+                    modifier = Modifier.size(48.dp),
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Icon(
+                            imageVector = Icons.Rounded.SkipPrevious,
+                            contentDescription = stringResource(R.string.tts_action_prev),
+                            modifier = Modifier.size(24.dp),
+                        )
+                    }
+                }
+
+                val playCorner by animateDpAsState(
+                    targetValue = if (isPlaying) 16.dp else 28.dp,
+                    animationSpec = spring(
+                        dampingRatio = 0.72f,
+                        stiffness = Spring.StiffnessMediumLow,
+                    ),
+                    label = "sheetPlayCorner",
+                )
+                Surface(
+                    onClick = onTogglePlayPause,
+                    shape = RoundedCornerShape(playCorner),
+                    color = MaterialTheme.colorScheme.primary,
+                    contentColor = MaterialTheme.colorScheme.onPrimary,
+                    modifier = Modifier.size(width = 74.dp, height = 56.dp),
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        if (isPending) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(24.dp),
+                                strokeWidth = 2.5.dp,
+                                color = MaterialTheme.colorScheme.onPrimary,
+                            )
+                        } else {
+                            Icon(
+                                imageVector = if (isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
+                                contentDescription = stringResource(
+                                    if (isPlaying) R.string.tts_action_pause else R.string.tts_action_play
+                                ),
+                                modifier = Modifier.size(30.dp),
+                            )
+                        }
+                    }
+                }
+
+                Surface(
+                    onClick = onSkipNext,
+                    enabled = ttsState.canSkipNext,
+                    shape = CircleShape,
+                    color = MaterialTheme.colorScheme.surfaceContainerHighest.copy(
+                        alpha = if (ttsState.canSkipNext) 1f else 0.45f,
+                    ),
+                    modifier = Modifier.size(48.dp),
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Icon(
+                            imageVector = Icons.Rounded.SkipNext,
+                            contentDescription = stringResource(R.string.tts_action_next),
+                            modifier = Modifier.size(24.dp),
+                        )
+                    }
+                }
+            }
+
+            // Bottom utility row: Gboard Speed Pill + Read Along CTA
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(bottom = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                GboardSpeedPill(
+                    speed = ttsState.speed,
+                    onSpeedChange = onSpeedChange,
+                )
+
+                Button(
+                    onClick = onReadAlong,
+                    shape = CircleShape,
+                    contentPadding = PaddingValues(horizontal = 18.dp, vertical = 10.dp),
+                ) {
+                    Icon(
+                        imageVector = Icons.AutoMirrored.Rounded.MenuBook,
+                        contentDescription = null,
+                        modifier = Modifier.size(18.dp),
+                    )
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text(
+                        text = stringResource(R.string.tts_read_along),
+                        style = MaterialTheme.typography.labelLarge,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun FadedSyncedTextView(
+    ttsState: TtsState,
+    onSeekToSentence: (Int) -> Unit,
+) {
+    val sentences = ttsState.speakingSentences
+    val activeIdx = ttsState.currentSentenceIndex.coerceIn(0, (sentences.size - 1).coerceAtLeast(0))
+    val listState = rememberLazyListState()
+    val sheetBg = MaterialTheme.colorScheme.surfaceContainerLow
+
+    LaunchedEffect(activeIdx, sentences.size) {
+        if (sentences.isNotEmpty() && activeIdx in sentences.indices) {
+            listState.animateScrollToItem((activeIdx - 1).coerceAtLeast(0))
+        }
+    }
+
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(276.dp),
+    ) {
+        if (sentences.isEmpty()) {
+            Box(
+                modifier = Modifier.fillMaxSize(),
+                contentAlignment = Alignment.Center,
+            ) {
+                Text(
+                    text = stringResource(R.string.tts_no_synced_text),
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+        } else {
+            LazyColumn(
+                state = listState,
+                contentPadding = PaddingValues(vertical = 32.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+                modifier = Modifier.fillMaxSize(),
+            ) {
+                itemsIndexed(sentences) { index, speakSentence ->
+                    val isActive = index == activeIdx
+                    Text(
+                        text = speakSentence.sentence,
+                        style = if (isActive) {
+                            MaterialTheme.typography.titleMedium
+                        } else {
+                            MaterialTheme.typography.bodyLarge
+                        },
+                        fontWeight = if (isActive) FontWeight.Bold else FontWeight.Normal,
+                        color = if (isActive) {
+                            MaterialTheme.colorScheme.primary
+                        } else {
+                            MaterialTheme.colorScheme.onSurface.copy(alpha = 0.42f)
+                        },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(12.dp))
+                            .clickable { onSeekToSentence(index) }
+                            .padding(horizontal = 8.dp, vertical = 4.dp),
+                    )
+                }
+            }
+        }
+
+        // Top vertical gradient fade
+        Box(
+            modifier = Modifier
+                .align(Alignment.TopCenter)
+                .fillMaxWidth()
+                .height(36.dp)
+                .background(
+                    Brush.verticalGradient(
+                        0.0f to sheetBg,
+                        1.0f to Color.Transparent,
+                    )
+                ),
+        )
+
+        // Bottom vertical gradient fade
+        Box(
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .fillMaxWidth()
+                .height(40.dp)
+                .background(
+                    Brush.verticalGradient(
+                        0.0f to Color.Transparent,
+                        1.0f to sheetBg,
+                    )
+                ),
+        )
+    }
+}

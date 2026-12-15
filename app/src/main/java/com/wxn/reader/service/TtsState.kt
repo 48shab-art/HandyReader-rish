@@ -3,6 +3,7 @@ package com.wxn.reader.service
 import com.wxn.base.bean.Locator
 import com.wxn.base.bean.SpeakSentence
 import com.wxn.base.bean.TtsFallbackPolicy
+import com.wxn.base.bean.TtsHighlightStyle
 import com.wxn.base.bean.TtsPlaybackStatus
 import java.util.Locale
 
@@ -35,6 +36,7 @@ data class TtsState(
     val geminiStylePrompt: String = "",
     val edgeVoice: String = "en-US-AriaNeural",
     val fallbackPolicy: TtsFallbackPolicy = TtsFallbackPolicy.AUTO_SWITCH_EDGE,
+    val highlightStyle: TtsHighlightStyle = TtsHighlightStyle.EXPRESSIVE_TYPE,
 
     // 播放进度
     val currentLocator: Locator? = null,
@@ -66,6 +68,7 @@ data class TtsState(
 
     // 服务状态
     val serviceStatus: TtsServiceStatus = TtsServiceStatus.IDLE,
+    val hasReaderAttached: Boolean = false,
 
     //TTS 播放时长限制
     val playSessionStartMs: Long = 0, //当前播放会话的起始时间戳(epoch ms), 0 标识未开始

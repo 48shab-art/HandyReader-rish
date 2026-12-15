@@ -156,6 +156,7 @@ abstract class TTSController(
      * 初始化TTS状态监听
      */
     private fun initTtsStateListener() {
+        ttsStateHolder.setReaderAttached(true)
         // 取消现有的监听
         ttsStateCollector?.cancel()
 
@@ -167,8 +168,28 @@ abstract class TTSController(
     }
 
 
+    fun reattachActiveTtsSession() {
+        ttsStateHolder.setReaderAttached(true)
+        val cur = ttsStateHolder.state.value
+        speakingStatus = if (cur.ttsPlayerStatus != TtsPlaybackStatus.IDLE) {
+            SpeekBookStatus(
+                speakingStatus = cur.ttsPlayerStatus,
+                readBookLocator = cur.currentLocator,
+                playSentenceIndex = cur.currentSentenceIndex,
+                highlightStyle = cur.highlightStyle,
+            )
+        } else {
+            SpeekBookStatus(highlightStyle = cur.highlightStyle)
+        }
+        initTtsStateListener()
+        refreshView()
+    }
+
     open fun clear(ownerToken: Long? = null) {
-        stopTts()
+        ttsStateHolder.setReaderAttached(false)
+        if (ttsStateHolder.state.value.ttsPlayerStatus == TtsPlaybackStatus.IDLE) {
+            stopTts()
+        }
         ttsStateCollector?.cancel()
         ttsStateCollector = null
         Logger.i("PageViewController:clear()")
@@ -186,15 +207,22 @@ abstract class TTSController(
             ttsStateHolder.resetTimerElapsed()
         }
 
-        // 播放状态变化
-        if (state.ttsPlayerStatus != speakingStatus.speakingStatus) {
-            Logger.d("TTSController::handleTtsStateChange::new ttsPlayerStatus update[${state.ttsPlayerStatus}]")
-            speakingStatus =  if (state.ttsPlayerStatus != TtsPlaybackStatus.IDLE) {
-                 speakingStatus.copy(speakingStatus = state.ttsPlayerStatus)
+        // 播放状态变化或高亮样式变化
+        val statusChanged = state.ttsPlayerStatus != speakingStatus.speakingStatus
+        val styleChanged = state.highlightStyle != speakingStatus.highlightStyle
+        if (statusChanged || styleChanged) {
+            Logger.d("TTSController::handleTtsStateChange::new ttsPlayerStatus update[${state.ttsPlayerStatus}], style=${state.highlightStyle}")
+            speakingStatus = if (state.ttsPlayerStatus != TtsPlaybackStatus.IDLE) {
+                speakingStatus.copy(
+                    speakingStatus = state.ttsPlayerStatus,
+                    highlightStyle = state.highlightStyle,
+                )
             } else {
-                SpeekBookStatus()
+                SpeekBookStatus(highlightStyle = state.highlightStyle)
             }
-            syncTtsPlayStatus(state.ttsPlayerStatus)
+            if (statusChanged) {
+                syncTtsPlayStatus(state.ttsPlayerStatus)
+            }
             refreshView()
         }
 

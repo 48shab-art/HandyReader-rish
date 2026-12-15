@@ -1,6 +1,7 @@
 package com.wxn.bookread.data.model
 
 import com.wxn.base.bean.Locator
+import com.wxn.base.bean.TtsHighlightStyle
 import com.wxn.base.bean.TtsPlaybackStatus
 
 /***
@@ -11,5 +12,6 @@ data class SpeekBookStatus(
     val speakingStatus: TtsPlaybackStatus = TtsPlaybackStatus.IDLE,
 
     val readBookLocator: Locator? = null,
-    val playSentenceIndex: Int = 0
+    val playSentenceIndex: Int = 0,
+    val highlightStyle: TtsHighlightStyle = TtsHighlightStyle.EXPRESSIVE_TYPE,
 )

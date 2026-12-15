@@ -8,8 +8,10 @@ import androidx.datastore.preferences.core.floatPreferencesKey
 import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
+import com.wxn.base.bean.PlayerButtonStyle
 import com.wxn.base.bean.TTSEngineType
 import com.wxn.base.bean.TtsFallbackPolicy
+import com.wxn.base.bean.TtsHighlightStyle
 import com.wxn.bookread.data.model.preference.TtsPreferences
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
@@ -40,6 +42,8 @@ class TtsPreferencesUtil @Inject constructor(
         val GEMINI_STYLE_PROMPT = stringPreferencesKey("gemini_style_prompt")
         val EDGE_VOICE = stringPreferencesKey("edge_voice")
         val FALLBACK_POLICY = stringPreferencesKey("tts_fallback_policy")
+        val PLAYER_BUTTON_STYLE = stringPreferencesKey("player_button_style")
+        val HIGHLIGHT_STYLE = stringPreferencesKey("tts_highlight_style")
 
         val defaultPreferences = TtsPreferences(
             localeCode = "" , //"en",
@@ -55,6 +59,8 @@ class TtsPreferencesUtil @Inject constructor(
             geminiStylePrompt = "",
             edgeVoice = TtsPreferences.DEFAULT_EDGE_VOICE,
             fallbackPolicy = TtsFallbackPolicy.AUTO_SWITCH_EDGE,
+            playerButtonStyle = PlayerButtonStyle.CLASSIC_CENTERED,
+            highlightStyle = TtsHighlightStyle.EXPRESSIVE_TYPE,
         )
     }
 
@@ -90,6 +96,8 @@ class TtsPreferencesUtil @Inject constructor(
             geminiStylePrompt = preferences[GEMINI_STYLE_PROMPT] ?: defaultPreferences.geminiStylePrompt,
             edgeVoice = preferences[EDGE_VOICE]?.takeIf { it.isNotBlank() } ?: defaultPreferences.edgeVoice,
             fallbackPolicy = TtsFallbackPolicy.fromString(preferences[FALLBACK_POLICY]),
+            playerButtonStyle = PlayerButtonStyle.fromString(preferences[PLAYER_BUTTON_STYLE]),
+            highlightStyle = TtsHighlightStyle.fromString(preferences[HIGHLIGHT_STYLE]),
         )
     }
 
@@ -108,6 +116,8 @@ class TtsPreferencesUtil @Inject constructor(
             preferences[GEMINI_STYLE_PROMPT] = newPreferences.geminiStylePrompt
             preferences[EDGE_VOICE] = newPreferences.edgeVoice
             preferences[FALLBACK_POLICY] = newPreferences.fallbackPolicy.name
+            preferences[PLAYER_BUTTON_STYLE] = newPreferences.playerButtonStyle.name
+            preferences[HIGHLIGHT_STYLE] = newPreferences.highlightStyle.name
         }
     }
 

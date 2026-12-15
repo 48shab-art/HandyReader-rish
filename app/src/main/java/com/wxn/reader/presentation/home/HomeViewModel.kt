@@ -72,10 +72,16 @@ import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import java.util.concurrent.atomic.AtomicInteger
 import javax.inject.Inject
+import androidx.annotation.OptIn
 import androidx.core.net.toUri
+import androidx.media3.common.util.UnstableApi
+import com.wxn.base.bean.TtsPlaybackStatus
 import com.wxn.reader.data.model.ThemePreferences
 import com.wxn.reader.data.source.local.GuidePrefUtil
 import com.wxn.reader.data.source.local.ThemePreferencesUtil
+import com.wxn.reader.service.TtsState
+import com.wxn.reader.service.TtsStateHolder
+import com.wxn.reader.util.TtsServiceController
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.CancellationException
 import android.database.sqlite.SQLiteFullException
@@ -108,8 +114,88 @@ class HomeViewModel
     private val reviewPromptManager: com.wxn.reader.domain.ReviewPromptManager,
     private val reviewPrefsUtil: com.wxn.reader.data.source.local.ReviewPrefsUtil,
     private val contentHashCalculator: ContentHashCalculator,
+    private val ttsStateHolder: TtsStateHolder,
+    private val ttsServiceController: TtsServiceController,
     application: Application,
 ) : AndroidViewModel(application) {
+
+    val ttsState: StateFlow<TtsState> = ttsStateHolder.state
+
+    @OptIn(UnstableApi::class)
+    fun toggleTtsPlayPause() {
+        val st = ttsStateHolder.state.value
+        if (st.ttsPlayerStatus.isPlaying) {
+            ttsServiceController.pause(context)
+        } else if (st.ttsPlayerStatus == TtsPlaybackStatus.PAUSED) {
+            ttsServiceController.resume(context)
+        }
+    }
+
+    @OptIn(UnstableApi::class)
+    fun stopTtsFromMiniBar() {
+        ttsServiceController.stop(context)
+    }
+
+    @OptIn(UnstableApi::class)
+    fun skipNextTts() {
+        ttsServiceController.skipToNextUtterance(context)
+    }
+
+    @OptIn(UnstableApi::class)
+    fun skipPrevTts() {
+        ttsServiceController.skipToPreviousUtterance(context)
+    }
+
+    @OptIn(UnstableApi::class)
+    fun setTtsSpeed(speed: Float) {
+        val clamped = (kotlin.math.round(speed * 100f) / 100f)
+            .coerceIn(com.wxn.reader.util.tts.TtsNavigator.TTS_MIN_SPEED, com.wxn.reader.util.tts.TtsNavigator.TTS_MAX_SPEED)
+        ttsServiceController.setSpeed(context, clamped)
+    }
+
+    @OptIn(UnstableApi::class)
+    fun seekTtsToProgress(progress: Float) {
+        ttsServiceController.seekToProgress(context, progress.coerceIn(0f, 1f))
+    }
+
+    @OptIn(UnstableApi::class)
+    fun seekTtsToSentence(sentenceIndex: Int) {
+        ttsServiceController.seekToSentence(context, sentenceIndex)
+    }
+
+    fun openReadAlongBook(onRouteReady: (String) -> Unit) {
+        val st = ttsStateHolder.state.value
+        if (st.bookId <= 0L) return
+        viewModelScope.launchIO {
+            val resolvedBook = getBookByIdUseCase(st.bookId) ?: _books.value.firstOrNull { it.id == st.bookId }
+            val route = if (resolvedBook != null) {
+                buildReaderRoute(
+                    bookId = resolvedBook.id,
+                    fileType = resolvedBook.fileType,
+                    filePath = resolvedBook.filePath,
+                    coverImage = resolvedBook.coverImage,
+                    title = resolvedBook.title,
+                    author = resolvedBook.author,
+                )
+            } else if (!st.bookUri.isNullOrBlank()) {
+                buildReaderRoute(
+                    bookId = st.bookId,
+                    fileType = st.bookFileType,
+                    filePath = st.bookUri,
+                    coverImage = st.bookCover,
+                    title = st.bookTitle,
+                    author = null,
+                )
+            } else {
+                ""
+            }
+            if (route.isNotEmpty()) {
+                withContext(Dispatchers.Main) {
+                    onRouteReady(route)
+                }
+            }
+        }
+    }
 
     private val context: Context
         get() = getApplication<Application>().applicationContext

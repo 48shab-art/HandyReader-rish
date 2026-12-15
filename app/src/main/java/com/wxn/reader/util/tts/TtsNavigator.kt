@@ -138,6 +138,7 @@ class TtsNavigator(
     // and `speech` keeps only the last one assigned - orphaning the other so shutdown() can never
     // release it, leaving the engine process bound forever. Hold this across the check + creation.
     private val engineInitMutex = Mutex()
+    private val cloudSwitchMutex = Mutex()
 
     private val engineInitDeferredRef = AtomicReference(CompletableDeferred<Unit>())
 
@@ -485,10 +486,16 @@ class TtsNavigator(
         resetShutdownTimer()
         if (isCloudEngineActive()) {
             scope.launchIO {
-                withState {
-                    replaceSentences(sentences, startSentenceIndex)
+                cloudSwitchMutex.withLock {
+                    withState {
+                        replaceSentences(sentences, startSentenceIndex)
+                    }
+                    try {
+                        cloudEngine?.setSentences(sentences, startSentenceIndex)
+                    } catch (t: Throwable) {
+                        Logger.e("TtsNavigator: cloudEngine.setSentences failed: ${t.message}", t)
+                    }
                 }
-                cloudEngine?.setSentences(sentences, startSentenceIndex)
             }
             return
         }
@@ -510,7 +517,16 @@ class TtsNavigator(
         if (isCloudEngineActive()) {
             playJob?.cancel()
             playJob = null
-            cloudEngine?.play()
+            scope.launchIO {
+                cloudSwitchMutex.withLock {
+                    try {
+                        cloudEngine?.play()
+                    } catch (t: Throwable) {
+                        Logger.e("TtsNavigator: cloudEngine.play failed: ${t.message}", t)
+                        callback?.onError(t.message ?: "Cloud TTS failed", false, false)
+                    }
+                }
+            }
             return
         }
         playJob?.cancel()
@@ -929,72 +945,86 @@ class TtsNavigator(
 
         if (isCloud) {
             scope.launchIO {
-                if (isShutdown) return@launchIO
-                playJob?.cancel()
-                playJob = null
-                val oldSpeech = speech
-                speech = null
-                oldSpeech?.shutdown(null)
+                cloudSwitchMutex.withLock {
+                    try {
+                        if (isShutdown) return@withLock
+                        playJob?.cancel()
+                        playJob = null
+                        val oldSpeech = speech
+                        speech = null
+                        runCatching { oldSpeech?.shutdown(null) }
 
-                val resolvedConfig = cloudConfig ?: CloudTtsAudioEngine.Config(
-                    engineType = TTSEngineType.fromCode(engineType),
-                    speed = validSpeed,
-                    geminiApiKey = "",
-                    geminiModel = "gemini-3.8-flash-tts",
-                    geminiVoice = "Kore",
-                    geminiStylePrompt = "",
-                    edgeVoice = "en-US-AriaNeural",
-                )
-
-                if (engineType == TTSEngineType.GEMINI.engineCode && resolvedConfig.geminiApiKey.isBlank()) {
-                    val firstChapter = curSentences.firstOrNull()?.locator?.chapterIndex
-                    val isOfflineReady = resolvedConfig.bookId > 0L && firstChapter != null &&
-                        offlineRepo?.isChapterDownloaded(resolvedConfig.bookId, firstChapter) == true
-                    if (!isOfflineReady) {
-                        cloudEngine?.stop()
-                        callback?.onError(
-                            message = "Gemini API key is missing. Add it in TTS Settings.",
-                            isApiKeyMissing = true,
-                            isNetworkIssue = false,
+                        val resolvedConfig = cloudConfig ?: CloudTtsAudioEngine.Config(
+                            engineType = TTSEngineType.fromCode(engineType),
+                            speed = validSpeed,
+                            geminiApiKey = "",
+                            geminiModel = "gemini-3.8-flash-tts",
+                            geminiVoice = "Kore",
+                            geminiStylePrompt = "",
+                            edgeVoice = "en-US-AriaNeural",
                         )
+
+                        if (engineType == TTSEngineType.GEMINI.engineCode && resolvedConfig.geminiApiKey.isBlank()) {
+                            val firstChapter = curSentences.firstOrNull()?.locator?.chapterIndex
+                            val isOfflineReady = resolvedConfig.bookId > 0L && firstChapter != null &&
+                                offlineRepo?.isChapterDownloaded(resolvedConfig.bookId, firstChapter) == true
+                            if (!isOfflineReady) {
+                                runCatching { cloudEngine?.stop() }
+                                callback?.onError(
+                                    message = "Gemini API key is missing. Add it in TTS Settings.",
+                                    isApiKeyMissing = true,
+                                    isNetworkIssue = false,
+                                )
+                                onInit(TtsEngineStatus.FAILED)
+                                return@withLock
+                            }
+                        }
+
+                        val engine = cloudEngine ?: CloudTtsAudioEngine(
+                            chunkCache = chunkCache,
+                            offlineRepo = offlineRepo,
+                            resumeStore = resumeStore,
+                        ).also { cloudEngine = it }
+                        engine.setListener(cloudListener)
+                        // Pause active playback cleanly before swapping engine config
+                        if (engine.isPlaying()) {
+                            engine.pause()
+                        }
+                        engine.updateConfig(resolvedConfig)
+                        val (sentencesSnapshot, startIdxSnapshot) = withState {
+                            curSentences.toList() to speechSentenceIndex
+                        }
+                        val savedResume = if (resolvedConfig.bookId > 0L) resumeStore?.get(resolvedConfig.bookId) else null
+                        val chapterIdx = sentencesSnapshot.firstOrNull()?.locator?.chapterIndex
+                        val shouldResumeExact = savedResume != null &&
+                            chapterIdx != null &&
+                            savedResume.chapterIndex == chapterIdx &&
+                            kotlin.math.abs(savedResume.sentenceIndex - startIdxSnapshot) <= 6
+                        if (shouldResumeExact && savedResume != null) {
+                            engine.setSentences(
+                                sentences = sentencesSnapshot,
+                                startSentenceIndex = savedResume.sentenceIndex,
+                                resumeChunkIndex = savedResume.chunkIndex,
+                                resumePositionMs = savedResume.currentPositionMs,
+                            )
+                        } else {
+                            engine.setSentences(sentencesSnapshot, startIdxSnapshot)
+                        }
+                        onInit(if (isShutdown) TtsEngineStatus.FAILED else TtsEngineStatus.READY)
+                    } catch (ce: CancellationException) {
+                        throw ce
+                    } catch (t: Throwable) {
+                        Logger.e("TtsNavigator: cloud setEngineInfo failed: ${t.message}", t)
+                        callback?.onError("Failed to initialize TTS engine: ${t.message ?: "Unknown error"}", false, false)
                         onInit(TtsEngineStatus.FAILED)
-                        return@launchIO
                     }
                 }
-
-                val engine = cloudEngine ?: CloudTtsAudioEngine(
-                    chunkCache = chunkCache,
-                    offlineRepo = offlineRepo,
-                    resumeStore = resumeStore,
-                ).also { cloudEngine = it }
-                engine.setListener(cloudListener)
-                engine.updateConfig(resolvedConfig)
-                val (sentencesSnapshot, startIdxSnapshot) = withState {
-                    curSentences.toList() to speechSentenceIndex
-                }
-                val savedResume = if (resolvedConfig.bookId > 0L) resumeStore?.get(resolvedConfig.bookId) else null
-                val chapterIdx = sentencesSnapshot.firstOrNull()?.locator?.chapterIndex
-                val shouldResumeExact = savedResume != null &&
-                    chapterIdx != null &&
-                    savedResume.chapterIndex == chapterIdx &&
-                    kotlin.math.abs(savedResume.sentenceIndex - startIdxSnapshot) <= 6
-                if (shouldResumeExact && savedResume != null) {
-                    engine.setSentences(
-                        sentences = sentencesSnapshot,
-                        startSentenceIndex = savedResume.sentenceIndex,
-                        resumeChunkIndex = savedResume.chunkIndex,
-                        resumePositionMs = savedResume.currentPositionMs,
-                    )
-                } else {
-                    engine.setSentences(sentencesSnapshot, startIdxSnapshot)
-                }
-                onInit(if (isShutdown) TtsEngineStatus.FAILED else TtsEngineStatus.READY)
             }
             return
         }
 
         // Switching to System / Sherpa: stop cloud engine cleanly
-        cloudEngine?.stop()
+        runCatching { cloudEngine?.stop() }
 
         scope.launchIO {  //切换到协程中执行
             if (isShutdown) return@launchIO
@@ -1195,7 +1225,16 @@ class TtsNavigator(
         Logger.i("TtsNavigator::resume: playSentenceIndex=$playSentenceIndex, speechSentenceIndex=$speechSentenceIndex")
         if (isCloudEngineActive()) {
             cancelShutdownTimer()
-            cloudEngine?.play()
+            scope.launchIO {
+                cloudSwitchMutex.withLock {
+                    try {
+                        cloudEngine?.play()
+                    } catch (t: Throwable) {
+                        Logger.e("TtsNavigator: cloudEngine.resume failed: ${t.message}", t)
+                        callback?.onError(t.message ?: "Cloud TTS resume failed", false, false)
+                    }
+                }
+            }
             return
         }
         if (playSentenceIndex > speechSentenceIndex) {

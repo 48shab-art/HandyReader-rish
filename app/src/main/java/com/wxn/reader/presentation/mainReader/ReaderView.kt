@@ -89,6 +89,7 @@ import com.wxn.base.util.ToastUtil
 import com.wxn.base.util.launchIO
 import com.wxn.bookread.ui.AutoReadTouchListener
 import com.wxn.bookread.ui.PageView
+import com.wxn.bookread.ui.RenderResources
 import com.wxn.bookread.ui.TextPageFactory
 import com.wxn.reader.R
 import com.wxn.reader.data.dto.FileType
@@ -272,6 +273,11 @@ fun ReaderView(
     }
 
     if (appPreferences != null) {
+        val ttsThemePrimaryArgb = MaterialTheme.colorScheme.primary.toArgb()
+        val ttsThemeSecondaryContainerArgb = MaterialTheme.colorScheme.secondaryContainer.toArgb()
+        androidx.compose.runtime.SideEffect {
+            RenderResources.updateTtsThemeColors(ttsThemePrimaryArgb, ttsThemeSecondaryContainerArgb)
+        }
         Box(
             modifier = Modifier
                 .fillMaxSize()
@@ -457,6 +463,7 @@ fun ReaderView(
                 viewModel = viewModel,
                 areToolbarsVisible = areToolbarsVisible,
                 bottomClearance = floatingMenuBottomClearance,
+                pageBackgroundColor = readerPageBgColor,
                 ttsPlayStatus = ttsPlayStatus,
                 speed = ttsSpeed,
                 pitch = ttsPitch,

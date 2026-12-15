@@ -13,12 +13,15 @@ import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.calculateEndPadding
 import androidx.compose.foundation.layout.calculateStartPadding
+import androidx.compose.foundation.layout.displayCutout
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBars
+import androidx.compose.foundation.layout.union
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.shape.CircleShape
@@ -45,29 +48,39 @@ import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.wxn.reader.R
 import com.wxn.reader.navigation.LocalNavController
 import com.wxn.reader.navigation.Screens
+import com.wxn.reader.presentation.home.components.TopHeaderScrollFade
 
 @Composable
-fun HomeMinePanel(innerPadding: PaddingValues, viewModel: HomeViewModel) {
+fun HomeMinePanel(
+    innerPadding: PaddingValues,
+    viewModel: HomeViewModel,
+    extraBottomPadding: Dp = 0.dp,
+) {
     val navController = LocalNavController.current
     val layoutDirection = LocalLayoutDirection.current
     val navBarBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
+    val statusBarTop = WindowInsets.statusBars.union(WindowInsets.displayCutout)
+        .asPaddingValues().calculateTopPadding()
+    val headerTop = innerPadding.calculateTopPadding().coerceAtLeast(statusBarTop + 64.dp)
     val bottomContentPadding = (innerPadding.calculateBottomPadding() + 16.dp)
-        .coerceAtLeast(110.dp + navBarBottom)
+        .coerceAtLeast(110.dp + navBarBottom) + extraBottomPadding
 
-    LazyColumn(
-        modifier = Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(
-            start = innerPadding.calculateStartPadding(layoutDirection) + 16.dp,
-            top = innerPadding.calculateTopPadding() + 12.dp,
-            end = innerPadding.calculateEndPadding(layoutDirection) + 16.dp,
-            bottom = bottomContentPadding,
-        ),
-        verticalArrangement = Arrangement.spacedBy(16.dp),
-    ) {
+    Box(modifier = Modifier.fillMaxSize()) {
+        LazyColumn(
+            modifier = Modifier.fillMaxSize(),
+            contentPadding = PaddingValues(
+                start = innerPadding.calculateStartPadding(layoutDirection) + 16.dp,
+                top = headerTop + 16.dp,
+                end = innerPadding.calculateEndPadding(layoutDirection) + 16.dp,
+                bottom = bottomContentPadding,
+            ),
+            verticalArrangement = Arrangement.spacedBy(16.dp),
+        ) {
         item {
             MineBrandHeaderCard()
         }
@@ -128,6 +141,12 @@ fun HomeMinePanel(innerPadding: PaddingValues, viewModel: HomeViewModel) {
                 ),
             )
         }
+        }
+
+        TopHeaderScrollFade(
+            fadeHeight = headerTop + 26.dp,
+            modifier = Modifier.align(Alignment.TopCenter),
+        )
     }
 }
 

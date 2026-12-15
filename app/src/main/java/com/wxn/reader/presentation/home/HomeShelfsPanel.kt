@@ -11,20 +11,27 @@ import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.calculateEndPadding
 import androidx.compose.foundation.layout.calculateStartPadding
+import androidx.compose.foundation.layout.displayCutout
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.statusBars
+import androidx.compose.foundation.layout.union
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.PagerState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
@@ -39,6 +46,7 @@ import com.wxn.reader.navigation.buildReaderRoute
 import com.wxn.reader.presentation.bookDetails.components.EditMetadataModal
 import com.wxn.reader.presentation.home.components.GridLayout
 import com.wxn.reader.presentation.home.components.ListLayout
+import com.wxn.reader.presentation.home.components.TopHeaderScrollFade
 import com.wxn.reader.presentation.sharedComponents.Shelves
 import com.wxn.reader.presentation.sharedComponents.dialogs.AddShelfDialog
 
@@ -47,7 +55,8 @@ import com.wxn.reader.presentation.sharedComponents.dialogs.AddShelfDialog
 fun HomeShelfsPanel(
     innerPadding: PaddingValues,
     pagerState: PagerState,
-    viewModel: HomeViewModel
+    viewModel: HomeViewModel,
+    extraBottomPadding: Dp = 0.dp,
 ) {
     var selectedTab by viewModel.selectedTab
     val shelves by viewModel.shelves.collectAsStateWithLifecycle()
@@ -62,51 +71,72 @@ fun HomeShelfsPanel(
 
     if (appPreferences != null) {
         val layoutDirection = LocalLayoutDirection.current
+        val density = LocalDensity.current
         val navBarBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
+        val statusBarTop = WindowInsets.statusBars.union(WindowInsets.displayCutout)
+            .asPaddingValues().calculateTopPadding()
+        val headerTop = innerPadding.calculateTopPadding().coerceAtLeast(statusBarTop + 64.dp)
         val bottomInsetPadding = innerPadding.calculateBottomPadding()
-            .coerceAtLeast(110.dp + navBarBottom)
-        Column(
+            .coerceAtLeast(110.dp + navBarBottom) + extraBottomPadding
+        var shelvesHeightPx by remember { mutableIntStateOf(0) }
+        val shelvesHeightDp = if (shelvesHeightPx > 0) {
+            with(density) { shelvesHeightPx.toDp() }
+        } else {
+            52.dp
+        }
+        val contentTopPadding = headerTop + shelvesHeightDp
+
+        Box(
             modifier = Modifier
                 .fillMaxSize()
                 .padding(
                     start = innerPadding.calculateStartPadding(layoutDirection),
-                    top = innerPadding.calculateTopPadding(),
                     end = innerPadding.calculateEndPadding(layoutDirection),
                 )
         ) {
-            Shelves(
-                appPreferences = appPreferences!!,
-                shelves = shelves,
-                selectedTab = selectedTab,
-                onTabSelected = { index ->
-                    selectedTab = index
-                },
-                onShowAddShelfDialog = {
-                    viewModel.clearBookSelection()
-                    showAddShelfDialog = true
-                }
-            )
             val isAddingBook by viewModel.isAddingBooks.collectAsState()
             HorizontalPager(
                 userScrollEnabled = !isAddingBook,
                 state = pagerState,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .weight(1f)
+                modifier = Modifier.fillMaxSize()
             ) { index ->
                 Logger.d("HomeScreen:index=$index")
                 Box(modifier = Modifier.fillMaxSize()) {
-                    Column {
-                        when (index) {
-                            else -> {
-                                HomeMainPanel(
-                                    viewModel = viewModel,
-                                    bottomPadding = bottomInsetPadding,
-                                )
-                            }
+                    when (index) {
+                        else -> {
+                            HomeMainPanel(
+                                viewModel = viewModel,
+                                topPadding = contentTopPadding,
+                                bottomPadding = bottomInsetPadding,
+                            )
                         }
                     }
                 }
+            }
+
+            TopHeaderScrollFade(
+                fadeHeight = contentTopPadding + 26.dp,
+                modifier = Modifier.align(Alignment.TopCenter),
+            )
+
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(top = headerTop)
+                    .onSizeChanged { shelvesHeightPx = it.height }
+            ) {
+                Shelves(
+                    appPreferences = appPreferences!!,
+                    shelves = shelves,
+                    selectedTab = selectedTab,
+                    onTabSelected = { index ->
+                        selectedTab = index
+                    },
+                    onShowAddShelfDialog = {
+                        viewModel.clearBookSelection()
+                        showAddShelfDialog = true
+                    }
+                )
             }
         }
 
@@ -148,6 +178,7 @@ fun HomeShelfsPanel(
 @Composable
 fun HomeMainPanel(
     viewModel: HomeViewModel,
+    topPadding: Dp = 0.dp,
     bottomPadding: Dp = 0.dp,
 ) {
     val appPreferences by viewModel.appPreferences.collectAsStateWithLifecycle()
@@ -208,6 +239,7 @@ fun HomeMainPanel(
                     isLoading = isAddingBooks,
                     appPreferences = appPreferences!!,
                     openBook = ::openBook,
+                    topPadding = topPadding,
                     bottomPadding = bottomPadding,
                 )
             }
@@ -228,6 +260,7 @@ fun HomeMainPanel(
                     isLoading = isAddingBooks,
                     appPreferences = appPreferences!!,
                     openBook = ::openBook,
+                    topPadding = topPadding,
                     bottomPadding = bottomPadding,
                 )
             }

@@ -69,6 +69,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -81,6 +82,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.DpOffset
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -95,6 +97,27 @@ import com.wxn.reader.presentation.sharedComponents.dialogs.DeleteShelfDialog
 import com.wxn.reader.util.ImageUtils
 import com.wxn.reader.util.PermissionHandler
 import java.io.File
+
+@Composable
+fun TopHeaderScrollFade(
+    fadeHeight: Dp,
+    modifier: Modifier = Modifier,
+) {
+    val bgColor = MaterialTheme.colorScheme.background
+    Box(
+        modifier = modifier
+            .fillMaxWidth()
+            .height(fadeHeight)
+            .background(
+                brush = Brush.verticalGradient(
+                    0.0f to bgColor,
+                    0.62f to bgColor.copy(alpha = 0.94f),
+                    0.84f to bgColor.copy(alpha = 0.56f),
+                    1.0f to Color.Transparent,
+                )
+            )
+    )
+}
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable

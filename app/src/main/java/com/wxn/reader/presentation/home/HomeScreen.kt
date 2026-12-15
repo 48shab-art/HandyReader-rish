@@ -93,6 +93,7 @@ import androidx.compose.ui.window.PopupProperties
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import coil3.compose.rememberAsyncImagePainter
+import com.wxn.base.bean.TtsPlaybackStatus
 import com.wxn.base.util.ToastUtil
 import com.wxn.reader.R
 import com.wxn.reader.navigation.LocalNavController
@@ -114,6 +115,7 @@ import com.wxn.reader.presentation.home.components.SeamlessSplitHeaderRow
 import com.wxn.reader.presentation.home.components.ImportOverlay
 import com.wxn.reader.presentation.home.components.LibraryFabSpeedDialMenu
 import com.wxn.reader.presentation.home.components.LibraryInlineAddFab
+import com.wxn.reader.presentation.home.components.MiniNowPlayingBar
 import com.wxn.reader.presentation.home.overview.HomeOverviewPanel
 import com.wxn.reader.presentation.home.states.ImportProgressState
 import com.wxn.reader.ui.theme.M3Motion
@@ -520,13 +522,27 @@ fun HomeScreen(
         var pillBoundsInRoot by remember { mutableStateOf(Rect.Zero) }
         var libraryTabBoundsInRoot by remember { mutableStateOf(Rect.Zero) }
         var bottomBarHeightPx by remember { mutableIntStateOf(0) }
+        var miniBarHeightPx by remember { mutableIntStateOf(0) }
         val density = LocalDensity.current
+        val ttsState by viewModel.ttsState.collectAsStateWithLifecycle()
+        val isMiniBarVisible = !selectionMode &&
+            selectedTabRow in 0..2 &&
+            ttsState.ttsPlayerStatus != TtsPlaybackStatus.IDLE &&
+            ttsState.bookTitle.isNotBlank()
         val bottomBarHeightDp = with(density) { bottomBarHeightPx.toDp() }
-        val floatingBottomClearance = if (bottomBarHeightDp > 0.dp) {
-            bottomBarHeightDp + 8.dp
+        val miniBarHeightDp = if (isMiniBarVisible && miniBarHeightPx > 0) {
+            with(density) { miniBarHeightPx.toDp() } + 8.dp
+        } else if (isMiniBarVisible) {
+            74.dp
         } else {
-            108.dp
+            0.dp
         }
+        val floatingBottomClearance = if (bottomBarHeightDp > 0.dp) {
+            bottomBarHeightDp + 4.dp
+        } else {
+            104.dp
+        }
+        val overlayAboveMiniBarClearance = floatingBottomClearance + miniBarHeightDp
 
         Box(
             modifier = Modifier
@@ -767,10 +783,20 @@ fun HomeScreen(
                                         onNavigateToStatistics = {
                                             navController.navigate(Screens.StatisticsScreen.route)
                                         },
+                                        extraBottomPadding = miniBarHeightDp,
                                     )
                                 }
-                                1 -> HomeShelfsPanel(innerPadding, pagerState, viewModel)
-                                2 -> HomeMinePanel(innerPadding, viewModel)
+                                1 -> HomeShelfsPanel(
+                                    innerPadding = innerPadding,
+                                    pagerState = pagerState,
+                                    viewModel = viewModel,
+                                    extraBottomPadding = miniBarHeightDp,
+                                )
+                                2 -> HomeMinePanel(
+                                    innerPadding = innerPadding,
+                                    viewModel = viewModel,
+                                    extraBottomPadding = miniBarHeightDp,
+                                )
                             }
                         }
                     }
@@ -799,12 +825,39 @@ fun HomeScreen(
                 }
             }
 
+            // 4-Leaf Clover Docked Mini-Bar & Dual-Mode Pull-Up Sheet (Home, Library & Mine)
+            AnimatedVisibility(
+                visible = isMiniBarVisible,
+                enter = fadeIn(tween(220)) + slideInVertically(tween(240)) { it / 2 },
+                exit = fadeOut(tween(180)) + slideOutVertically(tween(180)) { it / 2 },
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .padding(start = 16.dp, end = 16.dp, bottom = floatingBottomClearance)
+                    .onSizeChanged { miniBarHeightPx = it.height },
+            ) {
+                MiniNowPlayingBar(
+                    ttsState = ttsState,
+                    onTogglePlayPause = { viewModel.toggleTtsPlayPause() },
+                    onClose = { viewModel.stopTtsFromMiniBar() },
+                    onSkipPrev = { viewModel.skipPrevTts() },
+                    onSkipNext = { viewModel.skipNextTts() },
+                    onSpeedChange = { viewModel.setTtsSpeed(it) },
+                    onScrubFinished = { viewModel.seekTtsToProgress(it) },
+                    onSeekToSentence = { viewModel.seekTtsToSentence(it) },
+                    onReadAlong = {
+                        viewModel.openReadAlongBook { route ->
+                            navController.navigate(route)
+                        }
+                    },
+                )
+            }
+
             //单本书籍导入时，snackbar显示加载状态
             SnackbarHost(
                 hostState = snackbarHostState,
                 modifier = Modifier
                     .align(Alignment.BottomCenter)
-                    .padding(bottom = floatingBottomClearance) // 悬浮胶囊高度 + 间距
+                    .padding(bottom = overlayAboveMiniBarClearance) // 悬浮胶囊高度 + 间距
             ) { data ->
                 Snackbar(
                     action = {
@@ -824,6 +877,7 @@ fun HomeScreen(
                 !selectionMode &&
                 !fabExpanded &&
                 !showLibraryOptionsModal &&
+                !isMiniBarVisible &&
                 selectedTabRow >= 0 &&
                 pillBoundsInRoot != Rect.Zero &&
                 libraryTabBoundsInRoot != Rect.Zero &&
@@ -903,14 +957,14 @@ fun HomeScreen(
                     },
                     modifier = Modifier
                         .align(Alignment.BottomEnd)
-                        .padding(end = 16.dp, bottom = floatingBottomClearance + fabOffset),
+                        .padding(end = 16.dp, bottom = overlayAboveMiniBarClearance + fabOffset),
                 )
 
                 if (shouldShowGuide || guideFading) {
                     FabGuideTooltip(
                         alpha = guideAlpha,
                         interactive = guideActive,
-                        bottomOffset = floatingBottomClearance,
+                        bottomOffset = overlayAboveMiniBarClearance,
                         onDismiss = { guideFading = true },
                     )
                 }
