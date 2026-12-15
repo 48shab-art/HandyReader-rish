@@ -89,7 +89,7 @@ class TtsVoicePreviewPlayer @Inject constructor(
                     if (apiKey.isBlank()) {
                         throw TtsSynthesisException(
                             userMessage = "Add a Gemini API key to preview Gemini voices.",
-                            isApiKeyMissing = true,
+                            isApiKeyIssue = true,
                         )
                     }
                     val clipText = TtsVoiceCatalog.sampleLineForGeminiVoice(voice)

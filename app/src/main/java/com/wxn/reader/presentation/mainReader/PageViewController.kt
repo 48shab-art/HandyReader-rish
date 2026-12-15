@@ -1241,10 +1241,10 @@ class PageViewController @OptIn(UnstableApi::class)
 
     @OptIn(UnstableApi::class)
     override fun onTapParagraphForTts(chapterIndex: Int, paragraphIndex: Int): Boolean {
-        val status = ttsController.speakingStatus.speakingStatus
+        val status = speakingStatus.speakingStatus
         if (status == TtsPlaybackStatus.IDLE) return false
         if (ttsStateHolder.state.value.currentChapterIndex != chapterIndex) return false
-        ttsController.seekToParagraph(paragraphIndex)
+        seekToParagraph(paragraphIndex)
         return true
     }
 

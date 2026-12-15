@@ -1822,9 +1822,9 @@ private fun VoiceOptionRow(
     title: String,
     subtitle: String,
     selected: Boolean,
-    isPlayingPreview: Boolean,
-    isLoadingPreview: Boolean,
-    onTogglePreview: () -> Unit,
+    isPlayingPreview: Boolean = false,
+    isLoadingPreview: Boolean = false,
+    onTogglePreview: (() -> Unit)? = null,
     onClick: () -> Unit,
 ) {
     Surface(
@@ -1869,37 +1869,39 @@ private fun VoiceOptionRow(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                Surface(
-                    onClick = onTogglePreview,
-                    shape = CircleShape,
-                    color = if (isPlayingPreview) {
-                        MaterialTheme.colorScheme.primary
-                    } else {
-                        MaterialTheme.colorScheme.surfaceContainerHighest
-                    },
-                    contentColor = if (isPlayingPreview) {
-                        MaterialTheme.colorScheme.onPrimary
-                    } else {
-                        MaterialTheme.colorScheme.primary
-                    },
-                    modifier = Modifier.size(32.dp),
-                ) {
-                    Box(contentAlignment = Alignment.Center) {
-                        when {
-                            isLoadingPreview -> CircularProgressIndicator(
-                                strokeWidth = 2.dp,
-                                modifier = Modifier.size(16.dp),
-                            )
-                            isPlayingPreview -> Icon(
-                                imageVector = Icons.Rounded.Stop,
-                                contentDescription = stringResource(R.string.tts_voice_stop_preview_cd),
-                                modifier = Modifier.size(16.dp),
-                            )
-                            else -> Icon(
-                                imageVector = Icons.Rounded.PlayArrow,
-                                contentDescription = stringResource(R.string.tts_voice_preview_cd),
-                                modifier = Modifier.size(18.dp),
-                            )
+                if (onTogglePreview != null) {
+                    Surface(
+                        onClick = onTogglePreview,
+                        shape = CircleShape,
+                        color = if (isPlayingPreview) {
+                            MaterialTheme.colorScheme.primary
+                        } else {
+                            MaterialTheme.colorScheme.surfaceContainerHighest
+                        },
+                        contentColor = if (isPlayingPreview) {
+                            MaterialTheme.colorScheme.onPrimary
+                        } else {
+                            MaterialTheme.colorScheme.primary
+                        },
+                        modifier = Modifier.size(32.dp),
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            when {
+                                isLoadingPreview -> CircularProgressIndicator(
+                                    strokeWidth = 2.dp,
+                                    modifier = Modifier.size(16.dp),
+                                )
+                                isPlayingPreview -> Icon(
+                                    imageVector = Icons.Rounded.Stop,
+                                    contentDescription = stringResource(R.string.tts_voice_stop_preview_cd),
+                                    modifier = Modifier.size(16.dp),
+                                )
+                                else -> Icon(
+                                    imageVector = Icons.Rounded.PlayArrow,
+                                    contentDescription = stringResource(R.string.tts_voice_preview_cd),
+                                    modifier = Modifier.size(18.dp),
+                                )
+                            }
                         }
                     }
                 }
