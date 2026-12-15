@@ -1109,7 +1109,7 @@ private fun ReaderOverlayEdgeFades(
         .asPaddingValues()
         .calculateBottomPadding()
 
-    val topFadeHeight = (topSafeInset + 86.dp).coerceAtLeast(116.dp)
+    val topFadeHeight = (topSafeInset + 98.dp).coerceAtLeast(128.dp)
     val bottomFadeHeight = (bottomSafeInset + 150.dp).coerceAtLeast(168.dp)
 
     Box(modifier = Modifier.fillMaxSize()) {
@@ -1120,9 +1120,9 @@ private fun ReaderOverlayEdgeFades(
                 .height(topFadeHeight)
                 .background(
                     brush = Brush.verticalGradient(
-                        0.0f to pageBackgroundColor.copy(alpha = 0.95f),
-                        0.50f to pageBackgroundColor.copy(alpha = 0.82f),
-                        0.80f to pageBackgroundColor.copy(alpha = 0.36f),
+                        0.0f to pageBackgroundColor.copy(alpha = 0.98f),
+                        0.65f to pageBackgroundColor.copy(alpha = 0.98f),
+                        0.85f to pageBackgroundColor.copy(alpha = 0.44f),
                         1.0f to pageBackgroundColor.copy(alpha = 0f),
                     )
                 )

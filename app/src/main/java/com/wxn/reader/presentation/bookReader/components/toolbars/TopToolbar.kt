@@ -88,7 +88,7 @@ fun TopToolbar(
             shape = CircleShape,
             color = MaterialTheme.colorScheme.surfaceContainerHigh,
             contentColor = MaterialTheme.colorScheme.onSurface,
-            tonalElevation = 4.dp,
+            tonalElevation = 0.dp,
             shadowElevation = 6.dp,
             border = BorderStroke(1.dp, borderColor),
             modifier = Modifier.size(44.dp),
@@ -132,7 +132,7 @@ fun TopToolbar(
         Surface(
             shape = CircleShape,
             color = MaterialTheme.colorScheme.surfaceContainerHigh,
-            tonalElevation = 4.dp,
+            tonalElevation = 0.dp,
             shadowElevation = 6.dp,
             border = BorderStroke(1.dp, borderColor),
         ) {
@@ -168,12 +168,12 @@ fun TopToolbar(
                     onClick = bookmark,
                     shape = CircleShape,
                     color = if (isBookmarked) {
-                        MaterialTheme.colorScheme.primaryContainer
+                        MaterialTheme.colorScheme.primary
                     } else {
                         Color.Transparent
                     },
                     contentColor = if (isBookmarked) {
-                        MaterialTheme.colorScheme.onPrimaryContainer
+                        MaterialTheme.colorScheme.onPrimary
                     } else {
                         MaterialTheme.colorScheme.onSurfaceVariant
                     },

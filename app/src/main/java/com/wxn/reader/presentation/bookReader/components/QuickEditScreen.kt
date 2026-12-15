@@ -3,9 +3,15 @@ package com.wxn.reader.presentation.bookReader.components
 import android.app.Activity
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.AnimatedVisibilityScope
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.BorderStroke
@@ -69,6 +75,7 @@ import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.TextFieldValue
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -81,6 +88,7 @@ import com.wxn.reader.ui.theme.ExpressiveLoadingIndicator
 import com.wxn.reader.ui.theme.M3Motion
 import com.wxn.reader.util.ShareQuoteCardUtil
 import com.wxn.reader.util.consumeClick
+import kotlinx.coroutines.delay
 
 @Composable
 fun QuickEditScreen(
@@ -89,24 +97,36 @@ fun QuickEditScreen(
     onSave: (String) -> Unit,
     onDismiss: () -> Unit,
 ) {
+    var cachedState by remember { mutableStateOf(state) }
+    if (state.isVisible) {
+        cachedState = state
+    }
+    LaunchedEffect(state.isVisible) {
+        if (!state.isVisible && cachedState.isVisible) {
+            delay(320)
+            cachedState = QuickEditUiState()
+        }
+    }
+    val renderState = if (state.isVisible) state else cachedState
+
     AnimatedVisibility(
         visible = state.isVisible,
-        enter = fadeIn(tween(M3Motion.Duration.SHORT)) +
-            slideInVertically(
-                animationSpec = tween(
-                    durationMillis = M3Motion.Duration.MEDIUM,
-                    easing = M3Motion.EmphasizedDecelerate,
-                ),
-                initialOffsetY = { it / 8 },
+        enter = fadeIn(
+            animationSpec = tween(
+                durationMillis = M3Motion.Duration.MEDIUM,
+                easing = M3Motion.EmphasizedDecelerate,
             ),
-        exit = fadeOut(tween(M3Motion.Duration.SHORT)) +
-            slideOutVertically(
-                animationSpec = tween(M3Motion.Duration.SHORT),
-                targetOffsetY = { it / 8 },
+        ),
+        exit = fadeOut(
+            animationSpec = tween(
+                durationMillis = 200,
+                easing = M3Motion.EmphasizedAccelerate,
             ),
+        ),
     ) {
         QuickEditContent(
-            state = state,
+            isVisible = state.isVisible,
+            state = renderState,
             readerPreferences = readerPreferences,
             onSave = onSave,
             onDismiss = onDismiss,
@@ -116,7 +136,8 @@ fun QuickEditScreen(
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun QuickEditContent(
+private fun AnimatedVisibilityScope.QuickEditContent(
+    isVisible: Boolean,
     state: QuickEditUiState,
     readerPreferences: ReaderPreferences,
     onSave: (String) -> Unit,
@@ -171,12 +192,12 @@ private fun QuickEditContent(
     }
 
     val isPageLight = pageBgColor.luminance() > 0.5f
-    DisposableEffect(state.isVisible, isPageLight) {
+    DisposableEffect(isVisible, isPageLight) {
         val window = (context as? Activity)?.window
         val controller = window?.let { WindowCompat.getInsetsController(it, view) }
         val prevLightStatus = controller?.isAppearanceLightStatusBars
         val prevLightNav = controller?.isAppearanceLightNavigationBars
-        if (state.isVisible && controller != null) {
+        if (isVisible && controller != null) {
             controller.isAppearanceLightStatusBars = isPageLight
             controller.isAppearanceLightNavigationBars = isPageLight
         }
@@ -203,7 +224,7 @@ private fun QuickEditContent(
     var showDiscardDialog by remember { mutableStateOf(false) }
 
     val requestClose = {
-        if (!state.isSaving) {
+        if (isVisible && !state.isSaving) {
             if (hasUnsavedChanges) {
                 showDiscardDialog = true
             } else {
@@ -212,7 +233,7 @@ private fun QuickEditContent(
         }
     }
 
-    BackHandler(enabled = state.isVisible) {
+    BackHandler(enabled = isVisible) {
         requestClose()
     }
 
@@ -233,29 +254,55 @@ private fun QuickEditContent(
             .consumeClick(),
     ) {
         Column(modifier = Modifier.fillMaxSize()) {
-            // Clean split top row matching the Reader (detached circular Back + clean document title)
-            Row(
+            // Clean split top row matching the Reader (detached circular Back + centered document title)
+            Box(
                 modifier = Modifier
                     .fillMaxWidth()
+                    .animateEnterExit(
+                        enter = slideInVertically(
+                            animationSpec = spring(
+                                dampingRatio = Spring.DampingRatioNoBouncy,
+                                stiffness = Spring.StiffnessMediumLow,
+                            ),
+                            initialOffsetY = { -it },
+                        ) + fadeIn(
+                            animationSpec = tween(
+                                durationMillis = 200,
+                                easing = M3Motion.EmphasizedDecelerate,
+                            ),
+                        ),
+                        exit = slideOutVertically(
+                            animationSpec = spring(
+                                dampingRatio = Spring.DampingRatioNoBouncy,
+                                stiffness = Spring.StiffnessMedium,
+                            ),
+                            targetOffsetY = { -it },
+                        ) + fadeOut(
+                            animationSpec = tween(
+                                durationMillis = 160,
+                                easing = M3Motion.EmphasizedAccelerate,
+                            ),
+                        ),
+                    )
                     .windowInsetsPadding(
                         WindowInsets.statusBarsIgnoringVisibility
                             .union(WindowInsets.displayCutout)
                             .only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal)
                     )
                     .padding(horizontal = 12.dp, vertical = 8.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(12.dp),
             ) {
                 Surface(
                     onClick = requestClose,
-                    enabled = !state.isSaving,
+                    enabled = isVisible && !state.isSaving,
                     shape = CircleShape,
                     color = MaterialTheme.colorScheme.surfaceContainerHigh,
                     contentColor = MaterialTheme.colorScheme.onSurface,
-                    tonalElevation = 4.dp,
+                    tonalElevation = 0.dp,
                     shadowElevation = 6.dp,
                     border = BorderStroke(1.dp, borderColor),
-                    modifier = Modifier.size(44.dp),
+                    modifier = Modifier
+                        .size(44.dp)
+                        .align(Alignment.CenterStart),
                 ) {
                     Box(contentAlignment = Alignment.Center) {
                         Icon(
@@ -271,11 +318,13 @@ private fun QuickEditContent(
                     style = MaterialTheme.typography.titleMedium,
                     fontWeight = FontWeight.SemiBold,
                     color = pageTextColor.copy(alpha = 0.92f),
+                    textAlign = TextAlign.Center,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier
-                        .weight(1f)
-                        .padding(end = 8.dp),
+                        .fillMaxWidth()
+                        .padding(horizontal = 56.dp)
+                        .align(Alignment.Center),
                 )
             }
 
@@ -283,7 +332,33 @@ private fun QuickEditContent(
             Box(
                 modifier = Modifier
                     .weight(1f)
-                    .fillMaxWidth(),
+                    .fillMaxWidth()
+                    .animateEnterExit(
+                        enter = fadeIn(
+                            animationSpec = tween(
+                                durationMillis = 240,
+                                easing = M3Motion.EmphasizedDecelerate,
+                            ),
+                        ) + scaleIn(
+                            initialScale = 0.96f,
+                            animationSpec = spring(
+                                dampingRatio = Spring.DampingRatioNoBouncy,
+                                stiffness = Spring.StiffnessMediumLow,
+                            ),
+                        ),
+                        exit = fadeOut(
+                            animationSpec = tween(
+                                durationMillis = 180,
+                                easing = M3Motion.EmphasizedAccelerate,
+                            ),
+                        ) + scaleOut(
+                            targetScale = 0.96f,
+                            animationSpec = spring(
+                                dampingRatio = Spring.DampingRatioNoBouncy,
+                                stiffness = Spring.StiffnessMedium,
+                            ),
+                        ),
+                    ),
             ) {
                 if (state.isLoading) {
                     ExpressiveLoadingIndicator(
@@ -332,6 +407,32 @@ private fun QuickEditContent(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
+                    .animateEnterExit(
+                        enter = slideInVertically(
+                            animationSpec = spring(
+                                dampingRatio = Spring.DampingRatioNoBouncy,
+                                stiffness = Spring.StiffnessMediumLow,
+                            ),
+                            initialOffsetY = { it },
+                        ) + fadeIn(
+                            animationSpec = tween(
+                                durationMillis = 200,
+                                easing = M3Motion.EmphasizedDecelerate,
+                            ),
+                        ),
+                        exit = slideOutVertically(
+                            animationSpec = spring(
+                                dampingRatio = Spring.DampingRatioNoBouncy,
+                                stiffness = Spring.StiffnessMedium,
+                            ),
+                            targetOffsetY = { it },
+                        ) + fadeOut(
+                            animationSpec = tween(
+                                durationMillis = 160,
+                                easing = M3Motion.EmphasizedAccelerate,
+                            ),
+                        ),
+                    )
                     .imePadding()
                     .windowInsetsPadding(
                         WindowInsets.navigationBarsIgnoringVisibility
@@ -344,7 +445,7 @@ private fun QuickEditContent(
                 Surface(
                     shape = CircleShape,
                     color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                    tonalElevation = 4.dp,
+                    tonalElevation = 0.dp,
                     shadowElevation = 10.dp,
                     border = BorderStroke(1.dp, borderColor),
                 ) {
@@ -380,25 +481,35 @@ private fun QuickEditContent(
                     }
                 }
 
-                val saveEnabled = hasUnsavedChanges && !state.isSaving
+                val saveEnabled = isVisible && hasUnsavedChanges && !state.isSaving
                 val saveActive = saveEnabled || state.isSaving
+                val saveContainerColor by animateColorAsState(
+                    targetValue = if (saveActive) {
+                        MaterialTheme.colorScheme.primary
+                    } else {
+                        MaterialTheme.colorScheme.surfaceContainerHighest
+                    },
+                    animationSpec = tween(durationMillis = 180),
+                    label = "quickEditSaveContainerColor",
+                )
+                val saveContentColor by animateColorAsState(
+                    targetValue = if (saveActive) {
+                        MaterialTheme.colorScheme.onPrimary
+                    } else {
+                        MaterialTheme.colorScheme.onSurfaceVariant
+                    },
+                    animationSpec = tween(durationMillis = 180),
+                    label = "quickEditSaveContentColor",
+                )
                 Surface(
                     onClick = { onSave(textFieldValue.text) },
                     enabled = saveEnabled,
                     shape = CircleShape,
-                    color = if (saveActive) {
-                        MaterialTheme.colorScheme.primaryContainer
-                    } else {
-                        MaterialTheme.colorScheme.surfaceContainerHigh
-                    },
-                    contentColor = if (saveActive) {
-                        MaterialTheme.colorScheme.onPrimaryContainer
-                    } else {
-                        MaterialTheme.colorScheme.onSurface.copy(alpha = 0.38f)
-                    },
-                    tonalElevation = 4.dp,
+                    color = saveContainerColor,
+                    contentColor = saveContentColor,
+                    tonalElevation = 0.dp,
                     shadowElevation = if (saveActive) 10.dp else 4.dp,
-                    border = BorderStroke(1.dp, saveBorderColor),
+                    border = if (saveActive) null else BorderStroke(1.dp, saveBorderColor),
                     modifier = Modifier.size(62.dp),
                 ) {
                     Box(contentAlignment = Alignment.Center) {
@@ -406,12 +517,13 @@ private fun QuickEditContent(
                             ExpressiveLoadingIndicator(
                                 modifier = Modifier.size(24.dp),
                                 strokeWidth = 2.5.dp,
-                                color = MaterialTheme.colorScheme.onPrimaryContainer,
+                                color = saveContentColor,
                             )
                         } else {
                             Icon(
                                 imageVector = Icons.Rounded.Check,
                                 contentDescription = stringResource(R.string.quick_edit_save),
+                                tint = saveContentColor,
                                 modifier = Modifier.size(24.dp),
                             )
                         }

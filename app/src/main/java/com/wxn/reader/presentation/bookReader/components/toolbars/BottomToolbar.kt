@@ -169,7 +169,7 @@ fun BottomToolbar(
                             shape = CircleShape,
                             color = MaterialTheme.colorScheme.surfaceContainerHigh,
                             contentColor = MaterialTheme.colorScheme.onSurface,
-                            tonalElevation = 4.dp,
+                            tonalElevation = 0.dp,
                             shadowElevation = 6.dp,
                             border = BorderStroke(1.dp, borderColor),
                             modifier = Modifier.size(42.dp),
@@ -186,7 +186,7 @@ fun BottomToolbar(
                         Surface(
                             shape = CircleShape,
                             color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                            tonalElevation = 4.dp,
+                            tonalElevation = 0.dp,
                             shadowElevation = 6.dp,
                             border = BorderStroke(1.dp, borderColor),
                             modifier = Modifier
@@ -255,7 +255,7 @@ fun BottomToolbar(
                             shape = CircleShape,
                             color = MaterialTheme.colorScheme.surfaceContainerHigh,
                             contentColor = MaterialTheme.colorScheme.onSurface,
-                            tonalElevation = 4.dp,
+                            tonalElevation = 0.dp,
                             shadowElevation = 6.dp,
                             border = BorderStroke(1.dp, borderColor),
                             modifier = Modifier.size(42.dp),
@@ -283,7 +283,7 @@ fun BottomToolbar(
                 Surface(
                     shape = CircleShape,
                     color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                    tonalElevation = 4.dp,
+                    tonalElevation = 0.dp,
                     shadowElevation = 10.dp,
                     border = BorderStroke(1.dp, borderColor),
                     modifier = Modifier.weight(1f, fill = false),
@@ -339,16 +339,11 @@ fun BottomToolbar(
                     Surface(
                         onClick = onEditClick,
                         shape = CircleShape,
-                        color = MaterialTheme.colorScheme.primaryContainer,
-                        contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
-                        tonalElevation = 4.dp,
+                        color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                        contentColor = MaterialTheme.colorScheme.onSurface,
+                        tonalElevation = 0.dp,
                         shadowElevation = 10.dp,
-                        border = BorderStroke(
-                            width = 1.dp,
-                            color = MaterialTheme.colorScheme.outlineVariant.copy(
-                                alpha = if (isLightTheme) 0.45f else 0.28f
-                            ),
-                        ),
+                        border = BorderStroke(1.dp, borderColor),
                         modifier = Modifier.size(62.dp),
                     ) {
                         Box(contentAlignment = Alignment.Center) {
@@ -375,7 +370,7 @@ private fun ReaderPillActionButton(
 ) {
     val containerColor by animateColorAsState(
         targetValue = if (isActive) {
-            MaterialTheme.colorScheme.secondaryContainer
+            MaterialTheme.colorScheme.primary
         } else {
             Color.Transparent
         },
@@ -384,7 +379,7 @@ private fun ReaderPillActionButton(
     )
     val contentColor by animateColorAsState(
         targetValue = if (isActive) {
-            MaterialTheme.colorScheme.onSecondaryContainer
+            MaterialTheme.colorScheme.onPrimary
         } else {
             MaterialTheme.colorScheme.onSurfaceVariant
         },
