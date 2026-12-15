@@ -257,8 +257,8 @@ class SettingsViewModel @Inject constructor(
     fun updateTTSEngineType(engineType: TTSEngineType) {
         viewModelScope.launch {
             val ttsPrefs = _ttsPreferences.value ?: return@launch
-            // Clear model selection when switching to system TTS
-            val (newModel, newSpeaker) = if (engineType == TTSEngineType.SYSTEM) {
+            // Clear model selection when switching away from Sherpa offline AI
+            val (newModel, newSpeaker) = if (engineType != TTSEngineType.OFFLINE_NEURAL_AI) {
                 null to 0
             } else {
                 ttsPrefs.selectedTTSModel to ttsPrefs.selectedSpeaker

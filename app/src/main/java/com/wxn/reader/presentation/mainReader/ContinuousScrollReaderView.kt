@@ -2033,7 +2033,7 @@ private fun drawTtsReadAloudBg(
     pageProvider: ContinuousPageProvider,
 ) {
     val speakBookStatus = pageProvider.pageController.getSpeakBookStatus()
-    if (speakBookStatus.speakingStatus != TtsPlaybackStatus.PLAYING) return
+    if (speakBookStatus.speakingStatus == TtsPlaybackStatus.IDLE) return
     val locator = speakBookStatus.readBookLocator ?: return
 
     val curChapterIndex = textPage.chapterIndex

@@ -44,10 +44,20 @@ class TtsStateHolder @Inject constructor(
             .distinctUntilChanged()
             .onEach { preferences ->
                 update { current ->
-                    val changedEngineModel = (preferences.selectedTTSModel != current.engineModel)
+                    val nextEngineCode = preferences.ttsEngineType.engineCode
+                    val changedEngine = nextEngineCode != current.engineType
+                    val changedEngineModel = (preferences.selectedTTSModel.orEmpty() != current.engineModel)
+                    val changedCloudConfig = (
+                        preferences.geminiModel != current.geminiModel ||
+                            preferences.geminiVoice != current.geminiVoice ||
+                            preferences.geminiStylePrompt != current.geminiStylePrompt ||
+                            preferences.edgeVoice != current.edgeVoice
+                    )
                     val newStatus =
-                        if (current.ttsEngineStatus == TtsEngineStatus.READY && changedEngineModel) {
-                            TtsEngineStatus.IDLE   //已经初始化了,但是改变了engineModel
+                        if (current.ttsEngineStatus == TtsEngineStatus.READY &&
+                            (changedEngine || changedEngineModel || changedCloudConfig)
+                        ) {
+                            TtsEngineStatus.IDLE
                         } else {
                             current.ttsEngineStatus
                         }
@@ -56,9 +66,13 @@ class TtsStateHolder @Inject constructor(
                         speed = preferences.speed,
                         pitch = preferences.pitch,
                         language = Locale.forLanguageTag(preferences.localeCode),
-                        engineType = if (preferences.ttsEngineType == TTSEngineType.SYSTEM) 0 else 1,
+                        engineType = nextEngineCode,
                         engineModel = preferences.selectedTTSModel.orEmpty(),
                         modelSpeaker = preferences.selectedSpeaker,
+                        geminiModel = preferences.geminiModel,
+                        geminiVoice = preferences.geminiVoice,
+                        geminiStylePrompt = preferences.geminiStylePrompt,
+                        edgeVoice = preferences.edgeVoice,
                         ttsEngineStatus = newStatus
                     )
                 }
@@ -137,12 +151,12 @@ class TtsStateHolder @Inject constructor(
     /**
      * 更新播放进度, 并且设置播放状态为播放中
      */
-    fun updateProgress(locator: Locator, sentenceIndex: Int) {
+    fun updateProgress(locator: Locator, sentenceIndex: Int, markPlaying: Boolean = true) {
         update {
             it.copy(
                 currentLocator = locator,
                 currentSentenceIndex = sentenceIndex,
-                ttsPlayerStatus = TtsPlaybackStatus.PLAYING
+                ttsPlayerStatus = if (markPlaying) TtsPlaybackStatus.PLAYING else it.ttsPlayerStatus
             )
         }
     }

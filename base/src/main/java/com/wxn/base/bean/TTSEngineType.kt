@@ -1,14 +1,21 @@
 package com.wxn.base.bean
 
-enum class TTSEngineType {
+enum class TTSEngineType(val engineCode: Int) {
 
-    SYSTEM,           // 系统默认 TTS
-    OFFLINE_NEURAL_AI; // Offline Neural AI TTS (sherpa-onnx)
-
+    GEMINI(2),            // Primary: Gemini 3.8 TTS (v1beta REST)
+    EDGE_TTS(3),          // Free Online Backup: Microsoft Edge Neural TTS
+    SYSTEM(0),            // Offline Fallback: Android System TTS
+    OFFLINE_NEURAL_AI(1); // Legacy Offline Neural AI TTS (sherpa-onnx)
 
     companion object {
+        val selectableEngines: List<TTSEngineType> = listOf(GEMINI, EDGE_TTS, SYSTEM)
+
         fun fromString(value: String?): TTSEngineType {
-            return values().find { it.name == value } ?: SYSTEM
+            return entries.find { it.name == value } ?: SYSTEM
+        }
+
+        fun fromCode(code: Int): TTSEngineType {
+            return entries.find { it.engineCode == code } ?: SYSTEM
         }
     }
 }

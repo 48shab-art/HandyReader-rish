@@ -775,7 +775,7 @@ fun HomeScreen(
                         }
                     }
                     val scrimAlpha by animateFloatAsState(
-                        targetValue = if (fabExpanded) 0.18f else 0f,
+                        targetValue = if (fabExpanded || showLibraryOptionsModal) 0.16f else 0f,
                         animationSpec = tween(durationMillis = 300),
                         label = "scrimAlpha"
                     )
@@ -788,6 +788,9 @@ fun HomeScreen(
                                     detectTapGestures {
                                         if (!selectionMode) {
                                             fabExpanded = false
+                                        }
+                                        if (showLibraryOptionsModal) {
+                                            viewModel.dismissLibraryOptions()
                                         }
                                     }
                                 }

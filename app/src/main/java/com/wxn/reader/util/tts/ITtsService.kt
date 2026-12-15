@@ -23,6 +23,8 @@ interface ITtsService {
 
     fun skipToNextUtterance(context: Context)
 
+    fun seekToSentence(context: Context, sentenceIndex: Int)
+
     suspend fun setSpeakStartChapterAndPage(context: Context,
                                     chapter: TextChapter?,
                                     page: TextPage?,
@@ -67,6 +69,8 @@ interface ITtsNavigator {
 
     fun skipToNextUtterance(): Boolean
 
+    fun seekToSentence(sentenceIndex: Int): Boolean
+
     fun pause()
 
     fun resume()
@@ -95,6 +99,7 @@ interface ITtsNavigator {
                       pitch: Float,
                       language: Locale,
                       speakerIndex: Int,
+                      cloudConfig: CloudTtsAudioEngine.Config? = null,
                       onInit: (TtsEngineStatus)->Unit)
 
     fun setSpeakerIndex(index: Int)

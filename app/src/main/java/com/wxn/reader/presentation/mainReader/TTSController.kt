@@ -60,6 +60,8 @@ abstract class TTSController(
     }
     
     private fun isTtsAvailable(): Boolean {
+        val engineCode = ttsStateHolder.state.value.engineType
+        if (engineCode != 0) return true
         return try {
             // Query installed TTS engines through PackageManager rather than constructing a
             // TextToSpeech. The TextToSpeech constructor binds to the default engine
@@ -117,6 +119,9 @@ abstract class TTSController(
     @OptIn(UnstableApi::class)
     fun skipToPreviousUtterance() =
         ttsServiceController.skipToPreviousUtterance(context)
+    @OptIn(UnstableApi::class)
+    fun seekToSentence(sentenceIndex: Int) =
+        ttsServiceController.seekToSentence(context, sentenceIndex)
     @OptIn(UnstableApi::class)
     fun setSpeakerIndex(index: Int) =
         ttsServiceController.setSpeakerIndex(context, index)
@@ -234,38 +239,41 @@ abstract class TTSController(
      * 处理TTS错误
      */
     private fun handleTtsError(error: TtsError) {
-        Logger.e("TTS错误: ${error.toLocalizedString(context)}")
+        val msg = error.toLocalizedString(context)
+        Logger.e("TTS错误: $msg")
 
         when (error) {
             is TtsError.ChapterLoadFailed -> {
-                showErrorToast(error.toLocalizedString(context))
+                onTtsErrorMessage(msg, false)
+                showErrorToast(msg)
                 stopReadPageNew()
             }
 
             is TtsError.LanguageNotSupported -> {
-                showErrorToast(error.toLocalizedString(context))
+                onTtsErrorMessage(msg, false)
+                showErrorToast(msg)
             }
 
             is TtsError.PlaybackFailed -> {
-                showErrorToast(error.toLocalizedString(context))
-                stopReadPageNew()
+                onTtsErrorMessage(msg, false)
             }
 
             is TtsError.ServiceNotStarted -> {
-                showErrorToast(error.toLocalizedString(context))
+                onTtsErrorMessage(msg, false)
+                showErrorToast(msg)
             }
 
             is TtsError.EngineNotReady -> {
-                showErrorToast(error.toLocalizedString(context))
+                onTtsErrorMessage(msg, false)
+            }
+
+            is TtsError.ApiKeyMissing -> {
+                onTtsErrorMessage(msg, true)
             }
 
             is TtsError.NetworkError -> {
-                showErrorToast(error.toLocalizedString(context))
+                onTtsErrorMessage(msg, false)
             }
-
-//            else -> {
-//                showErrorToast(context.getString(R.string.tts_error_generic))
-//            }
         }
     }
 
@@ -476,4 +484,6 @@ abstract class TTSController(
     abstract fun syncTtsPlayStatus(ttsPlaybackStatus: TtsPlaybackStatus)
 
     abstract fun onTimerExpired()
+
+    open fun onTtsErrorMessage(message: String?, isApiKeyMissing: Boolean) {}
 }

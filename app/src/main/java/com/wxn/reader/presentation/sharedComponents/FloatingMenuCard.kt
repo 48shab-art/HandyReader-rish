@@ -63,6 +63,7 @@ fun FloatingMenuCard(
     topClearance: Dp = 16.dp,
     maxHeightFraction: Float = 0.62f,
     horizontalMargin: Dp = 16.dp,
+    showScrim: Boolean = true,
     header: (@Composable ColumnScope.() -> Unit)? = null,
     content: @Composable ColumnScope.() -> Unit,
 ) {
@@ -130,16 +131,23 @@ fun FloatingMenuCard(
     Box(
         modifier = modifier.fillMaxSize(),
     ) {
-        // Lightweight scrim without heavy blur
+        // Lightweight scrim without heavy blur (optional so callers can keep toolbars unshadowed)
         Box(
             modifier = Modifier
                 .fillMaxSize()
-                .graphicsLayer {
-                    val clampedP = progress.value.coerceIn(0f, 1f)
-                    val dragFade = (1f - (dragOffsetAnim.value / 500f)).coerceIn(0f, 1f)
-                    alpha = 0.16f * clampedP * dragFade
-                }
-                .background(MaterialTheme.colorScheme.scrim)
+                .then(
+                    if (showScrim) {
+                        Modifier
+                            .graphicsLayer {
+                                val clampedP = progress.value.coerceIn(0f, 1f)
+                                val dragFade = (1f - (dragOffsetAnim.value / 500f)).coerceIn(0f, 1f)
+                                alpha = 0.16f * clampedP * dragFade
+                            }
+                            .background(MaterialTheme.colorScheme.scrim)
+                    } else {
+                        Modifier
+                    }
+                )
                 .pointerInput(Unit) {
                     detectTapGestures { onDismiss() }
                 },

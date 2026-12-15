@@ -393,7 +393,7 @@ class ContentTextView(context: Context, attrs: AttributeSet?) : View(context, at
     ) {
         val speakBookStatus = pageFactory?.getSpeekBookStatus()
         if (speakBookStatus == null ||
-            speakBookStatus.speakingStatus != TtsPlaybackStatus.PLAYING ||
+            speakBookStatus.speakingStatus == TtsPlaybackStatus.IDLE ||
             speakBookStatus.readBookLocator == null
         ) {
 //            Logger.d("ContentTextView:tryDrawReadAloudBg:speakBookStatus=${speakBookStatus}")

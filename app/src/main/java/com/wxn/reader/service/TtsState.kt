@@ -28,6 +28,12 @@ data class TtsState(
     val speakerNum: Int = 0,
     val modelSpeaker: Int = 0,
 
+    // Cloud TTS config (Gemini 3.8 & Edge TTS)
+    val geminiModel: String = "gemini-3.8-flash-tts",
+    val geminiVoice: String = "Kore",
+    val geminiStylePrompt: String = "",
+    val edgeVoice: String = "en-US-AriaNeural",
+
     // 播放进度
     val currentLocator: Locator? = null,
     val currentSentenceIndex: Int = 0,
@@ -62,8 +68,8 @@ data class TtsState(
     val supportedLanguages: Set<Locale> = emptySet()
 ) {
     // 计算属性：综合播放状态
-    val canSkipNext: Boolean get() = isPlaying && currentSentenceIndex < speakingSentences.size - 1
-    val canSkipPrev: Boolean get() = isPlaying && currentSentenceIndex > 0
+    val canSkipNext: Boolean get() = speakingSentences.isNotEmpty() && currentSentenceIndex < speakingSentences.size - 1
+    val canSkipPrev: Boolean get() = speakingSentences.isNotEmpty() && currentSentenceIndex > 0
     val isServiceAvailable: Boolean
         get() = serviceStatus.isAvailable
 

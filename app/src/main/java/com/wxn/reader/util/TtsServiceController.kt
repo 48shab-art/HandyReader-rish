@@ -20,6 +20,7 @@ import com.wxn.reader.service.TtsError
 import com.wxn.reader.service.TtsPlaybackService
 import com.wxn.reader.service.TtsPlaybackService.Companion.ACTION_PAUSE
 import com.wxn.reader.service.TtsPlaybackService.Companion.ACTION_RESUME
+import com.wxn.reader.service.TtsPlaybackService.Companion.ACTION_SEEK_TO_SENTENCE
 import com.wxn.reader.service.TtsPlaybackService.Companion.ACTION_SET_CONFIG
 import com.wxn.reader.service.TtsPlaybackService.Companion.ACTION_SET_LANGUAGE
 import com.wxn.reader.service.TtsPlaybackService.Companion.ACTION_SET_PITCH
@@ -32,6 +33,7 @@ import com.wxn.reader.service.TtsPlaybackService.Companion.ACTION_TO_PREV
 import com.wxn.reader.service.TtsPlaybackService.Companion.EXTRA_CONFIG
 import com.wxn.reader.service.TtsPlaybackService.Companion.EXTRA_LANG
 import com.wxn.reader.service.TtsPlaybackService.Companion.EXTRA_PITCH
+import com.wxn.reader.service.TtsPlaybackService.Companion.EXTRA_SENTENCE_INDEX
 import com.wxn.reader.service.TtsPlaybackService.Companion.EXTRA_SPEAKER_INDEX
 import com.wxn.reader.service.TtsPlaybackService.Companion.EXTRA_SPEED
 import com.wxn.reader.service.TtsServiceStatus
@@ -101,6 +103,21 @@ class TtsServiceController @Inject constructor(
 
             sendCommand(context, ACTION_TO_NEXT)
             return@executeOnServiceReady
+        }
+    }
+
+    @OptIn(UnstableApi::class)
+    override fun seekToSentence(context: Context, sentenceIndex: Int) {
+        Logger.i("TtsServiceController: seekToSentence=$sentenceIndex")
+        executeOnServiceReady {
+            service?.seekToSentenceTts(sentenceIndex)?.let {
+                return@executeOnServiceReady
+            }
+            sendCommand(
+                context,
+                ACTION_SEEK_TO_SENTENCE,
+                applyIntent = { intent -> intent.putExtra(EXTRA_SENTENCE_INDEX, sentenceIndex) }
+            )
         }
     }
 
@@ -252,6 +269,11 @@ class TtsServiceController @Inject constructor(
 
                 speakerNum = ttsConfig.speakerNum,
                 modelSpeaker = ttsConfig.speaker,
+
+                geminiModel = ttsConfig.geminiModel,
+                geminiVoice = ttsConfig.geminiVoice,
+                geminiStylePrompt = ttsConfig.geminiStylePrompt,
+                edgeVoice = ttsConfig.edgeVoice,
 
                 //播放状态
                 ttsPlayerStatus = TtsPlaybackStatus.PENDING_PLAYING, //: 准备启动播放

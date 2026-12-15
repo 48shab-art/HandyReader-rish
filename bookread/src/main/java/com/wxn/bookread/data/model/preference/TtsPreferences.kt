@@ -11,6 +11,15 @@ data class TtsPreferences constructor(
     val selectedTTSModel: String? = null,      // 模型名称，仅 AI TTS 使用
     val selectedSpeaker: Int = 0,          // 说话人 ID，仅 AI TTS 使用
     val isFirstAiTtsSelection: Boolean = true,
-) {
 
+    val geminiModel: String = DEFAULT_GEMINI_MODEL,
+    val geminiVoice: String = DEFAULT_GEMINI_VOICE,
+    val geminiStylePrompt: String = "",
+    val edgeVoice: String = DEFAULT_EDGE_VOICE,
+) {
+    companion object {
+        const val DEFAULT_GEMINI_MODEL = "gemini-3.8-flash-tts"
+        const val DEFAULT_GEMINI_VOICE = "Kore"
+        const val DEFAULT_EDGE_VOICE = "en-US-AriaNeural"
+    }
 }

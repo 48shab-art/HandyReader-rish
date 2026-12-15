@@ -102,6 +102,7 @@ fun LibraryOptionsModal(
         bottomClearance = bottomClearance,
         topClearance = 16.dp,
         maxHeightFraction = 0.66f,
+        showScrim = false,
         header = {
             val tabEntries = listOf(
                 LibraryOptionsTab.SORT to stringResource(R.string.sort),

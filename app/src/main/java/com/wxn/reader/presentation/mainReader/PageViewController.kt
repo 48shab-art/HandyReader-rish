@@ -136,6 +136,8 @@ class PageViewController @OptIn(UnstableApi::class)
 
         fun onTtsPlayStatus(ttsPlayStatus: TtsPlaybackStatus)
 
+        fun onTtsErrorMessage(message: String?, isApiKeyMissing: Boolean) {}
+
         fun showTimerExpired()
 
         fun onContinuousScrollLoadingChanged(isLoading: Boolean) {}
@@ -1539,6 +1541,10 @@ class PageViewController @OptIn(UnstableApi::class)
 
     override fun onTimerExpired() {
         clickListener?.showTimerExpired()
+    }
+
+    override fun onTtsErrorMessage(message: String?, isApiKeyMissing: Boolean) {
+        clickListener?.onTtsErrorMessage(message, isApiKeyMissing)
     }
 
     /***

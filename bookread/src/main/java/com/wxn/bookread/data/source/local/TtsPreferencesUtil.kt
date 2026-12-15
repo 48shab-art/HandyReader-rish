@@ -34,6 +34,11 @@ class TtsPreferencesUtil @Inject constructor(
 
         val FIRST_AI_TTS = booleanPreferencesKey("is_first_ai_tts")
 
+        val GEMINI_MODEL = stringPreferencesKey("gemini_model")
+        val GEMINI_VOICE = stringPreferencesKey("gemini_voice")
+        val GEMINI_STYLE_PROMPT = stringPreferencesKey("gemini_style_prompt")
+        val EDGE_VOICE = stringPreferencesKey("edge_voice")
+
         val defaultPreferences = TtsPreferences(
             localeCode = "" , //"en",
             speed = 1.0f,
@@ -42,7 +47,11 @@ class TtsPreferencesUtil @Inject constructor(
             ttsEngineType = TTSEngineType.SYSTEM,
             selectedTTSModel = null,
             selectedSpeaker = 0,
-            isFirstAiTtsSelection = true
+            isFirstAiTtsSelection = true,
+            geminiModel = TtsPreferences.DEFAULT_GEMINI_MODEL,
+            geminiVoice = TtsPreferences.DEFAULT_GEMINI_VOICE,
+            geminiStylePrompt = "",
+            edgeVoice = TtsPreferences.DEFAULT_EDGE_VOICE,
         )
     }
 
@@ -63,11 +72,7 @@ class TtsPreferencesUtil @Inject constructor(
         }
 
         val strType: String = preferences[ENGINE_TYPE].orEmpty()
-        val engineType = if (strType == TTSEngineType.SYSTEM.name || strType.isEmpty()) {
-            TTSEngineType.SYSTEM
-        } else {
-            TTSEngineType.OFFLINE_NEURAL_AI
-        }
+        val engineType = TTSEngineType.fromString(strType)
 
         TtsPreferences(
             localeCode = locale,
@@ -76,7 +81,11 @@ class TtsPreferencesUtil @Inject constructor(
             ttsEngineType = engineType,
             selectedTTSModel = preferences[AI_ENGINE_MODEL] ?: defaultPreferences.selectedTTSModel,
             selectedSpeaker = preferences[AI_ENGINE_SPEAKER] ?: defaultPreferences.selectedSpeaker,
-            isFirstAiTtsSelection = preferences[FIRST_AI_TTS] ?: defaultPreferences.isFirstAiTtsSelection
+            isFirstAiTtsSelection = preferences[FIRST_AI_TTS] ?: defaultPreferences.isFirstAiTtsSelection,
+            geminiModel = preferences[GEMINI_MODEL]?.takeIf { it.isNotBlank() } ?: defaultPreferences.geminiModel,
+            geminiVoice = preferences[GEMINI_VOICE]?.takeIf { it.isNotBlank() } ?: defaultPreferences.geminiVoice,
+            geminiStylePrompt = preferences[GEMINI_STYLE_PROMPT] ?: defaultPreferences.geminiStylePrompt,
+            edgeVoice = preferences[EDGE_VOICE]?.takeIf { it.isNotBlank() } ?: defaultPreferences.edgeVoice,
         )
     }
 
@@ -90,6 +99,10 @@ class TtsPreferencesUtil @Inject constructor(
             preferences[AI_ENGINE_MODEL] = newPreferences.selectedTTSModel.orEmpty()
             preferences[AI_ENGINE_SPEAKER] = newPreferences.selectedSpeaker
             preferences[FIRST_AI_TTS] = newPreferences.isFirstAiTtsSelection
+            preferences[GEMINI_MODEL] = newPreferences.geminiModel
+            preferences[GEMINI_VOICE] = newPreferences.geminiVoice
+            preferences[GEMINI_STYLE_PROMPT] = newPreferences.geminiStylePrompt
+            preferences[EDGE_VOICE] = newPreferences.edgeVoice
         }
     }
 

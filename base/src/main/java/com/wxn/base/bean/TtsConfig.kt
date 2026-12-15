@@ -28,7 +28,7 @@ data class EngineModelConfig(
 @Parcelize
 @Immutable
 data class TtsConfig(
-    val engineType: Int,  //引擎类型
+    val engineType: Int,  // 0=System, 1=SherpaOnnx, 2=Gemini, 3=EdgeTTS
 
     val engineModel: String,  //AI引擎使用到的模型名称
     val modelType: String,   //AI引擎使用的模型类型
@@ -42,5 +42,10 @@ data class TtsConfig(
     val pitch: Float,      //通用参数, 设置 语调
     val language: String,   //通用参数, 设置 语言/地区
 
+    val geminiApiKey: String = "",
+    val geminiModel: String = "gemini-3.8-flash-tts",
+    val geminiVoice: String = "Kore",
+    val geminiStylePrompt: String = "",
+    val edgeVoice: String = "en-US-AriaNeural",
 ) : Parcelable
 

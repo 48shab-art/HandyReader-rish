@@ -34,7 +34,9 @@ import com.wxn.base.bean.EngineModelConfig
 import com.wxn.base.bean.Locator
 import com.wxn.base.bean.ReaderText
 import com.wxn.base.bean.SpeakSentence
+import com.wxn.base.bean.TTSEngineType
 import com.wxn.base.bean.TtsConfig
+import com.wxn.base.bean.TtsPlaybackStatus
 import com.wxn.base.util.BreakParagraphUtil
 import com.wxn.base.util.Logger
 import com.wxn.base.util.PathUtil
@@ -45,6 +47,7 @@ import com.wxn.bookread.data.source.local.TtsPreferencesUtil
 import com.wxn.reader.MainActivity
 import com.wxn.reader.R
 import com.wxn.reader.ui.theme.stringResource
+import com.wxn.reader.util.tts.CloudTtsAudioEngine
 import com.wxn.reader.util.tts.TtsNavigator
 import dagger.hilt.android.AndroidEntryPoint
 import kotlinx.coroutines.CoroutineExceptionHandler
@@ -100,6 +103,8 @@ class TtsPlaybackService : MediaSessionService() {
 
         const val ACTION_SET_CONFIG = "com.wxn.reader.action.SET_CONFIG"
 
+        const val ACTION_SEEK_TO_SENTENCE = "com.wxn.reader.action.SEEK_TO_SENTENCE"
+
         const val EXTRA_SPEED = "extra_speed"
 
         const val EXTRA_PITCH = "extra_pitch"
@@ -109,6 +114,8 @@ class TtsPlaybackService : MediaSessionService() {
         const val EXTRA_SPEAKER_INDEX = "extra_speaker_index"
 
         const val EXTRA_CONFIG = "extra_config"
+
+        const val EXTRA_SENTENCE_INDEX = "extra_sentence_index"
 
 //        fun getSupportedTtsLanguage(context: Context): Set<Locale> {
 //            return Speech.init(context, null).supportedTtsLanguages?.map { locale ->
@@ -241,11 +248,12 @@ class TtsPlaybackService : MediaSessionService() {
             stopTts()
         }
 
-        override fun onSentenceComplete(locator: Locator, sentenceIndex: Int) {
+        override fun onSentenceComplete(locator: Locator, sentenceIndex: Int, markPlaying: Boolean) {
             // 更新全局状态
             ttsStateHolder.updateProgress(
                 locator = locator,
-                sentenceIndex = sentenceIndex
+                sentenceIndex = sentenceIndex,
+                markPlaying = markPlaying
             )
         }
 
@@ -493,10 +501,7 @@ class TtsPlaybackService : MediaSessionService() {
     fun skipPrevTts() {
         Logger.i("TtsPlaybackService: skipPrevTts")
         scope.launchMain {
-            val success = ttsNavigator?.skipToPreviousUtterance() ?: false
-            if (success) {
-                ttsStateHolder.update { it.copy(currentSentenceIndex = it.currentSentenceIndex - 1) }
-            }
+            ttsNavigator?.skipToPreviousUtterance()
             updateState(ttsStateHolder.state.value)
         }
     }
@@ -504,10 +509,15 @@ class TtsPlaybackService : MediaSessionService() {
     fun skipNextTts() {
         Logger.i("TtsPlaybackService: skipNextTts")
         scope.launchMain {
-            val success = ttsNavigator?.skipToNextUtterance() ?: false
-            if (success) {
-                ttsStateHolder.update { it.copy(currentSentenceIndex = it.currentSentenceIndex + 1) }
-            }
+            ttsNavigator?.skipToNextUtterance()
+            updateState(ttsStateHolder.state.value)
+        }
+    }
+
+    fun seekToSentenceTts(sentenceIndex: Int) {
+        Logger.i("TtsPlaybackService: seekToSentenceTts=$sentenceIndex")
+        scope.launchMain {
+            ttsNavigator?.seekToSentence(sentenceIndex)
             updateState(ttsStateHolder.state.value)
         }
     }
@@ -537,6 +547,11 @@ class TtsPlaybackService : MediaSessionService() {
 
             ACTION_TO_NEXT -> {
                 skipNextTts()
+            }
+
+            ACTION_SEEK_TO_SENTENCE -> {
+                val targetIndex = intent.getIntExtra(EXTRA_SENTENCE_INDEX, 0)
+                seekToSentenceTts(targetIndex)
             }
 
             ACTION_SET_SPEAK_DATA -> {
@@ -596,10 +611,25 @@ class TtsPlaybackService : MediaSessionService() {
                 intent.getParcelableExtra<TtsConfig>(EXTRA_CONFIG)?.let { config ->
                     navigator.setSpeakCallback(navigatorCallback)
 
+                    val cloudCfg = if (
+                        config.engineType == TTSEngineType.GEMINI.engineCode ||
+                        config.engineType == TTSEngineType.EDGE_TTS.engineCode
+                    ) {
+                        CloudTtsAudioEngine.Config(
+                            engineType = TTSEngineType.fromCode(config.engineType),
+                            speed = config.speed,
+                            geminiApiKey = config.geminiApiKey,
+                            geminiModel = config.geminiModel,
+                            geminiVoice = config.geminiVoice,
+                            geminiStylePrompt = config.geminiStylePrompt,
+                            edgeVoice = config.edgeVoice,
+                        )
+                    } else null
+
                     ttsStateHolder.updateEngineInitState(TtsEngineStatus.INITIALIZING)
                     navigator.setEngineInfo(
                         config.engineType,
-                        if (config.engineType != 0) {
+                        if (config.engineType == TTSEngineType.OFFLINE_NEURAL_AI.engineCode) {
                             EngineModelConfig(
                                 engineModel = config.engineModel,
                                 modelType = config.modelType,
@@ -613,7 +643,8 @@ class TtsPlaybackService : MediaSessionService() {
                         config.speed,
                         config.pitch,
                         Locale.forLanguageTag(config.language),
-                        config.speaker
+                        config.speaker,
+                        cloudCfg,
                     ) { initStatus ->
                         ttsStateHolder.updateEngineInitState(initStatus)
 
@@ -638,6 +669,13 @@ class TtsPlaybackService : MediaSessionService() {
                                 mediaSession?.player?.play()
                                 updateState(ttsStateHolder.state.value)
                             }
+                        } else if (initStatus == TtsEngineStatus.FAILED) {
+                            scope.launchMain {
+                                ttsStateHolder.update {
+                                    it.copy(ttsPlayerStatus = TtsPlaybackStatus.PAUSED)
+                                }
+                                updateState(ttsStateHolder.state.value)
+                            }
                         }
                     }
                 }
@@ -654,7 +692,10 @@ class TtsPlaybackService : MediaSessionService() {
             locator: Locator,
             sentenceIndex: Int
         ) {
-            serviceCallback.onSentenceComplete(locator, sentenceIndex)
+            val status = ttsStateHolder.state.value.ttsPlayerStatus
+            val markPlaying = ttsNavigator?.isPlaying() == true ||
+                status == TtsPlaybackStatus.PENDING_PLAYING
+            serviceCallback.onSentenceComplete(locator, sentenceIndex, markPlaying)
         }
 
         override fun onSpeakNextChapter(nextChapterIndex: Int): Boolean {
@@ -684,6 +725,18 @@ class TtsPlaybackService : MediaSessionService() {
                         stringResource(R.string.play_error, status)
                     )
                 }
+            }
+        }
+
+        override fun onError(message: String, isApiKeyMissing: Boolean, isNetworkIssue: Boolean) {
+            val err = when {
+                isApiKeyMissing -> TtsError.ApiKeyMissing
+                isNetworkIssue -> TtsError.NetworkError(url = null)
+                else -> TtsError.PlaybackFailed(reason = message)
+            }
+            ttsStateHolder.reportError(err, applicationContext)
+            scope.launchMain {
+                updateState(ttsStateHolder.state.value)
             }
         }
     }

@@ -11,7 +11,7 @@ interface SimpleTtsCallback {
      * 句子播放完成, 更新TtsStateHolder中的位置, 以便界面刷新高亮
      * @return true: 继续播放下一个句子, false: 停止播放
      */
-    fun onSentenceComplete(locator: Locator, sentenceIndex: Int)
+    fun onSentenceComplete(locator: Locator, sentenceIndex: Int, markPlaying: Boolean = true)
 
     /**
      * 需要加载下一章

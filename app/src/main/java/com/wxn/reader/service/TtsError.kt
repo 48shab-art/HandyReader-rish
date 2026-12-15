@@ -17,6 +17,7 @@ sealed class TtsError(
     // 初始化错误
     data object ServiceNotStarted : TtsError(1001)
     data object EngineNotReady : TtsError(1002, true)
+    data object ApiKeyMissing : TtsError(1003, true)
 
     // 播放错误
     data class PlaybackFailed(
@@ -51,6 +52,8 @@ fun TtsError.toLocalizedString(context: Context): String {
             context.getString(R.string.tts_error_service_not_started)
         is TtsError.EngineNotReady ->
             context.getString(R.string.tts_error_engine_not_ready)
+        is TtsError.ApiKeyMissing ->
+            context.getString(R.string.tts_error_gemini_api_key_missing)
         is TtsError.ChapterLoadFailed ->
             context.getString(R.string.tts_error_chapter_load_failed, chapterIndex)
         is TtsError.LanguageNotSupported ->

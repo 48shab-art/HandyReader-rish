@@ -441,9 +441,22 @@ fun ReaderView(
                 )
             }
 
+            val density = LocalDensity.current
+            var bottomBarHeightPx by remember { mutableIntStateOf(0) }
+            val navBarBottomDp = WindowInsets.navigationBarsIgnoringVisibility
+                .asPaddingValues()
+                .calculateBottomPadding()
+            val bottomBarHeightDp = with(density) { bottomBarHeightPx.toDp() }
+            val floatingMenuBottomClearance = if (areToolbarsVisible && bottomBarHeightDp > 0.dp) {
+                bottomBarHeightDp + 8.dp
+            } else {
+                navBarBottomDp + 16.dp
+            }
+
             TtsPlayer(
                 viewModel = viewModel,
                 areToolbarsVisible = areToolbarsVisible,
+                bottomClearance = floatingMenuBottomClearance,
                 ttsPlayStatus = ttsPlayStatus,
                 speed = ttsSpeed,
                 pitch = ttsPitch,
@@ -466,18 +479,6 @@ fun ReaderView(
                 onSkipToNextUtterance = { viewModel.skipToNextUtterance() },
                 onSkipToPreviousUtterance = { viewModel.skipToPreviousUtterance() }
             )
-
-            val density = LocalDensity.current
-            var bottomBarHeightPx by remember { mutableIntStateOf(0) }
-            val navBarBottomDp = WindowInsets.navigationBarsIgnoringVisibility
-                .asPaddingValues()
-                .calculateBottomPadding()
-            val bottomBarHeightDp = with(density) { bottomBarHeightPx.toDp() }
-            val floatingMenuBottomClearance = if (areToolbarsVisible && bottomBarHeightDp > 0.dp) {
-                bottomBarHeightDp + 8.dp
-            } else {
-                navBarBottomDp + 16.dp
-            }
 
             ReaderDrawer(
                 viewModel = viewModel,

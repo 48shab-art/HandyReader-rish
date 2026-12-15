@@ -121,6 +121,7 @@ import com.wxn.reader.presentation.bookReader.components.modals.ReadUiEditType
 import com.wxn.reader.presentation.bookReader.util.TtsPlayerPanelStatus
 import com.wxn.reader.presentation.mainReader.helpers.JumpHelper
 import com.wxn.reader.service.TtsEngineStatus
+import com.wxn.reader.service.TtsState
 import com.wxn.reader.ui.theme.stringResource
 import com.wxn.reader.util.FileAccessValidator
 import com.wxn.reader.util.BatteryOptimizationHelper
@@ -130,6 +131,7 @@ import com.wxn.reader.util.LanguageInfo
 import com.wxn.reader.util.LanguageUtil
 import com.wxn.reader.util.DictionaryHelper
 import com.wxn.reader.util.TranslatorHelper
+import com.wxn.reader.util.tts.GeminiTtsCredentialStore
 import com.wxn.reader.util.tts.TtsNavigator
 import com.wxn.reader.util.tts.data.Speaker
 import dagger.hilt.android.lifecycle.HiltViewModel
@@ -235,6 +237,7 @@ class MainReadViewModel @Inject constructor(
 
     val ttsPreferencesUtil: TtsPreferencesUtil,
     val ttsModelsRepository: TTSModelsRepository,
+    private val geminiTtsCredentialStore: GeminiTtsCredentialStore,
 
     private val translateRepository: TranslateRepository,
 
@@ -1074,6 +1077,17 @@ class MainReadViewModel @Inject constructor(
 
     private val _ttsPlayTimes = MutableStateFlow(0.0f)
     val ttsPlayTimes: StateFlow<Float> = _ttsPlayTimes.asStateFlow()
+
+    val geminiApiKey: StateFlow<String> = geminiTtsCredentialStore.apiKeyFlow
+    val ttsState: StateFlow<TtsState> = pageController.ttsStateHolder.state
+
+    data class TtsErrorBanner(
+        val message: String,
+        val isApiKeyMissing: Boolean = false,
+    )
+
+    private val _ttsErrorBanner = MutableStateFlow<TtsErrorBanner?>(null)
+    val ttsErrorBanner: StateFlow<TtsErrorBanner?> = _ttsErrorBanner.asStateFlow()
 
     private val _showClickAreaMode = MutableStateFlow(-1)
     val showClickAreaMode: StateFlow<Int> = _showClickAreaMode.asStateFlow()
@@ -4199,6 +4213,7 @@ class MainReadViewModel @Inject constructor(
 
     fun resumeTtsPlaying() {
         Logger.i("MainReadViewModel:resumeTtsPlaying")
+        _ttsErrorBanner.value = null
         if (pageController.resumeTtsPlaying()) {
             /* do nothing */
         } else {
@@ -4232,6 +4247,17 @@ class MainReadViewModel @Inject constructor(
     private fun ttsPlay() {
         setTtsPanelStatus(TtsPlayerPanelStatus.PanelShowPlayer) //显示TtsPlayer面板
         _showMenu.value = false  //隐藏其他菜单
+        _ttsErrorBanner.value = null
+
+        val currentEngine = _ttsPrefs.value?.ttsEngineType ?: TTSEngineType.SYSTEM
+        if (currentEngine == TTSEngineType.GEMINI && geminiTtsCredentialStore.getApiKey().isBlank()) {
+            _ttsPlayStatus.value = TtsPlaybackStatus.PAUSED
+            _ttsErrorBanner.value = TtsErrorBanner(
+                message = context.getString(R.string.tts_error_gemini_api_key_missing),
+                isApiKeyMissing = true,
+            )
+            return
+        }
 
         Logger.i("MainReadViewModel::ttsPlay")
         _ttsPlayStatus.value = TtsPlaybackStatus.PENDING_PLAYING
@@ -4261,13 +4287,23 @@ class MainReadViewModel @Inject constructor(
                     }
                 } else {        //失败的情况
                     _ttsPlayStatus.value = TtsPlaybackStatus.PAUSED
-                    // 显示TTS初始化失败提示
-                    viewModelScope.launchMain {
-                        ToastUtil.show(R.string.tts_init_failed)
+                    if (_ttsErrorBanner.value == null) {
+                        _ttsErrorBanner.value = TtsErrorBanner(
+                            message = context.getString(R.string.tts_init_failed),
+                            isApiKeyMissing = false,
+                        )
                     }
                 }
             }
         }
+    }
+
+    override fun onTtsErrorMessage(message: String?, isApiKeyMissing: Boolean) {
+        _ttsErrorBanner.value = message?.let { TtsErrorBanner(it, isApiKeyMissing) }
+    }
+
+    fun dismissTtsErrorBanner() {
+        _ttsErrorBanner.value = null
     }
 
     override fun onTtsPlayStatus(ttsPlayStatus: TtsPlaybackStatus) {
@@ -4297,8 +4333,8 @@ class MainReadViewModel @Inject constructor(
     private suspend fun getTtsConfig(): TtsConfig {
         val ttsPref = ttsPreferencesUtil.ttsPreferencesFlow.firstOrNull()
 
-        val engineType =
-            if ((ttsPref?.ttsEngineType ?: TTSEngineType.SYSTEM) == TTSEngineType.SYSTEM) 0 else 1
+        val ttsEngineType = ttsPref?.ttsEngineType ?: TTSEngineType.SYSTEM
+        val engineType = ttsEngineType.engineCode
 
         var speed = ttsPref?.speed ?: 1.0f
         var pitch = ttsPref?.pitch ?: 1.0f
@@ -4404,7 +4440,12 @@ class MainReadViewModel @Inject constructor(
             speaker = speaker ?: 0,
             speed = speed,
             pitch = pitch,
-            language = if (engineType == 1 && engineModel.isNotEmpty()) modelLocale else lang
+            language = if (engineType == 1 && engineModel.isNotEmpty()) modelLocale else lang,
+            geminiApiKey = geminiTtsCredentialStore.getApiKey(),
+            geminiModel = ttsPref?.geminiModel ?: TtsPreferences.DEFAULT_GEMINI_MODEL,
+            geminiVoice = ttsPref?.geminiVoice ?: TtsPreferences.DEFAULT_GEMINI_VOICE,
+            geminiStylePrompt = ttsPref?.geminiStylePrompt.orEmpty(),
+            edgeVoice = ttsPref?.edgeVoice ?: TtsPreferences.DEFAULT_EDGE_VOICE,
         )
     }
 
@@ -4429,6 +4470,7 @@ class MainReadViewModel @Inject constructor(
     }
 
     fun stopTts() {
+        _ttsErrorBanner.value = null
         pageController.stopTts()
         setTtsPanelStatus(TtsPlayerPanelStatus.PanelClose)
         _showMenu.value = true
@@ -4516,6 +4558,54 @@ class MainReadViewModel @Inject constructor(
         pageController.skipToPreviousUtterance()
     }
 
+    fun seekTtsToProgress(progress: Float) {
+        val sentences = pageController.ttsStateHolder.state.value.speakingSentences
+        if (sentences.isEmpty()) return
+        val clamped = progress.coerceIn(0f, 1f)
+        val targetIndex = kotlin.math.round(clamped * sentences.lastIndex)
+            .toInt()
+            .coerceIn(0, sentences.lastIndex)
+        pageController.seekToSentence(targetIndex)
+    }
+
+    fun updateGeminiApiKey(apiKey: String) {
+        geminiTtsCredentialStore.saveApiKey(apiKey)
+        _ttsErrorBanner.value = null
+        pageController.ttsStateHolder.updateEngineInitState(TtsEngineStatus.IDLE)
+    }
+
+    fun updateGeminiModel(model: String) {
+        viewModelScope.launchIO {
+            val prefs = _ttsPrefs.value ?: return@launchIO
+            ttsPreferencesUtil.updatePreferences(prefs.copy(geminiModel = model))
+            pageController.ttsStateHolder.updateEngineInitState(TtsEngineStatus.IDLE)
+        }
+    }
+
+    fun updateGeminiVoice(voice: String) {
+        viewModelScope.launchIO {
+            val prefs = _ttsPrefs.value ?: return@launchIO
+            ttsPreferencesUtil.updatePreferences(prefs.copy(geminiVoice = voice))
+            pageController.ttsStateHolder.updateEngineInitState(TtsEngineStatus.IDLE)
+        }
+    }
+
+    fun updateGeminiStylePrompt(prompt: String) {
+        viewModelScope.launchIO {
+            val prefs = _ttsPrefs.value ?: return@launchIO
+            ttsPreferencesUtil.updatePreferences(prefs.copy(geminiStylePrompt = prompt))
+            pageController.ttsStateHolder.updateEngineInitState(TtsEngineStatus.IDLE)
+        }
+    }
+
+    fun updateEdgeVoice(voiceShortName: String) {
+        viewModelScope.launchIO {
+            val prefs = _ttsPrefs.value ?: return@launchIO
+            ttsPreferencesUtil.updatePreferences(prefs.copy(edgeVoice = voiceShortName))
+            pageController.ttsStateHolder.updateEngineInitState(TtsEngineStatus.IDLE)
+        }
+    }
+
     fun getSupportedLanguages(): List<LanguageInfo> {
         val ttsLocales = pageController.ttsStateHolder.state.value.supportedLanguages
         val languages = ttsLocales.map { locale ->
@@ -4549,8 +4639,9 @@ class MainReadViewModel @Inject constructor(
     fun updateTTSEngineType(engineType: TTSEngineType) {
         viewModelScope.launch {
             val ttsPrefs = _ttsPrefs.value ?: return@launch
-            // Clear model selection when switching to system TTS
-            val (newModel, newSpeaker) = if (engineType == TTSEngineType.SYSTEM) {
+            _ttsErrorBanner.value = null
+            // Clear model selection when switching away from Sherpa offline AI
+            val (newModel, newSpeaker) = if (engineType != TTSEngineType.OFFLINE_NEURAL_AI) {
                 null to 0
             } else {
                 ttsPrefs.selectedTTSModel to ttsPrefs.selectedSpeaker
@@ -4565,12 +4656,16 @@ class MainReadViewModel @Inject constructor(
                 )
             )
 
-            if (engineType == TTSEngineType.SYSTEM) {
+            if (engineType != TTSEngineType.OFFLINE_NEURAL_AI) {
                 _currentSpeakers.value = emptyList<Speaker>()
                 _localTTSModels.value = emptyList<TTSModelData>()
             }
 
-            pauseTtsPlaying()
+            if (_ttsPlayStatus.value.isPlaying) {
+                pauseTtsPlaying()
+            } else {
+                _ttsPlayStatus.value = TtsPlaybackStatus.PAUSED
+            }
 
             //更改引擎,则需要重新初始化引擎
             pageController.ttsStateHolder.updateEngineInitState(TtsEngineStatus.IDLE)

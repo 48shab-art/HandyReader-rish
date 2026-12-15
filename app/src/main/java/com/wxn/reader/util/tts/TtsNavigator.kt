@@ -9,6 +9,7 @@ import androidx.lifecycle.ProcessLifecycleOwner
 import com.wxn.base.bean.EngineModelConfig
 import com.wxn.base.bean.Locator
 import com.wxn.base.bean.SpeakSentence
+import com.wxn.base.bean.TTSEngineType
 import com.wxn.base.util.Coroutines
 import com.wxn.base.util.Logger
 import com.wxn.base.util.ToastUtil
@@ -93,6 +94,7 @@ class TtsNavigator(
         fun onSpeakSentence(locator: Locator, sentenceIndex: Int)
         fun onSpeakNextChapter(nextChapterIndex: Int): Boolean
         fun onFinished(status: Int)
+        fun onError(message: String, isApiKeyMissing: Boolean = false, isNetworkIssue: Boolean = false) {}
     }
 
     private var ttsLocale: Locale = LanguageUtil.LANG_EN.locale
@@ -126,6 +128,42 @@ class TtsNavigator(
     private val engineInitDeferredRef = AtomicReference(CompletableDeferred<Unit>())
 
     private var speech: Speech? = null
+
+    @Volatile
+    private var activeEngineTypeCode: Int = 0
+
+    private var cloudEngine: CloudTtsAudioEngine? = null
+
+    private val cloudListener = object : CloudTtsAudioEngine.Listener {
+        override fun onCheckTimer(): Boolean = callback?.onTimer() ?: true
+
+        override fun onTimerExpired() {
+            callback?.onFinished(STATUS_TIMER_EXPIRED)
+        }
+
+        override fun onSpeakLocator(locator: Locator, sentenceIndex: Int) {
+            speechSentenceIndex = sentenceIndex
+            playSentenceIndex = sentenceIndex
+            callback?.onSpeakSentence(locator, sentenceIndex)
+        }
+
+        override fun onNeedNextChapter(nextChapterIndex: Int): Boolean {
+            return callback?.onSpeakNextChapter(nextChapterIndex) ?: false
+        }
+
+        override fun onFinishedNormal() {
+            callback?.onFinished(STATUS_NORMAL_FINISH)
+        }
+
+        override fun onError(message: String, isApiKeyMissing: Boolean, isNetworkIssue: Boolean) {
+            callback?.onError(message, isApiKeyMissing, isNetworkIssue)
+        }
+    }
+
+    private fun isCloudEngineActive(): Boolean {
+        return activeEngineTypeCode == TTSEngineType.GEMINI.engineCode ||
+            activeEngineTypeCode == TTSEngineType.EDGE_TTS.engineCode
+    }
 
     init {
         scope.launch {
@@ -243,22 +281,24 @@ class TtsNavigator(
     override fun skipToPreviousUtterance(): Boolean {
         Logger.i("TtsNavigator:skipToPreviousUtterance")
         resetShutdownTimer()
-        if (true != speech?.isSpeaking) {
-            Logger.i("TtsNavigator:skipToPreviousUtterance:isNotSpeaking, pass")
+        if (isCloudEngineActive()) {
+            return cloudEngine?.skipToPreviousParagraph() ?: false
+        }
+        val targetIndex = findPreviousParagraphStartIndex()
+        if (targetIndex < 0) {
+            Logger.i("TtsNavigator:skipToPreviousUtterance:at start, pass")
             return false
         }
-        if (speechSentenceIndex <= 0) {
-            Logger.i("TtsNavigator:skipToPreviousUtterance:speechSentenceIndex<0, pass")
-            return false
-        }
+        val wasSpeaking = speech?.isSpeaking == true || playJob?.isActive == true
         scope.launchIO {
             withState {
-                val curIndex = speechSentenceIndex
-                if (curIndex <= 0) return@withState
-                speechSentenceIndex = curIndex - 1
-                playSentenceIndex = curIndex - 1
+                speechSentenceIndex = targetIndex
+                playSentenceIndex = targetIndex
+                curSentences.getOrNull(targetIndex)?.let {
+                    callback?.onSpeakSentence(it.locator, targetIndex)
+                }
             }
-            restartChannel()
+            restartChannel(needResume = wasSpeaking)
         }
         return true
     }
@@ -266,28 +306,97 @@ class TtsNavigator(
     override fun skipToNextUtterance(): Boolean {
         Logger.i("TtsNavigator:skipToNextUtterance")
         resetShutdownTimer()
-        if (true != speech?.isSpeaking) {
-            Logger.d("TtsNavigator:skipToNextUtterance:is not speaking, pass")
+        if (isCloudEngineActive()) {
+            return cloudEngine?.skipToNextParagraph() ?: false
+        }
+        val targetIndex = findNextParagraphStartIndex()
+        if (targetIndex < 0) {
+            Logger.w("TtsNavigator:skipToNextUtterance:at end, pass")
             return false
         }
-        if (speechSentenceIndex >= curSentences.size - 1) {
-            Logger.w("TtsNavigator:skipToNextUtterance:speechSentenceIndex >= curSentences.size, pass")
-            return false
-        }
+        val wasSpeaking = speech?.isSpeaking == true || playJob?.isActive == true
         scope.launchIO {
             withState {
-                val curIndex = speechSentenceIndex
-                speechSentenceIndex = curIndex + 1
-                playSentenceIndex = curIndex + 1
+                speechSentenceIndex = targetIndex
+                playSentenceIndex = targetIndex
+                curSentences.getOrNull(targetIndex)?.let {
+                    callback?.onSpeakSentence(it.locator, targetIndex)
+                }
             }
-            restartChannel()
+            restartChannel(needResume = wasSpeaking)
         }
         return true
+    }
+
+    override fun seekToSentence(sentenceIndex: Int): Boolean {
+        Logger.i("TtsNavigator:seekToSentence:$sentenceIndex")
+        resetShutdownTimer()
+        if (isCloudEngineActive()) {
+            return cloudEngine?.seekToSentenceIndex(sentenceIndex) ?: false
+        }
+        if (curSentences.isEmpty()) return false
+        val clamped = sentenceIndex.coerceIn(0, curSentences.lastIndex)
+        val wasSpeaking = speech?.isSpeaking == true || playJob?.isActive == true
+        scope.launchIO {
+            withState {
+                speechSentenceIndex = clamped
+                playSentenceIndex = clamped
+                curSentences.getOrNull(clamped)?.let {
+                    callback?.onSpeakSentence(it.locator, clamped)
+                }
+            }
+            restartChannel(needResume = wasSpeaking)
+        }
+        return true
+    }
+
+    private fun findPreviousParagraphStartIndex(): Int {
+        val list = curSentences
+        if (list.isEmpty() || speechSentenceIndex <= 0) return -1
+        val curIdx = speechSentenceIndex.coerceIn(0, list.lastIndex)
+        val curPara = list[curIdx].locator.startParagraphIndex
+        // Walk backwards to find the previous paragraph
+        var prevParaEnd = curIdx - 1
+        while (prevParaEnd >= 0 && list[prevParaEnd].locator.startParagraphIndex == curPara) {
+            prevParaEnd--
+        }
+        if (prevParaEnd < 0) {
+            // Already in the first paragraph; jump to start of first paragraph if not at 0
+            return if (curIdx > 0) 0 else -1
+        }
+        val targetPara = list[prevParaEnd].locator.startParagraphIndex
+        var prevParaStart = prevParaEnd
+        while (prevParaStart > 0 && list[prevParaStart - 1].locator.startParagraphIndex == targetPara) {
+            prevParaStart--
+        }
+        return prevParaStart
+    }
+
+    private fun findNextParagraphStartIndex(): Int {
+        val list = curSentences
+        if (list.isEmpty() || speechSentenceIndex >= list.lastIndex) return -1
+        val curIdx = speechSentenceIndex.coerceIn(0, list.lastIndex)
+        val curPara = list[curIdx].locator.startParagraphIndex
+        for (i in (curIdx + 1) until list.size) {
+            if (list[i].locator.startParagraphIndex != curPara) {
+                return i
+            }
+        }
+        return (curIdx + 1).takeIf { it < list.size } ?: -1
     }
 
     override fun setSpeakSentences(sentences: List<SpeakSentence>, startSentenceIndex: Int) {
         Logger.i("TtsNavigator::setSpeakSentences:sentences.size=${sentences.size},startSentenceIndex=$startSentenceIndex")
         resetShutdownTimer()
+        if (isCloudEngineActive()) {
+            scope.launchIO {
+                withState {
+                    replaceSentences(sentences, startSentenceIndex)
+                }
+                cloudEngine?.setSentences(sentences, startSentenceIndex)
+            }
+            return
+        }
         scope.launchIO {
             withState {
                 replaceSentences(sentences, startSentenceIndex)
@@ -303,6 +412,12 @@ class TtsNavigator(
     override fun play() {
         Logger.i("TtsNavigator:play")
         cancelShutdownTimer()
+        if (isCloudEngineActive()) {
+            playJob?.cancel()
+            playJob = null
+            cloudEngine?.play()
+            return
+        }
         playJob?.cancel()
         Logger.i("TtsNavigator:play:cancel old playJob")
         playJob = scope.launchIO {
@@ -536,6 +651,10 @@ class TtsNavigator(
                     )
                 }
             }
+            if (isCloudEngineActive()) {
+                cloudEngine?.setSpeed(speechSpeed)
+                return
+            }
             scope.launchIO {
                 Logger.d("TtsNavigator::setSpeed: try to wait engine init")
                 if (!ensureEngineInitialized()) return@launchIO
@@ -685,6 +804,7 @@ class TtsNavigator(
         pitch: Float,
         language: Locale,
         speakerIndex: Int,
+        cloudConfig: CloudTtsAudioEngine.Config?,
         onInit: (TtsEngineStatus) -> Unit) {
         Logger.i("TtsNavigator:setEngineInfo:engineType=$engineType,config=$modelConfig," +
                 "speed=$speed,pitch=$pitch,language=$language,speakerIndex=$speakerIndex")
@@ -692,8 +812,58 @@ class TtsNavigator(
         val validPitch = (round(pitch * 100) / 100f).coerceIn(TTS_MIN_PITCH, TTS_MAX_PITCH)
         this.speed = validSpeed
         this.pitch = validPitch
+        this.activeEngineTypeCode = engineType
         lastEngineConfig = EngineConfig(engineType, modelConfig, validSpeed, validPitch, language, speakerIndex)
         cancelShutdownTimer()
+
+        val isCloud = engineType == TTSEngineType.GEMINI.engineCode ||
+            engineType == TTSEngineType.EDGE_TTS.engineCode
+
+        if (isCloud) {
+            scope.launchIO {
+                if (isShutdown) return@launchIO
+                playJob?.cancel()
+                playJob = null
+                val oldSpeech = speech
+                speech = null
+                oldSpeech?.shutdown(null)
+
+                val resolvedConfig = cloudConfig ?: CloudTtsAudioEngine.Config(
+                    engineType = TTSEngineType.fromCode(engineType),
+                    speed = validSpeed,
+                    geminiApiKey = "",
+                    geminiModel = "gemini-3.8-flash-tts",
+                    geminiVoice = "Kore",
+                    geminiStylePrompt = "",
+                    edgeVoice = "en-US-AriaNeural",
+                )
+
+                if (engineType == TTSEngineType.GEMINI.engineCode && resolvedConfig.geminiApiKey.isBlank()) {
+                    cloudEngine?.stop()
+                    callback?.onError(
+                        message = "Gemini API key is missing. Add it in TTS Settings.",
+                        isApiKeyMissing = true,
+                        isNetworkIssue = false,
+                    )
+                    onInit(TtsEngineStatus.FAILED)
+                    return@launchIO
+                }
+
+                val engine = cloudEngine ?: CloudTtsAudioEngine().also { cloudEngine = it }
+                engine.setListener(cloudListener)
+                engine.updateConfig(resolvedConfig)
+                val (sentencesSnapshot, startIdxSnapshot) = withState {
+                    curSentences.toList() to speechSentenceIndex
+                }
+                engine.setSentences(sentencesSnapshot, startIdxSnapshot)
+                onInit(if (isShutdown) TtsEngineStatus.FAILED else TtsEngineStatus.READY)
+            }
+            return
+        }
+
+        // Switching to System / Sherpa: stop cloud engine cleanly
+        cloudEngine?.stop()
+
         scope.launchIO {  //切换到协程中执行
             if (isShutdown) return@launchIO
             val oldEngineType = speech?.engineType ?: -1
@@ -875,6 +1045,7 @@ class TtsNavigator(
         Logger.i("TtsNavigator::pause")
         playJob?.cancel()
         playJob = null
+        cloudEngine?.pause()
         speech?.stopTextToSpeech()
         startShutdownTimer()
     }
@@ -883,12 +1054,18 @@ class TtsNavigator(
         Logger.i("TtsNavigator::pauseAndWait")
         playJob?.cancel()
         playJob = null
+        cloudEngine?.pause()
         speech?.stopAndWait()
         startShutdownTimer()
     }
 
     override fun resume() {
         Logger.i("TtsNavigator::resume: playSentenceIndex=$playSentenceIndex, speechSentenceIndex=$speechSentenceIndex")
+        if (isCloudEngineActive()) {
+            cancelShutdownTimer()
+            cloudEngine?.play()
+            return
+        }
         if (playSentenceIndex > speechSentenceIndex) {
             playSentenceIndex = speechSentenceIndex //同步TTS加载序列号 和 播放序列号
         }
@@ -901,6 +1078,7 @@ class TtsNavigator(
         Logger.i("TtsNavigator::stop")
         playJob?.cancel()
         playJob = null
+        cloudEngine?.stop()
         speech?.stopTextToSpeech()
         startShutdownTimer()
 
@@ -922,6 +1100,8 @@ class TtsNavigator(
         playJob?.cancel()
         engineInitJob?.cancel()
         cancelShutdownTimer()
+        cloudEngine?.shutdown()
+        cloudEngine = null
 
         // 关闭 Channel
         try {
@@ -947,7 +1127,11 @@ class TtsNavigator(
     }
 
     fun isPlaying(): Boolean {
-        val isPlaying = speech?.isSpeaking == true && playJob?.isActive == true
+        val isPlaying = if (isCloudEngineActive()) {
+            cloudEngine?.isPlaying() == true
+        } else {
+            speech?.isSpeaking == true && playJob?.isActive == true
+        }
         Logger.i("TtsNavigator::isPlaying[$isPlaying]")
         return isPlaying
     }

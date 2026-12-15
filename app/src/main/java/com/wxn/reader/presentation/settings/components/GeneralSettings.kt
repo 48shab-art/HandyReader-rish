@@ -387,6 +387,8 @@ fun GeneralSettings(
                     supportingContent = {
                         Text(
                             when (ttsPrefs?.ttsEngineType) {
+                                TTSEngineType.GEMINI -> stringResource(R.string.tts_engine_gemini)
+                                TTSEngineType.EDGE_TTS -> stringResource(R.string.tts_engine_edge)
                                 TTSEngineType.OFFLINE_NEURAL_AI -> {
                                     if (ttsPrefs?.selectedTTSModel != null) {
                                         "${stringResource(R.string.tts_engine_offline_ai)}: ${ttsPrefs?.selectedTTSModel}"
@@ -420,23 +422,12 @@ fun GeneralSettings(
                 AnimatedVisibility(visible = showTTSEngineSelection) {
                     val ctx = LocalContext.current
                     Column {
-                        TTSEngineType.entries.forEach { engineType ->
+                        TTSEngineType.selectableEngines.forEach { engineType ->
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .clickable {
-                                        if (engineType == TTSEngineType.OFFLINE_NEURAL_AI
-                                            && !SherpaOnnxDeviceChecker.isDeviceSupported(ctx)
-                                        ) {
-                                            ToastUtil.show(R.string.err_device_not_support_ai_tts)
-                                        } else {
-                                            if (engineType == TTSEngineType.OFFLINE_NEURAL_AI
-                                                && ttsPrefs?.isFirstAiTtsSelection == true
-                                            ) {
-                                                showAiTTSHintDialog = true
-                                            }
-                                            viewModel.updateTTSEngineType(engineType)
-                                        }
+                                        viewModel.updateTTSEngineType(engineType)
                                     }
                                     .padding(4.dp),
                                 verticalAlignment = Alignment.CenterVertically
@@ -444,23 +435,14 @@ fun GeneralSettings(
                                 RadioButton(
                                     selected = ttsPrefs?.ttsEngineType == engineType,
                                     onClick = {
-                                        if (engineType == TTSEngineType.OFFLINE_NEURAL_AI
-                                            && !SherpaOnnxDeviceChecker.isDeviceSupported(ctx)
-                                        ) {
-                                            ToastUtil.show(R.string.err_device_not_support_ai_tts)
-                                        } else {
-                                            if (engineType == TTSEngineType.OFFLINE_NEURAL_AI
-                                                && ttsPrefs?.isFirstAiTtsSelection == true
-                                            ) {
-                                                showAiTTSHintDialog = true
-                                            }
-                                            viewModel.updateTTSEngineType(engineType)
-                                        }
+                                        viewModel.updateTTSEngineType(engineType)
                                     }
                                 )
                                 Spacer(Modifier.width(8.dp))
                                 Text(
                                     when (engineType) {
+                                        TTSEngineType.GEMINI -> stringResource(R.string.tts_engine_gemini)
+                                        TTSEngineType.EDGE_TTS -> stringResource(R.string.tts_engine_edge)
                                         TTSEngineType.SYSTEM -> stringResource(R.string.tts_engine_system)
                                         TTSEngineType.OFFLINE_NEURAL_AI -> stringResource(R.string.tts_engine_offline_ai)
                                     }
