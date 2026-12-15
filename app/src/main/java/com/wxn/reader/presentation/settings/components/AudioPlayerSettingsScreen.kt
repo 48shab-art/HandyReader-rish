@@ -369,7 +369,7 @@ fun AudioPlayerSettingsScreen(
                                 listOf(
                                     TtsFallbackPolicy.STRICT_LOCK to R.string.tts_fallback_strict_lock,
                                     TtsFallbackPolicy.AUTO_SWITCH_EDGE to R.string.tts_fallback_auto_edge,
-                                    TtsFallbackPolicy.OFFLINE_ONLY to R.string.tts_fallback_offline_only,
+                                    TtsFallbackPolicy.OFFLINE_SYSTEM_ONLY to R.string.tts_fallback_offline_only,
                                 ).forEachIndexed { index, (policy, labelRes) ->
                                     SegmentedButton(
                                         selected = prefs.fallbackPolicy == policy,
