@@ -51,7 +51,8 @@ class TtsStateHolder @Inject constructor(
                         preferences.geminiModel != current.geminiModel ||
                             preferences.geminiVoice != current.geminiVoice ||
                             preferences.geminiStylePrompt != current.geminiStylePrompt ||
-                            preferences.edgeVoice != current.edgeVoice
+                            preferences.edgeVoice != current.edgeVoice ||
+                            preferences.fallbackPolicy != current.fallbackPolicy
                     )
                     val newStatus =
                         if (current.ttsEngineStatus == TtsEngineStatus.READY &&
@@ -73,6 +74,7 @@ class TtsStateHolder @Inject constructor(
                         geminiVoice = preferences.geminiVoice,
                         geminiStylePrompt = preferences.geminiStylePrompt,
                         edgeVoice = preferences.edgeVoice,
+                        fallbackPolicy = preferences.fallbackPolicy,
                         ttsEngineStatus = newStatus
                     )
                 }
@@ -135,17 +137,56 @@ class TtsStateHolder @Inject constructor(
                 currentSentenceIndex = 0,
                 speakingSentences = emptyList(),
                 currentChapterIndex = 0,
+                currentChunkIndex = 0,
+                currentParagraphIndex = 0,
+                currentPositionMs = 0L,
+                currentChunkDurationMs = 0L,
+                chapterPositionMs = 0L,
+                chapterDurationMs = 0L,
+                bookId = 0L,
                 bookTitle = "",
                 chapterTitle = "",
                 bookCover = null,
+                bookFileType = "",
                 bookUri = null,
                 error = null,
+                nonBlockingNotice = null,
                 chapterSize = 0,
                 timePlayedMs = 0,
                 timeDuration = 0,
                 playSessionStartMs = 0
             )
         }
+    }
+
+    fun updatePlaybackTiming(
+        chunkIndex: Int,
+        paragraphIndex: Int,
+        sentenceIndex: Int,
+        chunkPositionMs: Long,
+        chunkDurationMs: Long,
+        chapterPositionMs: Long,
+        chapterDurationMs: Long,
+    ) {
+        update {
+            it.copy(
+                currentChunkIndex = chunkIndex,
+                currentParagraphIndex = paragraphIndex,
+                currentSentenceIndex = sentenceIndex,
+                currentPositionMs = chunkPositionMs,
+                currentChunkDurationMs = chunkDurationMs,
+                chapterPositionMs = chapterPositionMs,
+                chapterDurationMs = chapterDurationMs,
+            )
+        }
+    }
+
+    fun showNotice(message: String?) {
+        update { it.copy(nonBlockingNotice = message) }
+    }
+
+    fun clearNotice() {
+        update { it.copy(nonBlockingNotice = null) }
     }
 
     /**

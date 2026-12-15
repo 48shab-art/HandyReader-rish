@@ -2,6 +2,7 @@ package com.wxn.reader.service
 
 import com.wxn.base.bean.Locator
 import com.wxn.base.bean.SpeakSentence
+import com.wxn.base.bean.TtsFallbackPolicy
 import com.wxn.base.bean.TtsPlaybackStatus
 import java.util.Locale
 
@@ -33,29 +34,37 @@ data class TtsState(
     val geminiVoice: String = "Kore",
     val geminiStylePrompt: String = "",
     val edgeVoice: String = "en-US-AriaNeural",
+    val fallbackPolicy: TtsFallbackPolicy = TtsFallbackPolicy.AUTO_SWITCH_EDGE,
 
     // 播放进度
     val currentLocator: Locator? = null,
     val currentSentenceIndex: Int = 0,
     val currentChapterIndex: Int = 0,
+    val currentChunkIndex: Int = 0,
+    val currentParagraphIndex: Int = 0,
+    val currentPositionMs: Long = 0L,
+    val currentChunkDurationMs: Long = 0L,
+    val chapterPositionMs: Long = 0L,
+    val chapterDurationMs: Long = 0L,
 
     val speakingSentences: List<SpeakSentence> = emptyList(),
 
     // 通知显示信息
+    val bookId: Long = 0L,
     val bookTitle: String = "",
     val chapterTitle: String = "",
     val bookCover: String? = null,
+    val bookFileType: String = "",
     val bookLocale: Locale? = null,
     val bookUri: String? = null,
 
     val chapterSize: Int = 0,
 
-    // 错误信息
+    // 错误信息与非阻塞提示
     val error: TtsError? = null,
+    val nonBlockingNotice: String? = null,
 
     // 服务状态
-//    val serviceBound: Boolean = false,
-//    val serviceStarting: Boolean = false,
     val serviceStatus: TtsServiceStatus = TtsServiceStatus.IDLE,
 
     //TTS 播放时长限制

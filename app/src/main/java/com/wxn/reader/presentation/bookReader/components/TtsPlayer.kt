@@ -89,6 +89,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.wxn.base.bean.TTSEngineType
+import com.wxn.base.bean.TtsFallbackPolicy
 import com.wxn.base.bean.TtsPlaybackStatus
 import com.wxn.bookread.data.model.preference.TtsPreferences
 import com.wxn.bookread.ext.fmtToTime
@@ -101,6 +102,7 @@ import com.wxn.reader.util.LanguageInfo
 import com.wxn.reader.util.format
 import com.wxn.reader.util.tts.TtsNavigator
 import com.wxn.reader.util.tts.TtsVoiceCatalog
+import kotlinx.coroutines.delay
 import kotlin.math.abs
 import kotlin.math.round
 
@@ -195,10 +197,19 @@ fun TtsPlayer(
 
     val totalSentences = ttsState.speakingSentences.size
     val currentSentenceIdx = ttsState.currentSentenceIndex
-    val chapterProgress = if (totalSentences > 1) {
+    val chapterProgress = if (ttsState.chapterDurationMs > 0L) {
+        (ttsState.chapterPositionMs.toFloat() / ttsState.chapterDurationMs.toFloat()).coerceIn(0f, 1f)
+    } else if (totalSentences > 1) {
         (currentSentenceIdx.toFloat() / (totalSentences - 1).toFloat()).coerceIn(0f, 1f)
     } else {
         0f
+    }
+
+    LaunchedEffect(ttsState.nonBlockingNotice) {
+        if (ttsState.nonBlockingNotice != null) {
+            delay(4000L)
+            viewModel.dismissTtsNotice()
+        }
     }
 
     // Anchored compact floating card directly over the bottom of the Reader page
@@ -260,6 +271,7 @@ fun TtsPlayer(
                                 speed = speed,
                                 engineBadgeLabel = engineBadgeLabel,
                                 errorBanner = ttsErrorBanner,
+                                nonBlockingNotice = ttsState.nonBlockingNotice,
                                 onScrubFinished = { target -> viewModel.seekTtsToProgress(target) },
                                 onPlay = onPlay,
                                 onPause = onPause,
@@ -297,6 +309,7 @@ fun TtsPlayer(
                                 onGeminiApiKeyChange = { key -> viewModel.updateGeminiApiKey(key) },
                                 onGeminiModelChange = { model -> viewModel.updateGeminiModel(model) },
                                 onGeminiStylePromptChange = { prompt -> viewModel.updateGeminiStylePrompt(prompt) },
+                                onFallbackPolicyChange = { policy -> viewModel.updateTtsFallbackPolicy(policy) },
                                 onSpeedChange = onSpeedChange,
                                 onPitchChange = onPitchChange,
                                 onPlayTimeChange = onPlayTimeChange,
@@ -353,6 +366,7 @@ fun TtsPlayer(
                                 speed = speed,
                                 engineBadgeLabel = engineBadgeLabel,
                                 errorBanner = ttsErrorBanner,
+                                nonBlockingNotice = ttsState.nonBlockingNotice,
                                 onScrubFinished = { target -> viewModel.seekTtsToProgress(target) },
                                 onPlay = onPlay,
                                 onPause = onPause,
@@ -383,6 +397,7 @@ private fun ExpressiveListenCardContent(
     speed: Float,
     engineBadgeLabel: String,
     errorBanner: MainReadViewModel.TtsErrorBanner?,
+    nonBlockingNotice: String? = null,
     onScrubFinished: (Float) -> Unit,
     onPlay: () -> Unit,
     onPause: () -> Unit,
@@ -459,6 +474,26 @@ private fun ExpressiveListenCardContent(
                             }
                         }
                     }
+                }
+            }
+        }
+
+        // Brief non-blocking notice (e.g. silent Edge fallback on Gemini 429)
+        AnimatedVisibility(visible = nonBlockingNotice != null && errorBanner == null) {
+            if (nonBlockingNotice != null) {
+                Surface(
+                    shape = RoundedCornerShape(14.dp),
+                    color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.85f),
+                    contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Text(
+                        text = nonBlockingNotice,
+                        style = MaterialTheme.typography.labelSmall,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                    )
                 }
             }
         }
@@ -685,6 +720,7 @@ private fun TtsSettingsCardContent(
     onGeminiApiKeyChange: (String) -> Unit,
     onGeminiModelChange: (String) -> Unit,
     onGeminiStylePromptChange: (String) -> Unit,
+    onFallbackPolicyChange: (TtsFallbackPolicy) -> Unit,
     onSpeedChange: (Float) -> Unit,
     onPitchChange: (Float) -> Unit,
     onPlayTimeChange: (Float) -> Unit,
@@ -951,6 +987,40 @@ private fun TtsSettingsCardContent(
                             thumbSize = 18.dp,
                             modifier = Modifier.fillMaxWidth(),
                         )
+                    }
+                }
+            }
+
+            // 3-Way Fallback Policy
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Text(
+                    text = stringResource(R.string.tts_fallback_policy_label),
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                val activePolicy = ttsPrefs?.fallbackPolicy ?: TtsFallbackPolicy.AUTO_SWITCH_EDGE
+                val policyEntries = listOf(
+                    TtsFallbackPolicy.STRICT_LOCK to stringResource(R.string.tts_fallback_strict_lock),
+                    TtsFallbackPolicy.AUTO_SWITCH_EDGE to stringResource(R.string.tts_fallback_auto_edge),
+                    TtsFallbackPolicy.OFFLINE_SYSTEM_ONLY to stringResource(R.string.tts_fallback_offline_only),
+                )
+                SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
+                    policyEntries.forEachIndexed { index, (policy, label) ->
+                        SegmentedButton(
+                            selected = activePolicy == policy,
+                            onClick = { onFallbackPolicyChange(policy) },
+                            shape = SegmentedButtonDefaults.itemShape(
+                                index = index,
+                                count = policyEntries.size,
+                            ),
+                        ) {
+                            Text(
+                                text = label,
+                                style = MaterialTheme.typography.labelSmall,
+                                maxLines = 1,
+                                softWrap = false,
+                            )
+                        }
                     }
                 }
             }

@@ -19,6 +19,7 @@ import com.wxn.bookread.data.source.local.TtsPreferencesUtil
 import com.wxn.reader.service.TtsEngineStatus
 import com.wxn.reader.ui.theme.stringResource
 import com.wxn.reader.util.LanguageUtil
+import com.wxn.reader.util.tts.offline.OfflineTtsRepository
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.TimeoutCancellationException
@@ -46,7 +47,10 @@ import kotlin.coroutines.suspendCoroutine
 
 class TtsNavigator(
     val context: Context,
-    val ttsPreferencesUtil: TtsPreferencesUtil
+    val ttsPreferencesUtil: TtsPreferencesUtil,
+    private val chunkCache: TtsChunkCache? = null,
+    private val offlineRepo: OfflineTtsRepository? = null,
+    private val resumeStore: TtsResumeStore? = null,
 ) : ITtsNavigator, DefaultLifecycleObserver {
 
     private data class EngineConfig(
@@ -95,6 +99,16 @@ class TtsNavigator(
         fun onSpeakNextChapter(nextChapterIndex: Int): Boolean
         fun onFinished(status: Int)
         fun onError(message: String, isApiKeyMissing: Boolean = false, isNetworkIssue: Boolean = false) {}
+        fun onPlaybackProgress(
+            chunkIndex: Int,
+            paragraphIndex: Int,
+            sentenceIndex: Int,
+            chunkPositionMs: Long,
+            chunkDurationMs: Long,
+            chapterPositionMs: Long,
+            chapterDurationMs: Long,
+        ) {}
+        fun onNonBlockingNotice(message: String) {}
     }
 
     private var ttsLocale: Locale = LanguageUtil.LANG_EN.locale
@@ -157,6 +171,55 @@ class TtsNavigator(
 
         override fun onError(message: String, isApiKeyMissing: Boolean, isNetworkIssue: Boolean) {
             callback?.onError(message, isApiKeyMissing, isNetworkIssue)
+        }
+
+        override fun onPlaybackProgress(
+            chunkIndex: Int,
+            paragraphIndex: Int,
+            sentenceIndex: Int,
+            chunkPositionMs: Long,
+            chunkDurationMs: Long,
+            chapterPositionMs: Long,
+            chapterDurationMs: Long,
+        ) {
+            callback?.onPlaybackProgress(
+                chunkIndex = chunkIndex,
+                paragraphIndex = paragraphIndex,
+                sentenceIndex = sentenceIndex,
+                chunkPositionMs = chunkPositionMs,
+                chunkDurationMs = chunkDurationMs,
+                chapterPositionMs = chapterPositionMs,
+                chapterDurationMs = chapterDurationMs,
+            )
+        }
+
+        override fun onNonBlockingNotice(message: String) {
+            callback?.onNonBlockingNotice(message)
+        }
+
+        override fun onFallbackToSystemTts(sentenceIndex: Int) {
+            Logger.i("TtsNavigator: onFallbackToSystemTts at sentenceIndex=$sentenceIndex")
+            cloudEngine?.pause()
+            activeEngineTypeCode = TTSEngineType.SYSTEM.engineCode
+            speechSentenceIndex = sentenceIndex.coerceIn(0, (curSentences.size - 1).coerceAtLeast(0))
+            playSentenceIndex = speechSentenceIndex
+            callback?.onNonBlockingNotice("Offline policy — playing with System TTS")
+            val lang = lastEngineConfig?.language ?: ttsLocale
+            setEngineInfo(
+                engineType = TTSEngineType.SYSTEM.engineCode,
+                modelConfig = null,
+                speed = speed,
+                pitch = pitch,
+                language = lang,
+                speakerIndex = 0,
+                cloudConfig = null,
+            ) { initStatus ->
+                if (initStatus == TtsEngineStatus.READY && !isShutdown) {
+                    scope.launchIO {
+                        restartChannel(needResume = false, forceResume = true)
+                    }
+                }
+            }
         }
     }
 
@@ -350,6 +413,38 @@ class TtsNavigator(
         return true
     }
 
+    override fun seekToProgress(progress: Float): Boolean {
+        Logger.i("TtsNavigator:seekToProgress:$progress")
+        resetShutdownTimer()
+        if (isCloudEngineActive()) {
+            return cloudEngine?.seekToProgress(progress) ?: false
+        }
+        if (curSentences.isEmpty()) return false
+        val clamped = progress.coerceIn(0f, 1f)
+        val targetIndex = kotlin.math.round(clamped * curSentences.lastIndex)
+            .toInt()
+            .coerceIn(0, curSentences.lastIndex)
+        return seekToSentence(targetIndex)
+    }
+
+    override fun seekToPositionMs(positionMs: Long): Boolean {
+        Logger.i("TtsNavigator:seekToPositionMs:$positionMs")
+        resetShutdownTimer()
+        if (isCloudEngineActive()) {
+            return cloudEngine?.seekToPositionMs(positionMs) ?: false
+        }
+        if (curSentences.isEmpty()) return false
+        val totalDurMs = estimateSystemChapterDurationMs(curSentences).coerceAtLeast(1L)
+        val progress = (positionMs.toFloat() / totalDurMs.toFloat()).coerceIn(0f, 1f)
+        return seekToProgress(progress)
+    }
+
+    private fun estimateSystemChapterDurationMs(sentences: List<SpeakSentence>): Long {
+        if (sentences.isEmpty()) return 0L
+        val chars = sentences.sumOf { it.sentence.length.coerceAtLeast(1) }
+        return (chars * 66.7).toLong().coerceAtLeast(1000L)
+    }
+
     private fun findPreviousParagraphStartIndex(): Int {
         val list = curSentences
         if (list.isEmpty() || speechSentenceIndex <= 0) return -1
@@ -524,6 +619,19 @@ class TtsNavigator(
                     }
                 }
                 callback?.onSpeakSentence(targetSentence.locator, targetIndex)
+                val totalDurMs = estimateSystemChapterDurationMs(sentences)
+                val charsBefore = sentences.take(targetIndex).sumOf { it.sentence.length.coerceAtLeast(1) }
+                val totalChars = sentences.sumOf { it.sentence.length.coerceAtLeast(1) }.coerceAtLeast(1)
+                val chapterPosMs = ((totalDurMs * charsBefore.toLong()) / totalChars.toLong()).coerceIn(0L, totalDurMs)
+                callback?.onPlaybackProgress(
+                    chunkIndex = 0,
+                    paragraphIndex = targetSentence.locator.startParagraphIndex,
+                    sentenceIndex = targetIndex,
+                    chunkPositionMs = chapterPosMs,
+                    chunkDurationMs = totalDurMs,
+                    chapterPositionMs = chapterPosMs,
+                    chapterDurationMs = totalDurMs,
+                )
             }
         }
     }
@@ -839,23 +947,47 @@ class TtsNavigator(
                 )
 
                 if (engineType == TTSEngineType.GEMINI.engineCode && resolvedConfig.geminiApiKey.isBlank()) {
-                    cloudEngine?.stop()
-                    callback?.onError(
-                        message = "Gemini API key is missing. Add it in TTS Settings.",
-                        isApiKeyMissing = true,
-                        isNetworkIssue = false,
-                    )
-                    onInit(TtsEngineStatus.FAILED)
-                    return@launchIO
+                    val firstChapter = curSentences.firstOrNull()?.locator?.chapterIndex
+                    val isOfflineReady = resolvedConfig.bookId > 0L && firstChapter != null &&
+                        offlineRepo?.isChapterDownloaded(resolvedConfig.bookId, firstChapter) == true
+                    if (!isOfflineReady) {
+                        cloudEngine?.stop()
+                        callback?.onError(
+                            message = "Gemini API key is missing. Add it in TTS Settings.",
+                            isApiKeyMissing = true,
+                            isNetworkIssue = false,
+                        )
+                        onInit(TtsEngineStatus.FAILED)
+                        return@launchIO
+                    }
                 }
 
-                val engine = cloudEngine ?: CloudTtsAudioEngine().also { cloudEngine = it }
+                val engine = cloudEngine ?: CloudTtsAudioEngine(
+                    chunkCache = chunkCache,
+                    offlineRepo = offlineRepo,
+                    resumeStore = resumeStore,
+                ).also { cloudEngine = it }
                 engine.setListener(cloudListener)
                 engine.updateConfig(resolvedConfig)
                 val (sentencesSnapshot, startIdxSnapshot) = withState {
                     curSentences.toList() to speechSentenceIndex
                 }
-                engine.setSentences(sentencesSnapshot, startIdxSnapshot)
+                val savedResume = if (resolvedConfig.bookId > 0L) resumeStore?.get(resolvedConfig.bookId) else null
+                val chapterIdx = sentencesSnapshot.firstOrNull()?.locator?.chapterIndex
+                val shouldResumeExact = savedResume != null &&
+                    chapterIdx != null &&
+                    savedResume.chapterIndex == chapterIdx &&
+                    kotlin.math.abs(savedResume.sentenceIndex - startIdxSnapshot) <= 6
+                if (shouldResumeExact && savedResume != null) {
+                    engine.setSentences(
+                        sentences = sentencesSnapshot,
+                        startSentenceIndex = savedResume.sentenceIndex,
+                        resumeChunkIndex = savedResume.chunkIndex,
+                        resumePositionMs = savedResume.currentPositionMs,
+                    )
+                } else {
+                    engine.setSentences(sentencesSnapshot, startIdxSnapshot)
+                }
                 onInit(if (isShutdown) TtsEngineStatus.FAILED else TtsEngineStatus.READY)
             }
             return

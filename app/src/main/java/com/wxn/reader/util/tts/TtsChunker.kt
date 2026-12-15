@@ -1,0 +1,314 @@
+package com.wxn.reader.util.tts
+
+import com.wxn.base.bean.Locator
+import com.wxn.base.bean.SpeakSentence
+
+data class ChunkSegment(
+    val sentenceIndex: Int,
+    val paragraphIndex: Int,
+    val locator: Locator,
+    val charStartInChunk: Int,
+    val charEndInChunk: Int,
+)
+
+data class SpeakChunk(
+    val chunkIndex: Int,
+    val firstSentenceIndex: Int,
+    val lastSentenceIndex: Int,
+    val firstParagraphIndex: Int,
+    val lastParagraphIndex: Int,
+    val text: String,
+    val locator: Locator,
+    val segments: List<ChunkSegment>,
+)
+
+data class SegmentTiming(
+    val sentenceIndex: Int,
+    val paragraphIndex: Int,
+    val locator: Locator,
+    val startMs: Long,
+    val endMs: Long,
+)
+
+/**
+ * Deterministic paragraph-batching chunker shared by streaming playback and offline chapter
+ * downloading. Batches whole paragraphs into ~1,200-1,800 character chunks (~1.5-2 min) while
+ * tracking exact segment offsets for live paragraph highlighting and tap-to-jump sync.
+ */
+object TtsChunker {
+
+    const val TARGET_MIN_CHUNK_CHARS = 1200
+    const val TARGET_MAX_CHUNK_CHARS = 1800
+
+    private data class IndexedSentence(
+        val index: Int,
+        val sentence: SpeakSentence,
+        val trimmedText: String,
+    )
+
+    private data class ParagraphBlock(
+        val chapterIndex: Int,
+        val paragraphIndex: Int,
+        val items: List<IndexedSentence>,
+        val totalCharCount: Int,
+    )
+
+    fun buildChunks(sentences: List<SpeakSentence>): List<SpeakChunk> {
+        if (sentences.isEmpty()) return emptyList()
+
+        val paragraphBlocks = ArrayList<ParagraphBlock>()
+        var currentItems = ArrayList<IndexedSentence>()
+        var currentLen = 0
+        var currentChap = -1
+        var currentPara = -1
+
+        fun flushPara() {
+            if (currentItems.isEmpty()) return
+            paragraphBlocks.add(
+                ParagraphBlock(
+                    chapterIndex = currentChap,
+                    paragraphIndex = currentPara,
+                    items = currentItems,
+                    totalCharCount = currentLen,
+                )
+            )
+            currentItems = ArrayList()
+            currentLen = 0
+        }
+
+        for ((idx, s) in sentences.withIndex()) {
+            val trimmed = s.sentence.trim()
+            if (trimmed.isEmpty()) continue
+            val chap = s.locator.chapterIndex
+            val para = s.locator.startParagraphIndex
+            if (currentItems.isNotEmpty() && (chap != currentChap || para != currentPara)) {
+                flushPara()
+            }
+            if (currentItems.isEmpty()) {
+                currentChap = chap
+                currentPara = para
+            }
+            val sep = if (currentItems.isEmpty()) 0 else 1
+            currentItems.add(IndexedSentence(idx, s, trimmed))
+            currentLen += sep + trimmed.length
+        }
+        flushPara()
+
+        if (paragraphBlocks.isEmpty()) return emptyList()
+
+        val chunks = ArrayList<SpeakChunk>()
+        var pendingSentences = ArrayList<IndexedSentence>()
+        var pendingChars = 0
+
+        fun flushChunk() {
+            if (pendingSentences.isEmpty()) return
+            val sb = StringBuilder(pendingChars + 16)
+            val segments = ArrayList<ChunkSegment>(pendingSentences.size)
+            var prevPara = -1
+            for (item in pendingSentences) {
+                if (sb.isNotEmpty()) {
+                    val samePara = item.sentence.locator.startParagraphIndex == prevPara
+                    sb.append(if (samePara) ' ' else '\n')
+                }
+                val startOffset = sb.length
+                sb.append(item.trimmedText)
+                val endOffset = sb.length
+                prevPara = item.sentence.locator.startParagraphIndex
+                segments.add(
+                    ChunkSegment(
+                        sentenceIndex = item.index,
+                        paragraphIndex = item.sentence.locator.startParagraphIndex,
+                        locator = item.sentence.locator,
+                        charStartInChunk = startOffset,
+                        charEndInChunk = endOffset,
+                    )
+                )
+            }
+            val chunkText = sb.toString()
+            if (chunkText.isNotEmpty() && segments.isNotEmpty()) {
+                val first = pendingSentences.first().sentence
+                val last = pendingSentences.last().sentence
+                val combinedLocator = first.locator.copy(
+                    endParagraphIndex = last.locator.endParagraphIndex,
+                    endTextOffset = last.locator.endTextOffset,
+                )
+                chunks.add(
+                    SpeakChunk(
+                        chunkIndex = chunks.size,
+                        firstSentenceIndex = segments.first().sentenceIndex,
+                        lastSentenceIndex = segments.last().sentenceIndex,
+                        firstParagraphIndex = segments.first().paragraphIndex,
+                        lastParagraphIndex = segments.last().paragraphIndex,
+                        text = chunkText,
+                        locator = combinedLocator,
+                        segments = segments,
+                    )
+                )
+            }
+            pendingSentences = ArrayList()
+            pendingChars = 0
+        }
+
+        for (block in paragraphBlocks) {
+            if (block.totalCharCount > TARGET_MAX_CHUNK_CHARS) {
+                // Flush what we have if it already meets the target minimum or cannot fit part of the long paragraph
+                if (pendingChars >= TARGET_MIN_CHUNK_CHARS || pendingChars > 0) {
+                    flushChunk()
+                }
+                for (item in block.items) {
+                    val addLen = item.trimmedText.length + if (pendingSentences.isEmpty()) 0 else 1
+                    if (pendingSentences.isNotEmpty() && pendingChars + addLen > TARGET_MAX_CHUNK_CHARS) {
+                        flushChunk()
+                    }
+                    pendingSentences.add(item)
+                    pendingChars += if (pendingSentences.size == 1) item.trimmedText.length else (1 + item.trimmedText.length)
+                }
+                if (pendingChars >= TARGET_MIN_CHUNK_CHARS) {
+                    flushChunk()
+                }
+            } else {
+                val separator = if (pendingSentences.isEmpty()) 0 else 1
+                val projected = pendingChars + separator + block.totalCharCount
+                if (pendingSentences.isNotEmpty() && projected > TARGET_MAX_CHUNK_CHARS) {
+                    flushChunk()
+                }
+                for (item in block.items) {
+                    val itemSep = if (pendingSentences.isEmpty()) 0 else 1
+                    pendingSentences.add(item)
+                    pendingChars += itemSep + item.trimmedText.length
+                }
+                if (pendingChars >= TARGET_MIN_CHUNK_CHARS) {
+                    flushChunk()
+                }
+            }
+        }
+        flushChunk()
+
+        return chunks
+    }
+
+    fun findChunkForSentence(chunks: List<SpeakChunk>, sentenceIndex: Int): Int {
+        if (chunks.isEmpty()) return 0
+        for (chunk in chunks) {
+            if (sentenceIndex in chunk.firstSentenceIndex..chunk.lastSentenceIndex) {
+                return chunk.chunkIndex
+            }
+            if (sentenceIndex < chunk.firstSentenceIndex) {
+                return chunk.chunkIndex
+            }
+        }
+        return chunks.lastIndex
+    }
+
+    fun findChunkForParagraph(chunks: List<SpeakChunk>, paragraphIndex: Int): Int {
+        if (chunks.isEmpty()) return 0
+        for (chunk in chunks) {
+            if (paragraphIndex in chunk.firstParagraphIndex..chunk.lastParagraphIndex) {
+                return chunk.chunkIndex
+            }
+            if (paragraphIndex < chunk.firstParagraphIndex) {
+                return chunk.chunkIndex
+            }
+        }
+        return chunks.lastIndex
+    }
+
+    fun computeSegmentTimings(
+        chunk: SpeakChunk,
+        totalDurationMs: Long,
+        boundaries: List<EdgeBoundary> = emptyList(),
+    ): List<SegmentTiming> {
+        val segments = chunk.segments
+        if (segments.isEmpty()) return emptyList()
+        val safeTotalMs = totalDurationMs.coerceAtLeast(1L)
+
+        // Direct 1:1 Edge SentenceBoundary mapping when boundary count matches segments
+        if (boundaries.isNotEmpty() && boundaries.size == segments.size) {
+            val result = ArrayList<SegmentTiming>(segments.size)
+            for (i in segments.indices) {
+                val seg = segments[i]
+                val start = boundaries[i].offsetMs.coerceIn(0L, safeTotalMs)
+                val nextStart = if (i + 1 < boundaries.size) {
+                    boundaries[i + 1].offsetMs.coerceIn(start, safeTotalMs)
+                } else {
+                    safeTotalMs
+                }
+                result.add(
+                    SegmentTiming(
+                        sentenceIndex = seg.sentenceIndex,
+                        paragraphIndex = seg.paragraphIndex,
+                        locator = seg.locator,
+                        startMs = start,
+                        endMs = nextStart.coerceAtLeast(start),
+                    )
+                )
+            }
+            return result
+        }
+
+        // Cumulative normalized boundary alignment when Edge returned a different number of boundaries
+        if (boundaries.size >= 2) {
+            val totalBoundaryChars = boundaries.sumOf { it.text.trim().length.coerceAtLeast(1) }.toDouble()
+            val chunkChars = chunk.text.length.coerceAtLeast(1).toDouble()
+            val boundaryFractions = DoubleArray(boundaries.size)
+            var runningChars = 0.0
+            for (i in boundaries.indices) {
+                boundaryFractions[i] = runningChars / totalBoundaryChars
+                runningChars += boundaries[i].text.trim().length.coerceAtLeast(1)
+            }
+
+            val result = ArrayList<SegmentTiming>(segments.size)
+            var bCursor = 0
+            for (i in segments.indices) {
+                val seg = segments[i]
+                val segFrac = seg.charStartInChunk.toDouble() / chunkChars
+                while (bCursor + 1 < boundaries.size && boundaryFractions[bCursor + 1] <= segFrac + 0.01) {
+                    bCursor++
+                }
+                val start = boundaries[bCursor].offsetMs.coerceIn(0L, safeTotalMs)
+                val prevStart = result.lastOrNull()?.startMs ?: 0L
+                val clampedStart = maxOf(start, prevStart)
+                result.add(
+                    SegmentTiming(
+                        sentenceIndex = seg.sentenceIndex,
+                        paragraphIndex = seg.paragraphIndex,
+                        locator = seg.locator,
+                        startMs = clampedStart,
+                        endMs = clampedStart,
+                    )
+                )
+            }
+            for (i in result.indices) {
+                val end = if (i + 1 < result.size) result[i + 1].startMs else safeTotalMs
+                result[i] = result[i].copy(endMs = end.coerceAtLeast(result[i].startMs))
+            }
+            return result
+        }
+
+        // Proportional character timing (Gemini / fallback)
+        val totalChars = chunk.text.length.coerceAtLeast(1).toDouble()
+        val result = ArrayList<SegmentTiming>(segments.size)
+        for (i in segments.indices) {
+            val seg = segments[i]
+            val start = ((safeTotalMs * seg.charStartInChunk) / totalChars).toLong().coerceIn(0L, safeTotalMs)
+            val end = if (i == segments.lastIndex) {
+                safeTotalMs
+            } else {
+                val nextStart = ((safeTotalMs * segments[i + 1].charStartInChunk) / totalChars)
+                    .toLong()
+                    .coerceIn(start, safeTotalMs)
+                nextStart
+            }
+            result.add(
+                SegmentTiming(
+                    sentenceIndex = seg.sentenceIndex,
+                    paragraphIndex = seg.paragraphIndex,
+                    locator = seg.locator,
+                    startMs = start,
+                    endMs = end,
+                )
+            )
+        }
+        return result
+    }
+}

@@ -25,6 +25,10 @@ interface ITtsService {
 
     fun seekToSentence(context: Context, sentenceIndex: Int)
 
+    fun seekToProgress(context: Context, progress: Float)
+
+    fun seekToPositionMs(context: Context, positionMs: Long)
+
     suspend fun setSpeakStartChapterAndPage(context: Context,
                                     chapter: TextChapter?,
                                     page: TextPage?,
@@ -32,7 +36,9 @@ interface ITtsService {
                                     chapterTitle: String = "",
                                     bookCover: String? = null,
                                     bookUri: String = "",
-                                    chapterSize: Int) : Boolean
+                                    chapterSize: Int,
+                                    bookId: Long = 0L,
+                                    bookFileType: String = "") : Boolean
 
     suspend fun setSpeakConfigsAndPlay(context: Context,
                                     chapter: TextChapter?,
@@ -42,7 +48,9 @@ interface ITtsService {
                                     bookCover: String? = null,
                                     bookUri: String = "",
                                     chapterSize: Int,
-                                    ttsConfig: TtsConfig
+                                    ttsConfig: TtsConfig,
+                                    bookId: Long = 0L,
+                                    bookFileType: String = ""
                                ) : Boolean
 
 
@@ -58,8 +66,6 @@ interface ITtsService {
 
     fun setPlayTime(context: Context, playTime: Float)
 
-//    fun setTtsConfig(context: Context, ttsConfig: TtsConfig)
-
     fun setSpeakerIndex(context: Context, speakerIndex: Int)
 }
 
@@ -70,6 +76,10 @@ interface ITtsNavigator {
     fun skipToNextUtterance(): Boolean
 
     fun seekToSentence(sentenceIndex: Int): Boolean
+
+    fun seekToProgress(progress: Float): Boolean
+
+    fun seekToPositionMs(positionMs: Long): Boolean
 
     fun pause()
 

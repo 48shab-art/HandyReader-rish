@@ -20,6 +20,8 @@ import com.wxn.reader.service.TtsError
 import com.wxn.reader.service.TtsPlaybackService
 import com.wxn.reader.service.TtsPlaybackService.Companion.ACTION_PAUSE
 import com.wxn.reader.service.TtsPlaybackService.Companion.ACTION_RESUME
+import com.wxn.reader.service.TtsPlaybackService.Companion.ACTION_SEEK_TO_POSITION_MS
+import com.wxn.reader.service.TtsPlaybackService.Companion.ACTION_SEEK_TO_PROGRESS
 import com.wxn.reader.service.TtsPlaybackService.Companion.ACTION_SEEK_TO_SENTENCE
 import com.wxn.reader.service.TtsPlaybackService.Companion.ACTION_SET_CONFIG
 import com.wxn.reader.service.TtsPlaybackService.Companion.ACTION_SET_LANGUAGE
@@ -33,6 +35,8 @@ import com.wxn.reader.service.TtsPlaybackService.Companion.ACTION_TO_PREV
 import com.wxn.reader.service.TtsPlaybackService.Companion.EXTRA_CONFIG
 import com.wxn.reader.service.TtsPlaybackService.Companion.EXTRA_LANG
 import com.wxn.reader.service.TtsPlaybackService.Companion.EXTRA_PITCH
+import com.wxn.reader.service.TtsPlaybackService.Companion.EXTRA_POSITION_MS
+import com.wxn.reader.service.TtsPlaybackService.Companion.EXTRA_PROGRESS
 import com.wxn.reader.service.TtsPlaybackService.Companion.EXTRA_SENTENCE_INDEX
 import com.wxn.reader.service.TtsPlaybackService.Companion.EXTRA_SPEAKER_INDEX
 import com.wxn.reader.service.TtsPlaybackService.Companion.EXTRA_SPEED
@@ -122,6 +126,36 @@ class TtsServiceController @Inject constructor(
     }
 
     @OptIn(UnstableApi::class)
+    override fun seekToProgress(context: Context, progress: Float) {
+        Logger.i("TtsServiceController: seekToProgress=$progress")
+        executeOnServiceReady {
+            service?.seekToProgressTts(progress)?.let {
+                return@executeOnServiceReady
+            }
+            sendCommand(
+                context,
+                ACTION_SEEK_TO_PROGRESS,
+                applyIntent = { intent -> intent.putExtra(EXTRA_PROGRESS, progress) }
+            )
+        }
+    }
+
+    @OptIn(UnstableApi::class)
+    override fun seekToPositionMs(context: Context, positionMs: Long) {
+        Logger.i("TtsServiceController: seekToPositionMs=$positionMs")
+        executeOnServiceReady {
+            service?.seekToPositionMsTts(positionMs)?.let {
+                return@executeOnServiceReady
+            }
+            sendCommand(
+                context,
+                ACTION_SEEK_TO_POSITION_MS,
+                applyIntent = { intent -> intent.putExtra(EXTRA_POSITION_MS, positionMs) }
+            )
+        }
+    }
+
+    @OptIn(UnstableApi::class)
     override fun pause(context: Context) {
         Logger.i("TtsServiceController: 暂停")
         stateHolder.pausePlaying()
@@ -168,7 +202,9 @@ class TtsServiceController @Inject constructor(
         chapterTitle: String,
         bookCover: String?,
         bookUri: String,
-        chapterSize: Int
+        chapterSize: Int,
+        bookId: Long,
+        bookFileType: String
     ): Boolean {
         Logger.i("TtsServiceController: 设置播放章节和页面")
         if (chapter == null) {
@@ -198,9 +234,11 @@ class TtsServiceController @Inject constructor(
                 speakingSentences = totalSentences,
                 currentSentenceIndex = initStartSentenceIndex,
                 currentChapterIndex = chapter.position,
+                bookId = if (bookId > 0L) bookId else it.bookId,
                 bookTitle = bookTitle,
                 chapterTitle = chapterTitle,
                 bookCover = bookCover,
+                bookFileType = bookFileType.ifBlank { it.bookFileType },
                 bookUri = bookUri,
                 chapterSize = chapterSize
             )
@@ -220,7 +258,9 @@ class TtsServiceController @Inject constructor(
         bookCover: String?,
         bookUri: String,
         chapterSize: Int,
-        ttsConfig: TtsConfig
+        ttsConfig: TtsConfig,
+        bookId: Long,
+        bookFileType: String
     ): Boolean {
         Logger.i("TtsServiceController: 设置播放章节和页面")
         if (chapter == null) {
@@ -244,6 +284,12 @@ class TtsServiceController @Inject constructor(
         if (!stateHolder.waitForServiceConnected()) { //可能阻塞等待
             return false
         }
+        val effectiveBookId = if (bookId > 0L) bookId else ttsConfig.bookId
+        val resolvedConfig = if (ttsConfig.bookId <= 0L && effectiveBookId > 0L) {
+            ttsConfig.copy(bookId = effectiveBookId)
+        } else {
+            ttsConfig
+        }
         // 更新状态
         stateHolder.update {
             it.copy(
@@ -251,29 +297,32 @@ class TtsServiceController @Inject constructor(
                 speakingSentences = totalSentences,
                 currentSentenceIndex = initStartSentenceIndex,
                 currentChapterIndex = chapter.position,
+                bookId = effectiveBookId,
                 bookTitle = bookTitle,
                 chapterTitle = chapterTitle,
                 bookCover = bookCover,
+                bookFileType = bookFileType.ifBlank { it.bookFileType },
                 bookUri = bookUri,
                 chapterSize = chapterSize,
 
                 //TTS播放控制参数
-                speed = ttsConfig.speed,
-                pitch = ttsConfig.pitch,
-                language = Locale.forLanguageTag(ttsConfig.language),
+                speed = resolvedConfig.speed,
+                pitch = resolvedConfig.pitch,
+                language = Locale.forLanguageTag(resolvedConfig.language),
 
-                engineType = ttsConfig.engineType,
-                engineModel = ttsConfig.engineModel,
-                modelType = ttsConfig.modelType,
-                baseModelDatas = ttsConfig.baseDatas,
+                engineType = resolvedConfig.engineType,
+                engineModel = resolvedConfig.engineModel,
+                modelType = resolvedConfig.modelType,
+                baseModelDatas = resolvedConfig.baseDatas,
 
-                speakerNum = ttsConfig.speakerNum,
-                modelSpeaker = ttsConfig.speaker,
+                speakerNum = resolvedConfig.speakerNum,
+                modelSpeaker = resolvedConfig.speaker,
 
-                geminiModel = ttsConfig.geminiModel,
-                geminiVoice = ttsConfig.geminiVoice,
-                geminiStylePrompt = ttsConfig.geminiStylePrompt,
-                edgeVoice = ttsConfig.edgeVoice,
+                geminiModel = resolvedConfig.geminiModel,
+                geminiVoice = resolvedConfig.geminiVoice,
+                geminiStylePrompt = resolvedConfig.geminiStylePrompt,
+                edgeVoice = resolvedConfig.edgeVoice,
+                fallbackPolicy = resolvedConfig.fallbackPolicy,
 
                 //播放状态
                 ttsPlayerStatus = TtsPlaybackStatus.PENDING_PLAYING, //: 准备启动播放
@@ -282,7 +331,7 @@ class TtsServiceController @Inject constructor(
 
         return sendCommand(context, ACTION_SET_CONFIG,
             { intent->
-                intent.putExtra(EXTRA_CONFIG, ttsConfig)
+                intent.putExtra(EXTRA_CONFIG, resolvedConfig)
             },
             TtsError.ChapterLoadFailed(chapter.position)
         )

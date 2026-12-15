@@ -288,19 +288,24 @@ class EdgeTTS {
             header("Cache-Control", "no-cache")
             header(
                 "User-Agent",
-                "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36 Edg/131.0.0.0"
+                "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/143.0.0.0 Safari/537.36 Edg/143.0.0.0"
             )
             header("Origin", "chrome-extension://jdiccldimpdaibmpdkjnbmckianbfold")
             header("Accept-Encoding", "gzip, deflate, br")
             header("Accept-Language", "en-US,en;q=0.9")
+            header("Cookie", "muid=${DRM.genMuid()};")
+            header("Ocp-Apim-Subscription-Key", DRM.TRUSTED_CLIENT_TOKEN)
         }
     }
 
     private fun buildUrl(useWs: Boolean): String {
         return String.format(
-            "%s://speech.platform.bing.com/consumer/speech/synthesize/readaloud/edge/v1?TrustedClientToken=6A5AA1D4EAFF4E9FB37E23D68491D6F4&Sec-MS-GEC=%s&Sec-MS-GEC-Version=1-131.0.2903.51&ConnectionId=%s",
+            "%s://api.msedgeservices.com/tts/cognitiveservices/websocket/v1?Ocp-Apim-Subscription-Key=%s&TrustedClientToken=%s&Sec-MS-GEC=%s&Sec-MS-GEC-Version=%s&ConnectionId=%s",
             if (useWs) "wss" else "https",
+            DRM.TRUSTED_CLIENT_TOKEN,
+            DRM.TRUSTED_CLIENT_TOKEN,
             DRM.genSecMsGec(),
+            DRM.SEC_MS_GEC_VERSION,
             newUUID()
         )
     }

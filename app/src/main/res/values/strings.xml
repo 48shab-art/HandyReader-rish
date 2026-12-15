@@ -559,6 +559,10 @@
     <string name="tts_edge_voice_label">Neural Voice</string>
     <string name="tts_edge_free_badge">Free online neural TTS · No API key needed</string>
     <string name="tts_system_offline_badge">Offline device TTS · Works without internet</string>
+    <string name="tts_fallback_policy_label">Fallback Policy</string>
+    <string name="tts_fallback_strict_lock">Strict Lock</string>
+    <string name="tts_fallback_auto_edge">Auto Edge</string>
+    <string name="tts_fallback_offline_only">Offline Only</string>
     <string name="tts_settings_title">TTS Settings</string>
     <string name="tts_open_settings">Settings</string>
     <string name="select_tts_model">Select TTS Model</string>

@@ -1,6 +1,7 @@
 package com.wxn.bookread.data.model.preference
 
 import com.wxn.base.bean.TTSEngineType
+import com.wxn.base.bean.TtsFallbackPolicy
 
 data class TtsPreferences constructor(
     val localeCode: String,
@@ -16,6 +17,7 @@ data class TtsPreferences constructor(
     val geminiVoice: String = DEFAULT_GEMINI_VOICE,
     val geminiStylePrompt: String = "",
     val edgeVoice: String = DEFAULT_EDGE_VOICE,
+    val fallbackPolicy: TtsFallbackPolicy = TtsFallbackPolicy.AUTO_SWITCH_EDGE,
 ) {
     companion object {
         const val DEFAULT_GEMINI_MODEL = "gemini-3.8-flash-tts"

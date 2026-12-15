@@ -5,6 +5,7 @@ import android.content.Intent
 import android.os.Bundle
 import androidx.media3.common.MediaItem
 import androidx.media3.common.Player
+import androidx.media3.common.Player.COMMAND_SEEK_IN_CURRENT_MEDIA_ITEM
 import androidx.media3.common.Player.COMMAND_SEEK_TO_NEXT
 import androidx.media3.common.Player.COMMAND_SEEK_TO_PREVIOUS
 import androidx.media3.common.Player.COMMAND_STOP
@@ -46,6 +47,7 @@ class TtsMediaSessionCallback(
             .add(COMMAND_STOP)
             .add(COMMAND_SEEK_TO_NEXT)
             .add(COMMAND_SEEK_TO_PREVIOUS)
+            .add(COMMAND_SEEK_IN_CURRENT_MEDIA_ITEM)
             .build()
         return MediaSession.ConnectionResult.AcceptedResultBuilder(session)
             .setAvailableSessionCommands(sessionCommands)

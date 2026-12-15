@@ -14,6 +14,8 @@ import okhttp3.Response
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.IOException
+import java.time.ZonedDateTime
+import java.time.format.DateTimeFormatter
 import java.util.concurrent.TimeUnit
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
@@ -22,6 +24,9 @@ class TtsSynthesisException(
     val userMessage: String,
     val isApiKeyIssue: Boolean = false,
     val isNetworkIssue: Boolean = false,
+    val httpStatusCode: Int? = null,
+    val wsCloseCode: Int? = null,
+    val retryAfterMs: Long? = null,
     cause: Throwable? = null,
 ) : Exception(userMessage, cause)
 
@@ -37,7 +42,7 @@ object GeminiTtsClient {
     private val client: OkHttpClient by lazy {
         OkHttpClient.Builder()
             .connectTimeout(15, TimeUnit.SECONDS)
-            .readTimeout(45, TimeUnit.SECONDS)
+            .readTimeout(60, TimeUnit.SECONDS)
             .writeTimeout(15, TimeUnit.SECONDS)
             .build()
     }
@@ -79,12 +84,12 @@ object GeminiTtsClient {
             .post(payload.toString().toRequestBody(jsonMediaType))
             .build()
 
-        val (httpCode, responseBody) = executeCall(request)
-        if (httpCode !in 200..299) {
-            throw mapHttpError(httpCode, responseBody, safeModel)
+        val response = executeCall(request)
+        if (response.httpCode !in 200..299) {
+            throw mapHttpError(response.httpCode, response.body, safeModel, response.retryAfterMs)
         }
 
-        return parseAudioResponse(responseBody)
+        return parseAudioResponse(response.body)
     }
 
     internal fun buildRequestPayload(
@@ -135,7 +140,13 @@ object GeminiTtsClient {
         }
     }
 
-    private suspend fun executeCall(request: Request): Pair<Int, String> =
+    private data class HttpCallResult(
+        val httpCode: Int,
+        val body: String,
+        val retryAfterMs: Long?,
+    )
+
+    private suspend fun executeCall(request: Request): HttpCallResult =
         suspendCancellableCoroutine { continuation ->
             val call: Call = client.newCall(request)
             continuation.invokeOnCancellation { call.cancel() }
@@ -157,18 +168,35 @@ object GeminiTtsClient {
                     response.use { res ->
                         val bodyStr = try {
                             res.body?.string().orEmpty()
-                        } catch (e: IOException) {
+                        } catch (_: IOException) {
                             ""
                         }
+                        val retryAfterMs = parseRetryAfterMs(res.header("Retry-After"))
                         if (!continuation.isCancelled) {
-                            continuation.resume(res.code to bodyStr)
+                            continuation.resume(HttpCallResult(res.code, bodyStr, retryAfterMs))
                         }
                     }
                 }
             })
         }
 
-    private fun mapHttpError(code: Int, body: String, model: String): TtsSynthesisException {
+    private fun parseRetryAfterMs(header: String?): Long? {
+        val raw = header?.trim()?.takeIf { it.isNotEmpty() } ?: return null
+        raw.toLongOrNull()?.let { seconds ->
+            return (seconds * 1000L).coerceAtLeast(500L)
+        }
+        return runCatching {
+            val zdt = ZonedDateTime.parse(raw, DateTimeFormatter.RFC_1123_DATE_TIME)
+            (zdt.toInstant().toEpochMilli() - System.currentTimeMillis()).coerceAtLeast(500L)
+        }.getOrNull()
+    }
+
+    private fun mapHttpError(
+        code: Int,
+        body: String,
+        model: String,
+        retryAfterMs: Long?,
+    ): TtsSynthesisException {
         val apiMsg = runCatching {
             JSONObject(body).optJSONObject("error")?.optString("message").orEmpty()
         }.getOrDefault("")
@@ -177,23 +205,31 @@ object GeminiTtsClient {
         return when {
             code == 401 || code == 403 || (code == 400 && (lower.contains("api key") || lower.contains("api_key"))) -> {
                 TtsSynthesisException(
-                    userMessage = "Invalid or unauthorized Gemini API key. Check TTS Settings.",
+                    userMessage = "Invalid or unauthorized Gemini API key (HTTP $code). Check TTS Settings.",
                     isApiKeyIssue = true,
+                    httpStatusCode = code,
                 )
             }
             code == 404 -> {
                 TtsSynthesisException(
-                    userMessage = "Gemini model '$model' is unavailable on v1beta.",
+                    userMessage = "Gemini model '$model' is unavailable on v1beta (HTTP 404).",
+                    httpStatusCode = code,
                 )
             }
             code == 429 -> {
                 TtsSynthesisException(
-                    userMessage = "Gemini rate limit reached. Wait a moment or switch to Edge TTS.",
+                    userMessage = "Gemini rate limit reached (HTTP 429). Wait a moment or switch to Edge TTS.",
+                    httpStatusCode = code,
+                    retryAfterMs = retryAfterMs,
                 )
             }
             else -> {
                 val detail = apiMsg.ifBlank { "HTTP $code" }
-                TtsSynthesisException("Gemini TTS error: $detail")
+                TtsSynthesisException(
+                    userMessage = "Gemini TTS error ($code): $detail",
+                    httpStatusCode = code,
+                    isNetworkIssue = code >= 500,
+                )
             }
         }
     }

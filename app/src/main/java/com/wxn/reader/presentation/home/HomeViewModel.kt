@@ -41,6 +41,7 @@ import com.wxn.reader.presentation.home.components.LibraryOptionsTab
 import com.wxn.reader.presentation.home.states.ImportProgressState
 import com.wxn.reader.ui.theme.stringResource
 import com.wxn.reader.util.DocumentUtil
+import com.wxn.reader.util.EditorialCoverGenerator
 import com.wxn.reader.util.FileAccessValidator
 import com.wxn.reader.util.UriResolutionResult
 import com.wxn.base.util.launchIO
@@ -951,8 +952,14 @@ class HomeViewModel
                         // 见 docs/plans/2026-07-07-扫描导入同书去重.md §4.1
                         ret = -2
                     } else {
+                        val generatedCover = EditorialCoverGenerator.ensureCoverForTextBook(context, book)
+                        val bookWithCover = if (!generatedCover.isNullOrBlank()) {
+                            book.copy(coverImage = generatedCover)
+                        } else {
+                            book
+                        }
                         retry {
-                            insertBookUseCase(book.copy(importStatus = 0, source = source, documentId = docId))
+                            insertBookUseCase(bookWithCover.copy(importStatus = 0, source = source, documentId = docId))
                         }
                         ret = 1
                     }
@@ -1385,11 +1392,13 @@ class HomeViewModel
             }
             val (filePath, source) = resolved
 
+            val generatedCover = EditorialCoverGenerator.ensureCoverForTextBook(context, book)
             val bookToInsert = book.copy(
                 importStatus = 0,
                 source = source,
                 documentId = docId,
-                filePath = filePath
+                filePath = filePath,
+                coverImage = generatedCover ?: book.coverImage
             )
 
             val insertedId = insertBookUseCase(bookToInsert)

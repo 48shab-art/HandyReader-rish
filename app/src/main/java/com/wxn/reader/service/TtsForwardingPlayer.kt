@@ -1,17 +1,119 @@
 package com.wxn.reader.service
 
 import androidx.media3.common.ForwardingPlayer
+import androidx.media3.common.PlaybackParameters
 import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
 
 @UnstableApi
-class TtsForwardingPlayer(player: Player) : ForwardingPlayer(player) {
+class TtsForwardingPlayer(
+    player: Player,
+    private val onSeekToPositionMs: (Long) -> Unit = {},
+    private val onSkipToNext: () -> Unit = {},
+    private val onSkipToPrevious: () -> Unit = {},
+) : ForwardingPlayer(player) {
+
+    @Volatile
+    private var ttsPositionMs: Long = 0L
+
+    @Volatile
+    private var ttsDurationMs: Long = DEFAULT_DURATION_MS
+
+    @Volatile
+    private var ttsBufferedMs: Long = 0L
+
+    @Volatile
+    private var ttsSpeed: Float = 1.0f
+
+    fun updatePlaybackTiming(
+        positionMs: Long,
+        durationMs: Long,
+        bufferedMs: Long = durationMs,
+        speed: Float = 1.0f,
+    ) {
+        val validDuration = durationMs.coerceAtLeast(1000L)
+        val clampedPos = positionMs.coerceIn(0L, validDuration)
+        ttsDurationMs = validDuration
+        ttsPositionMs = clampedPos
+        ttsBufferedMs = bufferedMs.coerceIn(clampedPos, validDuration)
+        ttsSpeed = speed.coerceIn(0.25f, 3.0f)
+    }
+
+    override fun getDuration(): Long = ttsDurationMs
+
+    override fun getCurrentPosition(): Long = ttsPositionMs
+
+    override fun getContentPosition(): Long = ttsPositionMs
+
+    override fun getBufferedPosition(): Long = ttsBufferedMs
+
+    override fun getTotalBufferedDuration(): Long = (ttsBufferedMs - ttsPositionMs).coerceAtLeast(0L)
+
+    override fun isCurrentMediaItemSeekable(): Boolean = true
+
+    override fun getPlaybackParameters(): PlaybackParameters {
+        return PlaybackParameters(ttsSpeed)
+    }
 
     override fun isCommandAvailable(command: Int): Boolean {
-        if (command == Player.COMMAND_SEEK_TO_NEXT) return true
-        return super.isCommandAvailable(command)
+        return when (command) {
+            Player.COMMAND_PLAY_PAUSE,
+            Player.COMMAND_STOP,
+            Player.COMMAND_SEEK_TO_NEXT,
+            Player.COMMAND_SEEK_TO_PREVIOUS,
+            Player.COMMAND_SEEK_IN_CURRENT_MEDIA_ITEM,
+            Player.COMMAND_SEEK_BACK,
+            Player.COMMAND_SEEK_FORWARD,
+            Player.COMMAND_GET_CURRENT_MEDIA_ITEM,
+            Player.COMMAND_GET_TIMELINE -> true
+            else -> super.isCommandAvailable(command)
+        }
+    }
+
+    override fun getAvailableCommands(): Player.Commands {
+        return super.getAvailableCommands().buildUpon()
+            .add(Player.COMMAND_PLAY_PAUSE)
+            .add(Player.COMMAND_STOP)
+            .add(Player.COMMAND_SEEK_TO_NEXT)
+            .add(Player.COMMAND_SEEK_TO_PREVIOUS)
+            .add(Player.COMMAND_SEEK_IN_CURRENT_MEDIA_ITEM)
+            .add(Player.COMMAND_SEEK_BACK)
+            .add(Player.COMMAND_SEEK_FORWARD)
+            .build()
+    }
+
+    override fun seekTo(positionMs: Long) {
+        val target = positionMs.coerceIn(0L, ttsDurationMs)
+        ttsPositionMs = target
+        onSeekToPositionMs(target)
+        // Nudge underlying silent player to emit position discontinuity for MediaSession consumers
+        val superDur = super.getDuration()
+        if (superDur > 0L) {
+            super.seekTo(target.coerceIn(0L, superDur))
+        }
+    }
+
+    override fun seekTo(mediaItemIndex: Int, positionMs: Long) {
+        seekTo(positionMs)
+    }
+
+    override fun seekBack() {
+        seekTo((ttsPositionMs - 15_000L).coerceAtLeast(0L))
+    }
+
+    override fun seekForward() {
+        seekTo((ttsPositionMs + 15_000L).coerceAtMost(ttsDurationMs))
     }
 
     override fun seekToNext() {
+        onSkipToNext()
+    }
+
+    override fun seekToPrevious() {
+        onSkipToPrevious()
+    }
+
+    companion object {
+        private const val DEFAULT_DURATION_MS = 60_000L
     }
 }

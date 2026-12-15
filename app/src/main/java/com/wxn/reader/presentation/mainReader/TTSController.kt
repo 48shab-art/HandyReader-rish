@@ -103,8 +103,10 @@ abstract class TTSController(
     fun setTtsBookInfo(book: Book) {
         ttsStateHolder.update {
             it.copy(
+                bookId = book.id,
                 bookTitle = book.title,
                 bookCover = book.coverImage,
+                bookFileType = book.fileType,
                 bookLocale = book.language?.toLocale()
             )
         }
@@ -122,6 +124,9 @@ abstract class TTSController(
     @OptIn(UnstableApi::class)
     fun seekToSentence(sentenceIndex: Int) =
         ttsServiceController.seekToSentence(context, sentenceIndex)
+    @OptIn(UnstableApi::class)
+    fun seekToProgress(progress: Float) =
+        ttsServiceController.seekToProgress(context, progress)
     @OptIn(UnstableApi::class)
     fun setSpeakerIndex(index: Int) =
         ttsServiceController.setSpeakerIndex(context, index)
@@ -307,7 +312,9 @@ abstract class TTSController(
             bookCover = book?.coverImage,
             bookUri = book?.filePath ?: "",
             chapterSize = curChapter.chaptersSize,
-            ttsConfig
+            ttsConfig,
+            bookId = book?.id ?: 0L,
+            bookFileType = book?.fileType ?: "",
         )
 
         if (!success) {
@@ -413,7 +420,9 @@ abstract class TTSController(
                 chapterTitle = chapter.title,
                 bookCover = book?.coverImage,
                 bookUri = book?.filePath ?: "",
-                chapterSize = chapter.chaptersSize
+                chapterSize = chapter.chaptersSize,
+                bookId = book?.id ?: 0L,
+                bookFileType = book?.fileType ?: "",
             )
         } else {
             Logger.w("缓存中没有章节 $requestedChapterIndex，尝试加载")
@@ -429,7 +438,9 @@ abstract class TTSController(
                         chapterTitle = loadedChapter.title,
                         bookCover = book?.coverImage,
                         bookUri = book?.filePath ?: "",
-                        chapterSize = loadedChapter.chaptersSize
+                        chapterSize = loadedChapter.chaptersSize,
+                        bookId = book?.id ?: 0L,
+                        bookFileType = book?.fileType ?: "",
                     )
                 } else {
                     Logger.e("加载章节失败: $requestedChapterIndex")

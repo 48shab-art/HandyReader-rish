@@ -9,6 +9,7 @@ import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import com.wxn.base.bean.TTSEngineType
+import com.wxn.base.bean.TtsFallbackPolicy
 import com.wxn.bookread.data.model.preference.TtsPreferences
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
@@ -38,6 +39,7 @@ class TtsPreferencesUtil @Inject constructor(
         val GEMINI_VOICE = stringPreferencesKey("gemini_voice")
         val GEMINI_STYLE_PROMPT = stringPreferencesKey("gemini_style_prompt")
         val EDGE_VOICE = stringPreferencesKey("edge_voice")
+        val FALLBACK_POLICY = stringPreferencesKey("tts_fallback_policy")
 
         val defaultPreferences = TtsPreferences(
             localeCode = "" , //"en",
@@ -52,6 +54,7 @@ class TtsPreferencesUtil @Inject constructor(
             geminiVoice = TtsPreferences.DEFAULT_GEMINI_VOICE,
             geminiStylePrompt = "",
             edgeVoice = TtsPreferences.DEFAULT_EDGE_VOICE,
+            fallbackPolicy = TtsFallbackPolicy.AUTO_SWITCH_EDGE,
         )
     }
 
@@ -86,6 +89,7 @@ class TtsPreferencesUtil @Inject constructor(
             geminiVoice = preferences[GEMINI_VOICE]?.takeIf { it.isNotBlank() } ?: defaultPreferences.geminiVoice,
             geminiStylePrompt = preferences[GEMINI_STYLE_PROMPT] ?: defaultPreferences.geminiStylePrompt,
             edgeVoice = preferences[EDGE_VOICE]?.takeIf { it.isNotBlank() } ?: defaultPreferences.edgeVoice,
+            fallbackPolicy = TtsFallbackPolicy.fromString(preferences[FALLBACK_POLICY]),
         )
     }
 
@@ -103,6 +107,7 @@ class TtsPreferencesUtil @Inject constructor(
             preferences[GEMINI_VOICE] = newPreferences.geminiVoice
             preferences[GEMINI_STYLE_PROMPT] = newPreferences.geminiStylePrompt
             preferences[EDGE_VOICE] = newPreferences.edgeVoice
+            preferences[FALLBACK_POLICY] = newPreferences.fallbackPolicy.name
         }
     }
 

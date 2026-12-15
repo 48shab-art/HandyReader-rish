@@ -22,6 +22,7 @@ import com.wxn.base.bean.Locator
 import com.wxn.base.bean.ReaderText
 import com.wxn.base.bean.TTSEngineType
 import com.wxn.base.bean.TtsConfig
+import com.wxn.base.bean.TtsFallbackPolicy
 import com.wxn.base.bean.TtsPlaybackStatus
 import com.wxn.base.exception.NotTextFileException
 import com.wxn.base.ext.statusBarHeight
@@ -91,6 +92,7 @@ import com.wxn.reader.domain.use_case.bookmarks.GetBookmarksForBookUseCase
 import com.wxn.reader.domain.use_case.books.GetBookByIdUseCase
 import com.wxn.reader.domain.use_case.books.IncrementReadingTimeUseCase
 import com.wxn.reader.domain.use_case.books.DeleteBookUseCase
+import com.wxn.reader.domain.use_case.books.UpdateBookUseCase
 import com.wxn.reader.domain.use_case.books.UpdateEndReadingDateAndStatusUseCase
 import com.wxn.reader.domain.use_case.books.UpdateReadingStatusUseCase
 import com.wxn.reader.domain.use_case.books.UpdateStartReadingDateUseCase
@@ -130,10 +132,14 @@ import com.wxn.base.util.LanguageDetector
 import com.wxn.reader.util.LanguageInfo
 import com.wxn.reader.util.LanguageUtil
 import com.wxn.reader.util.DictionaryHelper
+import com.wxn.reader.util.EditorialCoverGenerator
 import com.wxn.reader.util.TranslatorHelper
 import com.wxn.reader.util.tts.GeminiTtsCredentialStore
 import com.wxn.reader.util.tts.TtsNavigator
 import com.wxn.reader.util.tts.data.Speaker
+import com.wxn.reader.util.tts.offline.OfflineChapterDownloadState
+import com.wxn.reader.util.tts.offline.OfflineTtsDownloadManager
+import com.wxn.reader.util.tts.offline.OfflineTtsMode
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -203,6 +209,7 @@ class MainReadViewModel @Inject constructor(
     private val dictionaryPrefsUtil: DictionaryPrefsUtil,
 
     private val getBookByIdUseCase: GetBookByIdUseCase,
+    private val updateBookUseCase: UpdateBookUseCase,
 
     // 选择性更新 UseCase
     private val updateReadingStatusUseCase: UpdateReadingStatusUseCase,
@@ -238,6 +245,7 @@ class MainReadViewModel @Inject constructor(
     val ttsPreferencesUtil: TtsPreferencesUtil,
     val ttsModelsRepository: TTSModelsRepository,
     private val geminiTtsCredentialStore: GeminiTtsCredentialStore,
+    private val offlineTtsDownloadManager: OfflineTtsDownloadManager,
 
     private val translateRepository: TranslateRepository,
 
@@ -1171,8 +1179,17 @@ class MainReadViewModel @Inject constructor(
 
     private suspend fun fetchBook(bookId: Long): Boolean {
         try {
-            val theBook = getBookByIdUseCase(bookId)
-            if (theBook != null) {
+            val loadedBook = getBookByIdUseCase(bookId)
+            if (loadedBook != null) {
+                val generatedCover = EditorialCoverGenerator.ensureCoverForTextBook(context, loadedBook)
+                val theBook = if (!generatedCover.isNullOrBlank() && generatedCover != loadedBook.coverImage) {
+                    val updated = loadedBook.copy(coverImage = generatedCover)
+                    runCatching { updateBookUseCase(updated) }
+                    _displayCover.value = generatedCover
+                    updated
+                } else {
+                    loadedBook
+                }
                 _book.value = theBook
                 // CR-1 修复：此处不设 LOAD_SUCCESS。章节由 resetBook 回调异步加载，
                 // 过早设 LOAD_SUCCESS 会让封面 overlay 消失、暴露尚未就绪的 ReaderView → 空白屏闪现。
@@ -4306,6 +4323,10 @@ class MainReadViewModel @Inject constructor(
         _ttsErrorBanner.value = null
     }
 
+    fun dismissTtsNotice() {
+        pageController.ttsStateHolder.clearNotice()
+    }
+
     override fun onTtsPlayStatus(ttsPlayStatus: TtsPlaybackStatus) {
         // TTS 互斥（后启生效）：覆盖媒体键/蓝牙等非 toggleTts 启动路径（方案 §9，审查 G2）
         if (ttsPlayStatus == TtsPlaybackStatus.PLAYING && autoReadController.isActive) stopAutoReadInternal()
@@ -4446,6 +4467,8 @@ class MainReadViewModel @Inject constructor(
             geminiVoice = ttsPref?.geminiVoice ?: TtsPreferences.DEFAULT_GEMINI_VOICE,
             geminiStylePrompt = ttsPref?.geminiStylePrompt.orEmpty(),
             edgeVoice = ttsPref?.edgeVoice ?: TtsPreferences.DEFAULT_EDGE_VOICE,
+            bookId = _book.value?.id ?: 0L,
+            fallbackPolicy = ttsPref?.fallbackPolicy ?: TtsFallbackPolicy.AUTO_SWITCH_EDGE,
         )
     }
 
@@ -4558,14 +4581,55 @@ class MainReadViewModel @Inject constructor(
         pageController.skipToPreviousUtterance()
     }
 
+    private var seekDebounceJob: Job? = null
+
     fun seekTtsToProgress(progress: Float) {
         val sentences = pageController.ttsStateHolder.state.value.speakingSentences
         if (sentences.isEmpty()) return
         val clamped = progress.coerceIn(0f, 1f)
-        val targetIndex = kotlin.math.round(clamped * sentences.lastIndex)
-            .toInt()
-            .coerceIn(0, sentences.lastIndex)
-        pageController.seekToSentence(targetIndex)
+        seekDebounceJob?.cancel()
+        seekDebounceJob = viewModelScope.launch {
+            delay(400L)
+            pageController.seekToProgress(clamped)
+        }
+    }
+
+    fun updateTtsFallbackPolicy(policy: TtsFallbackPolicy) {
+        viewModelScope.launchIO {
+            val prefs = _ttsPrefs.value ?: return@launchIO
+            ttsPreferencesUtil.updatePreferences(prefs.copy(fallbackPolicy = policy))
+            pageController.ttsStateHolder.updateEngineInitState(TtsEngineStatus.IDLE)
+        }
+    }
+
+    fun observeOfflineChapterStatuses(): Flow<Map<Int, OfflineChapterDownloadState>> {
+        val bookId = _book.value?.id ?: _currentBookId.value ?: return kotlinx.coroutines.flow.flowOf(emptyMap())
+        return offlineTtsDownloadManager.observeBookStatus(bookId)
+    }
+
+    fun downloadOfflineChapter(chapterIndex: Int, mode: OfflineTtsMode) {
+        val bookId = _book.value?.id ?: _currentBookId.value ?: return
+        offlineTtsDownloadManager.downloadChapter(bookId, chapterIndex, mode)
+    }
+
+    fun cancelOfflineChapterDownload(chapterIndex: Int) {
+        val bookId = _book.value?.id ?: _currentBookId.value ?: return
+        offlineTtsDownloadManager.cancelChapterDownload(bookId, chapterIndex)
+    }
+
+    fun deleteOfflineChapter(chapterIndex: Int) {
+        val bookId = _book.value?.id ?: _currentBookId.value ?: return
+        offlineTtsDownloadManager.deleteChapter(bookId, chapterIndex)
+    }
+
+    fun getOfflineChapterSizeBytes(chapterIndex: Int): Long {
+        val bookId = _book.value?.id ?: _currentBookId.value ?: return 0L
+        return offlineTtsDownloadManager.getChapterSizeBytes(bookId, chapterIndex)
+    }
+
+    fun getBookOfflineSizeBytes(): Long {
+        val bookId = _book.value?.id ?: _currentBookId.value ?: return 0L
+        return offlineTtsDownloadManager.getBookSizeBytes(bookId)
     }
 
     fun updateGeminiApiKey(apiKey: String) {

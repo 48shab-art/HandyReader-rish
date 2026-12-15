@@ -47,8 +47,12 @@ import com.wxn.bookread.data.source.local.TtsPreferencesUtil
 import com.wxn.reader.MainActivity
 import com.wxn.reader.R
 import com.wxn.reader.ui.theme.stringResource
+import com.wxn.reader.util.EditorialCoverGenerator
 import com.wxn.reader.util.tts.CloudTtsAudioEngine
+import com.wxn.reader.util.tts.TtsChunkCache
 import com.wxn.reader.util.tts.TtsNavigator
+import com.wxn.reader.util.tts.TtsResumeStore
+import com.wxn.reader.util.tts.offline.OfflineTtsRepository
 import dagger.hilt.android.AndroidEntryPoint
 import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
@@ -105,6 +109,10 @@ class TtsPlaybackService : MediaSessionService() {
 
         const val ACTION_SEEK_TO_SENTENCE = "com.wxn.reader.action.SEEK_TO_SENTENCE"
 
+        const val ACTION_SEEK_TO_PROGRESS = "com.wxn.reader.action.SEEK_TO_PROGRESS"
+
+        const val ACTION_SEEK_TO_POSITION_MS = "com.wxn.reader.action.SEEK_TO_POSITION_MS"
+
         const val EXTRA_SPEED = "extra_speed"
 
         const val EXTRA_PITCH = "extra_pitch"
@@ -116,6 +124,10 @@ class TtsPlaybackService : MediaSessionService() {
         const val EXTRA_CONFIG = "extra_config"
 
         const val EXTRA_SENTENCE_INDEX = "extra_sentence_index"
+
+        const val EXTRA_PROGRESS = "extra_progress"
+
+        const val EXTRA_POSITION_MS = "extra_position_ms"
 
 //        fun getSupportedTtsLanguage(context: Context): Set<Locale> {
 //            return Speech.init(context, null).supportedTtsLanguages?.map { locale ->
@@ -196,6 +208,15 @@ class TtsPlaybackService : MediaSessionService() {
     @Inject
     lateinit var ttsStateHolder: TtsStateHolder
 
+    @Inject
+    lateinit var chunkCache: TtsChunkCache
+
+    @Inject
+    lateinit var offlineRepo: OfflineTtsRepository
+
+    @Inject
+    lateinit var resumeStore: TtsResumeStore
+
     private val scope = CoroutineScope(
         SupervisorJob() +
                 Dispatchers.Main +
@@ -205,6 +226,8 @@ class TtsPlaybackService : MediaSessionService() {
     )
 
     private var mediaSession: MediaSession? = null
+
+    private var forwardingPlayer: TtsForwardingPlayer? = null
 
     private var ttsNavigator: TtsNavigator? = null
 
@@ -218,8 +241,12 @@ class TtsPlaybackService : MediaSessionService() {
     // a pause the user requested manually.
     private var pausedByFocusLoss = false
 
-    private var lastCoverPath: String? = null
+    private var lastCoverKey: String? = null
+    private var lastCoverBitmap: Bitmap? = null
     private var lastArtworkData: ByteArray? = null
+    private var lastMetadataKey: Triple<String, String, String>? = null
+    private var lastMetadataDurationMs: Long = -1L
+    private var lastNotifKey: Triple<Boolean, String, String>? = null
 
     // 简化的回调实现
     private val serviceCallback = object : SimpleTtsCallback {
@@ -313,6 +340,14 @@ class TtsPlaybackService : MediaSessionService() {
         Logger.d("TtsPlaybackService: 收到状态更新")
         updatePlayerMetadata(state)
         updateNotification(state)
+
+        mediaSession?.player?.let { p ->
+            if (state.isPlaying && !p.playWhenReady) {
+                p.play()
+            } else if (!state.isPlaying && p.playWhenReady && state.ttsPlayerStatus == TtsPlaybackStatus.PAUSED) {
+                p.pause()
+            }
+        }
 
         if (state.isPlaying) {
             acquireWakeLock()
@@ -492,6 +527,7 @@ class TtsPlaybackService : MediaSessionService() {
             it.release()
         }
         mediaSession = null
+        forwardingPlayer = null
         ttsNavigator = null
         //---------------------
 
@@ -518,6 +554,22 @@ class TtsPlaybackService : MediaSessionService() {
         Logger.i("TtsPlaybackService: seekToSentenceTts=$sentenceIndex")
         scope.launchMain {
             ttsNavigator?.seekToSentence(sentenceIndex)
+            updateState(ttsStateHolder.state.value)
+        }
+    }
+
+    fun seekToProgressTts(progress: Float) {
+        Logger.i("TtsPlaybackService: seekToProgressTts=$progress")
+        scope.launchMain {
+            ttsNavigator?.seekToProgress(progress)
+            updateState(ttsStateHolder.state.value)
+        }
+    }
+
+    fun seekToPositionMsTts(positionMs: Long) {
+        Logger.i("TtsPlaybackService: seekToPositionMsTts=$positionMs")
+        scope.launchMain {
+            ttsNavigator?.seekToPositionMs(positionMs)
             updateState(ttsStateHolder.state.value)
         }
     }
@@ -554,6 +606,16 @@ class TtsPlaybackService : MediaSessionService() {
                 seekToSentenceTts(targetIndex)
             }
 
+            ACTION_SEEK_TO_PROGRESS -> {
+                val progress = intent.getFloatExtra(EXTRA_PROGRESS, 0f)
+                seekToProgressTts(progress)
+            }
+
+            ACTION_SEEK_TO_POSITION_MS -> {
+                val posMs = intent.getLongExtra(EXTRA_POSITION_MS, 0L)
+                seekToPositionMsTts(posMs)
+            }
+
             ACTION_SET_SPEAK_DATA -> {
                 Logger.i("处理命令: SET_SPEAK_DATA")
                 val speakSentences = ttsStateHolder.getSentences()
@@ -571,6 +633,7 @@ class TtsPlaybackService : MediaSessionService() {
                 Logger.i("处理命令: SET_SPEED = $speed")
                 navigator.setSpeed(speed)
                 ttsStateHolder.update { it.copy(speed = speed) }
+                updateState(ttsStateHolder.state.value)
             }
 
             ACTION_SET_PITCH -> {
@@ -623,6 +686,8 @@ class TtsPlaybackService : MediaSessionService() {
                             geminiVoice = config.geminiVoice,
                             geminiStylePrompt = config.geminiStylePrompt,
                             edgeVoice = config.edgeVoice,
+                            bookId = config.bookId,
+                            fallbackPolicy = config.fallbackPolicy,
                         )
                     } else null
 
@@ -739,13 +804,53 @@ class TtsPlaybackService : MediaSessionService() {
                 updateState(ttsStateHolder.state.value)
             }
         }
+
+        override fun onPlaybackProgress(
+            chunkIndex: Int,
+            paragraphIndex: Int,
+            sentenceIndex: Int,
+            chunkPositionMs: Long,
+            chunkDurationMs: Long,
+            chapterPositionMs: Long,
+            chapterDurationMs: Long,
+        ) {
+            ttsStateHolder.updatePlaybackTiming(
+                chunkIndex = chunkIndex,
+                paragraphIndex = paragraphIndex,
+                sentenceIndex = sentenceIndex,
+                chunkPositionMs = chunkPositionMs,
+                chunkDurationMs = chunkDurationMs,
+                chapterPositionMs = chapterPositionMs,
+                chapterDurationMs = chapterDurationMs,
+            )
+            scope.launchMain {
+                val state = ttsStateHolder.state.value
+                val validDuration = resolveValidDurationMs(state)
+                forwardingPlayer?.updatePlaybackTiming(
+                    positionMs = chapterPositionMs,
+                    durationMs = validDuration,
+                    bufferedMs = validDuration,
+                    speed = state.speed,
+                )
+                if (lastMetadataDurationMs <= 0L || kotlin.math.abs(validDuration - lastMetadataDurationMs) > 2000L) {
+                    updatePlayerMetadata(state)
+                }
+            }
+        }
+
+        override fun onNonBlockingNotice(message: String) {
+            ttsStateHolder.showNotice(message)
+        }
     }
 
     private fun initTtsNavigator() {
         Logger.i("初始化TtsNavigator")
         ttsNavigator = TtsNavigator(
             context = applicationContext,
-            ttsPreferencesUtil = TtsPreferencesUtil(context = applicationContext)
+            ttsPreferencesUtil = TtsPreferencesUtil(context = applicationContext),
+            chunkCache = chunkCache,
+            offlineRepo = offlineRepo,
+            resumeStore = resumeStore,
         ).apply {
             setSpeakCallback(navigatorCallback)
         }
@@ -763,7 +868,6 @@ class TtsPlaybackService : MediaSessionService() {
             .setWakeMode(C.WAKE_MODE_LOCAL)
             .build()
 
-        // 关键点：添加一个虚拟 MediaItem，否则系统可能不显示 Skip 按钮
         val silenceUri = Uri.fromFile(PathUtil.getDummyWavFile(applicationContext))
         val dummyItem = MediaItem.Builder()
             .setMediaId("tts_session_item")
@@ -771,16 +875,22 @@ class TtsPlaybackService : MediaSessionService() {
             .setMediaMetadata(
                 MediaMetadata.Builder()
                     .setTitle("TTS Playback")
-                    .setDurationMs(24 * 60 * 60 * 1000L)  // 24小时
+                    .setDurationMs(60_000L)
                     .build()
             )
             .build()
-        player.setMediaItems(listOf(dummyItem, dummyItem))
+        player.setMediaItems(listOf(dummyItem))
         player.repeatMode = Player.REPEAT_MODE_ONE
         player.prepare()
 
-        val forwardingPlayer = TtsForwardingPlayer(player)
-        mediaSession = MediaSession.Builder(this, forwardingPlayer)
+        val wrapper = TtsForwardingPlayer(
+            player = player,
+            onSeekToPositionMs = { posMs -> seekToPositionMsTts(posMs) },
+            onSkipToNext = { skipNextTts() },
+            onSkipToPrevious = { skipPrevTts() },
+        )
+        forwardingPlayer = wrapper
+        mediaSession = MediaSession.Builder(this, wrapper)
             .setId("tts_playback_session")
             .setCallback(TtsMediaSessionCallback(applicationContext, ttsStateHolder, this))
             .build()
@@ -804,22 +914,60 @@ class TtsPlaybackService : MediaSessionService() {
         return NotificationCompat.Action.Builder(iconRes, title, pendingIntent).build()
     }
 
-    private fun getLargeIcon(coverPath: String?): Bitmap? {
-        if (coverPath.isNullOrEmpty()) {
-            return null
+    private fun resolveCoverBitmap(state: TtsState): Bitmap? {
+        val coverKey = "${state.bookCover.orEmpty()}|${state.bookTitle}|${state.bookFileType}"
+        if (coverKey == lastCoverKey && lastCoverBitmap != null) {
+            return lastCoverBitmap
+        }
+        lastCoverKey = coverKey
+
+        val decoded = state.bookCover?.takeIf { it.isNotBlank() }?.let { path ->
+            val file = File(path)
+            if (file.exists()) {
+                try {
+                    BitmapFactory.decodeFile(path)
+                } catch (e: Exception) {
+                    Logger.e("Error loading book cover: ${e.message}")
+                    null
+                }
+            } else {
+                Logger.w("Book cover file not found: $path")
+                null
+            }
         }
 
-        val file = File(coverPath)
-        if (!file.exists()) {
-            Logger.w("Book cover file not found: $coverPath")
-            return null
-        }
-
-        return try {
-            BitmapFactory.decodeFile(coverPath)
-        } catch (e: Exception) {
-            Logger.e("Error loading book cover: ${e.message}")
+        val resolved = decoded ?: if (state.bookTitle.isNotBlank()) {
+            EditorialCoverGenerator.generateCoverBitmap(
+                title = state.bookTitle,
+                fileType = state.bookFileType,
+            )
+        } else {
             null
+        }
+        lastCoverBitmap = resolved
+        lastArtworkData = resolved?.let { bitmap ->
+            try {
+                ByteArrayOutputStream().use { stream ->
+                    bitmap.compress(Bitmap.CompressFormat.JPEG, 82, stream)
+                    stream.toByteArray()
+                }
+            } catch (e: Exception) {
+                Logger.e("Failed to compress artwork: ${e.message}")
+                null
+            }
+        }
+        return resolved
+    }
+
+    private fun resolveValidDurationMs(state: TtsState): Long {
+        if (state.chapterDurationMs > 0L) {
+            return state.chapterDurationMs.coerceAtLeast(1000L)
+        }
+        val chars = state.speakingSentences.sumOf { it.sentence.length.coerceAtLeast(1) }
+        return if (chars > 0) {
+            (chars * 66.7).toLong().coerceAtLeast(1000L)
+        } else {
+            60_000L
         }
     }
 
@@ -873,7 +1021,7 @@ class TtsPlaybackService : MediaSessionService() {
 
         val builder = NotificationCompat.Builder(this, NOTIFICATION_CHANNEL_ID)
             .setSmallIcon(R.drawable.ic_tts_notification)
-            .setLargeIcon(getLargeIcon(state.bookCover))
+            .setLargeIcon(resolveCoverBitmap(state))
             .setContentTitle(title)
             .setContentText(state.chapterTitle)
             .addAction(prevAction)
@@ -897,6 +1045,9 @@ class TtsPlaybackService : MediaSessionService() {
     }
 
     private fun updateNotification(state: TtsState) {
+        val notifKey = Triple(state.isPlaying, state.bookTitle, state.chapterTitle)
+        if (notifKey == lastNotifKey) return
+        lastNotifKey = notifKey
         try {
             notificationManager?.notify(NOTIFICATION_ID, buildNotification(state))
         } catch (e: Exception) {
@@ -906,23 +1057,24 @@ class TtsPlaybackService : MediaSessionService() {
 
     private fun updatePlayerMetadata(state: TtsState) {
         val player = mediaSession?.player ?: return
+        val validDurationMs = resolveValidDurationMs(state)
+        forwardingPlayer?.updatePlaybackTiming(
+            positionMs = state.chapterPositionMs,
+            durationMs = validDurationMs,
+            bufferedMs = validDurationMs,
+            speed = state.speed,
+        )
 
-        if (state.bookCover != lastCoverPath) {
-            lastCoverPath = state.bookCover
-            lastArtworkData = state.bookCover?.let { path ->
-                getLargeIcon(path)?.let { bitmap ->
-                    try {
-                        ByteArrayOutputStream().use { stream ->
-                            bitmap.compress(Bitmap.CompressFormat.JPEG, 75, stream)
-                            stream.toByteArray()
-                        }
-                    } catch (e: Exception) {
-                        Logger.e("Failed to compress artwork: ${e.message}")
-                        null
-                    }
-                }
-            }
+        val metadataKey = Triple(state.bookTitle, state.chapterTitle, state.bookCover.orEmpty())
+        val durationChanged = lastMetadataDurationMs <= 0L ||
+            kotlin.math.abs(validDurationMs - lastMetadataDurationMs) > 2000L
+        if (metadataKey == lastMetadataKey && !durationChanged) {
+            return
         }
+        lastMetadataKey = metadataKey
+        lastMetadataDurationMs = validDurationMs
+
+        resolveCoverBitmap(state)
 
         // 构建新的 MediaMetadata
         val metadata = MediaMetadata.Builder()
@@ -934,7 +1086,7 @@ class TtsPlaybackService : MediaSessionService() {
                     setArtworkData(it, MediaMetadata.PICTURE_TYPE_FRONT_COVER)
                 }
             }
-            .setDurationMs(24 * 60 * 60 * 1000L)
+            .setDurationMs(validDurationMs)
             .build()
 
         // 获取当前 MediaItem，或在没有时创建一个带静音 URI 的基础 item
@@ -946,7 +1098,7 @@ class TtsPlaybackService : MediaSessionService() {
             .setMediaMetadata(metadata)
             .build()
 
-        // 替换当前 MediaItem（假设 playlist 只有这一个）
+        // 替换当前 MediaItem
         val currentIndex = player.currentMediaItemIndex
         player.replaceMediaItems(currentIndex, currentIndex + 1, listOf(newItem))
     }

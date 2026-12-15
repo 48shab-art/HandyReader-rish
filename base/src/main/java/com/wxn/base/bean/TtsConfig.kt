@@ -47,5 +47,7 @@ data class TtsConfig(
     val geminiVoice: String = "Kore",
     val geminiStylePrompt: String = "",
     val edgeVoice: String = "en-US-AriaNeural",
+    val bookId: Long = 0L,
+    val fallbackPolicy: TtsFallbackPolicy = TtsFallbackPolicy.AUTO_SWITCH_EDGE,
 ) : Parcelable
 

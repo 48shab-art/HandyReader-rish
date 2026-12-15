@@ -36,21 +36,36 @@ object TtsVoiceCatalog {
     )
 
     val geminiVoices: List<GeminiVoiceOption> = listOf(
-        GeminiVoiceOption("Kore", "Kore", "Warm & steady"),
-        GeminiVoiceOption("Aoede", "Aoede", "Breezy & natural"),
+        GeminiVoiceOption("Zephyr", "Zephyr", "Bright & clear"),
         GeminiVoiceOption("Puck", "Puck", "Upbeat & expressive"),
         GeminiVoiceOption("Charon", "Charon", "Calm & informative"),
-        GeminiVoiceOption("Fenrir", "Fenrir", "Deep & bold"),
-        GeminiVoiceOption("Zephyr", "Zephyr", "Bright & clear"),
+        GeminiVoiceOption("Kore", "Kore", "Warm & steady"),
+        GeminiVoiceOption("Fenrir", "Fenrir", "Deep & excitable"),
         GeminiVoiceOption("Leda", "Leda", "Soft & youthful"),
         GeminiVoiceOption("Orus", "Orus", "Firm & composed"),
-        GeminiVoiceOption("Callirrhoe", "Callirrhoe", "Smooth & relaxed"),
+        GeminiVoiceOption("Aoede", "Aoede", "Breezy & natural"),
+        GeminiVoiceOption("Callirrhoe", "Callirrhoe", "Smooth & easy-going"),
         GeminiVoiceOption("Autonoe", "Autonoe", "Bright & articulate"),
-        GeminiVoiceOption("Enceladus", "Enceladus", "Gentle & airy"),
+        GeminiVoiceOption("Enceladus", "Enceladus", "Breathy & gentle"),
         GeminiVoiceOption("Iapetus", "Iapetus", "Clear & grounded"),
-        GeminiVoiceOption("Umbriel", "Umbriel", "Easy-going"),
-        GeminiVoiceOption("Sulafat", "Sulafat", "Warm & narrative"),
+        GeminiVoiceOption("Umbriel", "Umbriel", "Relaxed & easy-going"),
+        GeminiVoiceOption("Algieba", "Algieba", "Smooth & resonant"),
+        GeminiVoiceOption("Despina", "Despina", "Smooth & warm"),
+        GeminiVoiceOption("Erinome", "Erinome", "Clear & crisp"),
+        GeminiVoiceOption("Algenib", "Algenib", "Gravelly & rich"),
+        GeminiVoiceOption("Rasalgethi", "Rasalgethi", "Informative & poised"),
+        GeminiVoiceOption("Laomedeia", "Laomedeia", "Upbeat & lively"),
+        GeminiVoiceOption("Achernar", "Achernar", "Soft & gentle"),
+        GeminiVoiceOption("Alnilam", "Alnilam", "Firm & steady"),
+        GeminiVoiceOption("Schedar", "Schedar", "Even & balanced"),
+        GeminiVoiceOption("Gacrux", "Gacrux", "Mature & authoritative"),
+        GeminiVoiceOption("Pulcherrima", "Pulcherrima", "Forward & engaging"),
+        GeminiVoiceOption("Achird", "Achird", "Friendly & approachable"),
+        GeminiVoiceOption("Zubenelgenubi", "Zubenelgenubi", "Casual & conversational"),
         GeminiVoiceOption("Vindemiatrix", "Vindemiatrix", "Gentle & thoughtful"),
+        GeminiVoiceOption("Sadachbia", "Sadachbia", "Lively & bright"),
+        GeminiVoiceOption("Sadaltager", "Sadaltager", "Knowledgeable & calm"),
+        GeminiVoiceOption("Sulafat", "Sulafat", "Warm & narrative"),
     )
 
     val edgeVoices: List<EdgeVoiceOption> = listOf(
@@ -68,6 +83,10 @@ object TtsVoiceCatalog {
         EdgeVoiceOption("en-AU-NatashaNeural", "Natasha", "en-AU", "English (AU)", "Female"),
         EdgeVoiceOption("en-AU-WilliamNeural", "William", "en-AU", "English (AU)", "Male"),
     )
+
+    fun edgeVoicesByLanguage(): Map<String, List<EdgeVoiceOption>> {
+        return edgeVoices.groupBy { it.regionLabel }
+    }
 
     fun findEdgeVoice(shortName: String?): EdgeVoiceOption {
         return edgeVoices.find { it.shortName == shortName } ?: edgeVoices.first()
