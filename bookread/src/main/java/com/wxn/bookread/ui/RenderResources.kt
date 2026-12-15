@@ -243,7 +243,8 @@ object RenderResources {
         isSmall: Boolean,
         textCssInfo: TextCssInfo?,
         inlineScale: Float,
-        inlineColor : String? = null
+        inlineColor : String? = null,
+        isHeading: Boolean = false
     ) {
         // ① 段级作者样式（AS-1 §3.1/§3.6.3，display:block 门控退役）：字号归一化（倍率作用于
         //    用户基准，em/rem 直乘、%/100、px 锚定 BASE_FONT_SIZE）+ 颜色按三态模式应用
@@ -273,7 +274,11 @@ object RenderResources {
         }
         val effectiveFontStyle = textCssInfo?.fontStyle ?: CssFontStyle.CssFontStyleNormal
 
-        drawingPaint.typeface = ChapterProvider.getTypeface(effectiveFontWeight, effectiveFontStyle)
+        drawingPaint.typeface = if (isTitle || isHeading) {
+            ChapterProvider.getTitleTypeface(effectiveFontWeight, effectiveFontStyle)
+        } else {
+            ChapterProvider.getTypeface(effectiveFontWeight, effectiveFontStyle)
+        }
 
         // ④ hasGlyph fallback(字形缺失时换 fallback 字体;hasGlyph 不依赖 textSize,时序无关)
         if (ch.charData.isNotEmpty() && !drawingPaint.hasGlyph(ch.charData)) {

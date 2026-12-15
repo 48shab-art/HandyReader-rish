@@ -45,15 +45,27 @@ class HtmlTextParser @Inject constructor(
         )
     }
 
+    private fun isMarkdownFile(cachedFile: CachedFile): Boolean =
+        cachedFile.extension.equals("md", ignoreCase = true)
+
+    private fun readMarkdownText(cachedFile: CachedFile): String? {
+        return try {
+            cachedFile.openInputStream()?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }
+                ?: cachedFile.rawFile?.takeIf { it.exists() }?.readText(Charsets.UTF_8)
+        } catch (e: Exception) {
+            Log.e(HTML_TAG, "readMarkdownText failed: ${e.message}", e)
+            null
+        }
+    }
+
     /***
      * 解析得到给定章节数据
      */
     override suspend fun parsedChapterData(bookId: Long, cachedFile: CachedFile, chapter: BookChapter) : List<ReaderText> {
-//        return if (chapter.chapterIndex == 0) {
-//            parse(bookId, cachedFile)
-//        } else {
-//            emptyList()
-//        }
+        if (isMarkdownFile(cachedFile)) {
+            val content = readMarkdownText(cachedFile) ?: return emptyList()
+            return documentParser.parseMarkdownDocument(content)
+        }
 
         val path = cachedFile.rawFile?.absolutePath
         if (path.isNullOrEmpty()) {
@@ -68,6 +80,11 @@ class HtmlTextParser @Inject constructor(
     }
 
     override suspend fun getWordCount(bookId: Long, cachedFile: CachedFile): List<Triple<Int, Int, Int>> {
+        if (isMarkdownFile(cachedFile)) {
+            val content = readMarkdownText(cachedFile).orEmpty()
+            val charCount = content.count { !it.isWhitespace() }
+            return listOf(Triple(1, charCount, 0))
+        }
         val path = cachedFile.rawFile?.absolutePath
         if (path.isNullOrEmpty()) {
             Log.e(HTML_TAG, "getWordCount failed, path is empty")
@@ -77,6 +94,7 @@ class HtmlTextParser @Inject constructor(
     }
 
     override suspend fun close(bookId: Long, cachedFile: CachedFile) {
+        if (isMarkdownFile(cachedFile)) return
         val path = cachedFile.rawFile?.absolutePath
         if (path.isNullOrEmpty()) {
             Log.e(HTML_TAG, "close failed, path is empty")

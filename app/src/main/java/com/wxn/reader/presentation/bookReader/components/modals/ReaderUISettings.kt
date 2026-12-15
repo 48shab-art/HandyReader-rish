@@ -122,6 +122,7 @@ fun ReaderUISettings(
 ) {
     val context = LocalContext.current
     val showFontName by viewModel.showFontName.collectAsStateWithLifecycle()
+    val showHeadingFontName by viewModel.showHeadingFontName.collectAsStateWithLifecycle()
     val tipPreferences by viewModel.readTipPreferences.collectAsStateWithLifecycle()
 
     // 预设色板：从 ReaderThemePresets.ALL 派生（单一数据源，根治 Q-01 手抄不同步）。
@@ -246,8 +247,18 @@ fun ReaderUISettings(
                     }
                 }
 
+                val headerTitle = if (pagerState.currentPage == 1) {
+                    when (readUiEditType) {
+                        ReadUiEditType.FontType -> stringResource(R.string.body_font)
+                        ReadUiEditType.HeadingFontType -> stringResource(R.string.heading_font)
+                        else -> stringResource(R.string.reader_ui_settings)
+                    }
+                } else {
+                    stringResource(R.string.reader_ui_settings)
+                }
+
                 Text(
-                    text = stringResource(R.string.reader_ui_settings),
+                    text = headerTitle,
                     style = MaterialTheme.typography.titleMedium,
                     fontWeight = FontWeight.SemiBold,
                 )
@@ -448,33 +459,22 @@ fun ReaderUISettings(
                             HorizontalDivider()
                             Spacer(modifier = Modifier.height(8.dp))
 
-//                            val navController = LocalNavController.current
-                            ListItem(
-                                headlineContent = {
-                                    Text(stringResource(R.string.font_management))
-                                },
-                                trailingContent = {
-                                    Row(
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.End
-                                    ) {
-                                        Text(
-                                            text = showFontName,
-                                            maxLines = 1,
-                                            style = MaterialTheme.typography.labelSmall
-                                        )
-                                        Spacer(modifier = Modifier.width(2.dp))
-                                        Icon(
-                                            Icons.AutoMirrored.Filled.KeyboardArrowRight,
-                                            contentDescription = null
-                                        )
-                                    }
-                                },
-                                colors = ListItemDefaults.colors(
-                                    containerColor = ComposeColor.Transparent
-                                ),
-                                modifier = Modifier.clickable {
+                            FontSelectorRow(
+                                label = stringResource(R.string.body_font),
+                                valueText = showFontName,
+                                onClick = {
                                     viewModel.setReadUiEditType(ReadUiEditType.FontType)
+                                    uiScope.launch {
+                                        pagerState.animateScrollToPage(1)
+                                    }
+                                }
+                            )
+
+                            FontSelectorRow(
+                                label = stringResource(R.string.heading_font),
+                                valueText = showHeadingFontName,
+                                onClick = {
+                                    viewModel.setReadUiEditType(ReadUiEditType.HeadingFontType)
                                     uiScope.launch {
                                         pagerState.animateScrollToPage(1)
                                     }
@@ -646,7 +646,9 @@ fun ReaderUISettings(
                     }
 
                     1 -> {
-                        if (readUiEditType != ReadUiEditType.FontType) { //颜色卡片
+                        if (readUiEditType != ReadUiEditType.FontType &&
+                            readUiEditType != ReadUiEditType.HeadingFontType
+                        ) { //颜色卡片
                             ColorPicker(
                                 defaultColor = when (readUiEditType) {
                                     ReadUiEditType.ColorType_BACKGROUND -> readerPreferences.backgroundColor.toComposeColor()
@@ -677,8 +679,11 @@ fun ReaderUISettings(
                                     }
                                 }
                             )
-                        } else {  //选择字体卡片
-                            FontSelectionPanel(viewModel)
+                        } else {  //选择字体卡片（正文 / 标题）
+                            FontSelectionPanel(
+                                viewModel = viewModel,
+                                isHeadingFont = readUiEditType == ReadUiEditType.HeadingFontType,
+                            )
                         }
                     }
                 }
@@ -712,6 +717,48 @@ fun ReaderUISettings(
 }
 
 @Composable
+private fun FontSelectorRow(
+    label: String,
+    valueText: String,
+    onClick: () -> Unit,
+) {
+    ListItem(
+        headlineContent = {
+            Text(
+                text = label,
+                style = MaterialTheme.typography.bodyMedium,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        },
+        trailingContent = {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.End,
+            ) {
+                Text(
+                    text = valueText,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                Spacer(modifier = Modifier.width(2.dp))
+                Icon(
+                    Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+        },
+        colors = ListItemDefaults.colors(
+            containerColor = ComposeColor.Transparent
+        ),
+        modifier = Modifier.clickable(onClick = onClick),
+    )
+}
+
+@Composable
 private fun SectionHeader(title: String) {
     Text(
         text = title,
@@ -727,7 +774,10 @@ private data class SystemFontItem(
 )
 
 @Composable
-private fun FontSelectionPanel(viewModel: MainReadViewModel) {
+private fun FontSelectionPanel(
+    viewModel: MainReadViewModel,
+    isHeadingFont: Boolean = false,
+) {
     val navController = LocalNavController.current
     val readerPreferences by viewModel.readerPreferences.collectAsStateWithLifecycle()
     val downloadedFonts by viewModel.downloadedFonts.collectAsStateWithLifecycle()
@@ -768,11 +818,25 @@ private fun FontSelectionPanel(viewModel: MainReadViewModel) {
         )
     }
 
+    val activeFont = if (isHeadingFont) readerPreferences.headingFont else readerPreferences.font
+    val activeVariant = if (isHeadingFont) readerPreferences.headingFontVariant else readerPreferences.fontVariant
+
     Box(modifier = Modifier.fillMaxSize()) {
         LazyColumn(
             modifier = Modifier.fillMaxSize(),
             verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
+            if (isHeadingFont) {
+                item(key = "match_body_font") {
+                    SystemFontCard(
+                        displayName = stringResource(R.string.heading_font_match_body),
+                        badgeText = stringResource(R.string.body_font),
+                        isSelected = readerPreferences.headingFont.isBlank(),
+                        onSelect = { viewModel.selectHeadingMatchBodyFont() }
+                    )
+                }
+            }
+
             item {
                 SectionHeader(title = stringResource(R.string.system_fonts))
             }
@@ -783,8 +847,14 @@ private fun FontSelectionPanel(viewModel: MainReadViewModel) {
             ) { font ->
                 SystemFontCard(
                     displayName = stringResource(font.displayNameRes),
-                    isSelected = readerPreferences.font == font.name,
-                    onSelect = { viewModel.selectSystemFont(font.name) }
+                    isSelected = activeFont == font.name,
+                    onSelect = {
+                        if (isHeadingFont) {
+                            viewModel.selectHeadingSystemFont(font.name)
+                        } else {
+                            viewModel.selectSystemFont(font.name)
+                        }
+                    }
                 )
             }
 
@@ -823,11 +893,15 @@ private fun FontSelectionPanel(viewModel: MainReadViewModel) {
                     DownloadedFontCard(
                         fontItem = fontItem,
                         isExpanded = fontItem.catalogItem.id in expandedFontIds,
-                        isSelected = readerPreferences.font == fontItem.localDir,
-                        currentVariant = if (readerPreferences.font == fontItem.localDir) readerPreferences.fontVariant else null,
+                        isSelected = activeFont == fontItem.localDir,
+                        currentVariant = if (activeFont == fontItem.localDir) activeVariant else null,
                         onSelect = { variant ->
                             fontItem.localDir?.let { dir ->
-                                viewModel.selectDownloadedFont(dir, variant)
+                                if (isHeadingFont) {
+                                    viewModel.selectHeadingDownloadedFont(dir, variant)
+                                } else {
+                                    viewModel.selectDownloadedFont(dir, variant)
+                                }
                             }
                         },
                         onToggleExpand = {
@@ -910,6 +984,7 @@ private fun SystemFontCard(
     displayName: String,
     isSelected: Boolean,
     onSelect: () -> Unit,
+    badgeText: String = stringResource(R.string.system_default),
 ) {
     Card(
         modifier = Modifier
@@ -942,7 +1017,7 @@ private fun SystemFontCard(
                     color = MaterialTheme.colorScheme.secondaryContainer
                 ) {
                     Text(
-                        text = stringResource(R.string.system_default),
+                        text = badgeText,
                         modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
                         style = MaterialTheme.typography.labelSmall
                     )

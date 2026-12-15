@@ -11,6 +11,9 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.withLink
 import androidx.compose.ui.text.withStyle
+import com.wxn.base.bean.ReaderText
+import com.wxn.base.bean.TextTag
+import com.wxn.bookparser.exts.clearAllMarkdown
 import com.wxn.bookparser.exts.clearMarkdown
 
 import org.commonmark.node.Emphasis
@@ -90,5 +93,70 @@ class MarkdownParser @Inject constructor(
             parseNode(child)
             child = child.next
         }
+    }
+
+    /**
+     * Parses a trimmed ATX markdown heading line (`# `, `## `, `### `) into `(level, cleanText)`.
+     * Returns null when the line is not an h1-h3 heading.
+     */
+    fun parseAtxHeading(trimmedLine: String): Pair<Int, String>? {
+        val match = ATX_HEADING_REGEX.matchEntire(trimmedLine) ?: return null
+        val level = match.groupValues[1].length.coerceIn(1, 3)
+        val rawTitle = match.groupValues[2].trim()
+        if (rawTitle.isEmpty()) return null
+        val cleanTitle = parse(rawTitle).toString().trim().ifBlank { rawTitle.clearAllMarkdown().trim() }
+        if (cleanTitle.isEmpty()) return null
+        return level to cleanTitle
+    }
+
+    fun isSeparatorLine(trimmedLine: String): Boolean {
+        if (trimmedLine.length < 3) return false
+        val first = trimmedLine[0]
+        if (first !in setOf('*', '-', '\u2014', '=', '_')) return false
+        return trimmedLine.all { it == first || it == ' ' }
+    }
+
+    /**
+     * Parses full Markdown text into [ReaderText] paragraphs with `h1`-`h3` heading tags,
+     * horizontal separators, and cleaned narrative paragraphs.
+     */
+    fun parseMarkdownContent(content: String): List<ReaderText> {
+        val result = mutableListOf<ReaderText>()
+        for (rawLine in content.lines()) {
+            val trimmed = rawLine.trim()
+            if (trimmed.isEmpty()) continue
+            when {
+                isSeparatorLine(trimmed) -> result.add(ReaderText.Separator)
+                else -> {
+                    val heading = parseAtxHeading(trimmed)
+                    if (heading != null) {
+                        val (level, cleanTitle) = heading
+                        result.add(
+                            ReaderText.Text(
+                                line = cleanTitle,
+                                annotations = listOf(
+                                    TextTag(
+                                        uuid = "md_h${level}_${result.size}",
+                                        name = "h$level",
+                                        start = 0,
+                                        end = cleanTitle.length
+                                    )
+                                )
+                            )
+                        )
+                    } else {
+                        val parsed = parse(rawLine).toString()
+                        if (parsed.isNotBlank()) {
+                            result.add(ReaderText.Text(line = parsed))
+                        }
+                    }
+                }
+            }
+        }
+        return result
+    }
+
+    companion object {
+        private val ATX_HEADING_REGEX = Regex("""^(#{1,3})\s+(.+?)(?:\s+#+)?$""")
     }
 }

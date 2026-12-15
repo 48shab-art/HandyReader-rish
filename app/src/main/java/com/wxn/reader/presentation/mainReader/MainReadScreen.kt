@@ -186,6 +186,7 @@ fun MainReadScreen(viewModel: MainReadViewModel = hiltViewModel()) {
 
         QuickEditScreen(
             state = quickEditState,
+            readerPreferences = readerPreferences,
             onSave = { updatedText -> viewModel.saveQuickEditAndReload(updatedText) },
             onDismiss = { viewModel.closeQuickEdit() },
         )

@@ -21,6 +21,8 @@ import javax.inject.Inject
 class DocumentParser @Inject constructor(
     private val markdownParser: MarkdownParser
 ) {
+    fun parseMarkdownDocument(content: String): List<ReaderText> =
+        markdownParser.parseMarkdownContent(content)
     /**
      * Parses document to get it's text.
      * Fixes issues such as manual line breaking in <p>.

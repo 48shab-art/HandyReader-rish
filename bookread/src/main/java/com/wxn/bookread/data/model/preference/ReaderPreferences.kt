@@ -18,6 +18,8 @@ data class ReaderPreferences(
     @Deprecated("never used")
     val fontBold: Int = 0,                      //是否粗体
     val fontVariant: String = "regular",        //字体变体名称: regular, bold, italic, bolditalic 等
+    val headingFont: String = "",               //标题字体路径（空串 = 跟随正文字体 Match Body Font）
+    val headingFontVariant: String = "regular", //标题字体变体名称
 
     val titleSize : Double,           //标题文字大小  //取值 0.5 ～ 2.0 之间， 基础字体大小的系数， 基础大小 20.sp
     val titleTopSpacing: Double,     //标题顶部间距

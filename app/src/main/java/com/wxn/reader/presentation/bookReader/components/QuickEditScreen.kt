@@ -1,5 +1,6 @@
 package com.wxn.reader.presentation.bookReader.components
 
+import android.app.Activity
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.tween
@@ -8,40 +9,44 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.WindowInsetsSides
+import androidx.compose.foundation.layout.displayCutout
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.imePadding
-import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.navigationBarsIgnoringVisibility
+import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.statusBarsPadding
-import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.statusBarsIgnoringVisibility
+import androidx.compose.foundation.layout.union
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.Check
+import androidx.compose.material.icons.rounded.FormatBold
+import androidx.compose.material.icons.rounded.FormatItalic
+import androidx.compose.material.icons.rounded.HorizontalRule
+import androidx.compose.material.icons.rounded.Title
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
-import com.wxn.reader.ui.theme.ExpressiveLoadingIndicator
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
@@ -50,27 +55,37 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.font.FontFamily
-import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.core.view.WindowCompat
+import com.wxn.base.ext.toComposeColor
+import com.wxn.bookread.data.model.preference.ReaderPreferences
 import com.wxn.reader.R
 import com.wxn.reader.presentation.mainReader.QuickEditUiState
+import com.wxn.reader.ui.theme.ExpressiveLoadingIndicator
 import com.wxn.reader.ui.theme.M3Motion
+import com.wxn.reader.util.ShareQuoteCardUtil
 import com.wxn.reader.util.consumeClick
-import java.util.Locale
 
 @Composable
 fun QuickEditScreen(
     state: QuickEditUiState,
+    readerPreferences: ReaderPreferences,
     onSave: (String) -> Unit,
     onDismiss: () -> Unit,
 ) {
@@ -92,18 +107,87 @@ fun QuickEditScreen(
     ) {
         QuickEditContent(
             state = state,
+            readerPreferences = readerPreferences,
             onSave = onSave,
             onDismiss = onDismiss,
         )
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun QuickEditContent(
     state: QuickEditUiState,
+    readerPreferences: ReaderPreferences,
     onSave: (String) -> Unit,
     onDismiss: () -> Unit,
 ) {
+    val context = LocalContext.current
+    val view = LocalView.current
+    val configuration = LocalConfiguration.current
+
+    val rawPageBgColor = remember(readerPreferences.backgroundColor) {
+        readerPreferences.backgroundColor.toComposeColor()
+    }
+    val pageBgColor = if (rawPageBgColor == Color.Unspecified || rawPageBgColor.alpha == 0f) {
+        MaterialTheme.colorScheme.surface
+    } else {
+        rawPageBgColor.copy(alpha = 1f)
+    }
+
+    val rawTextColor = remember(readerPreferences.textColor) {
+        readerPreferences.textColor.toComposeColor()
+    }
+    val pageTextColor = if (rawTextColor == Color.Unspecified || rawTextColor.alpha == 0f) {
+        MaterialTheme.colorScheme.onBackground
+    } else {
+        rawTextColor.copy(alpha = 1f)
+    }
+
+    val bodyFontFamily = remember(readerPreferences.font, readerPreferences.fontVariant) {
+        when (readerPreferences.font) {
+            "serif" -> FontFamily.Serif
+            "sans_serif", "" -> FontFamily.SansSerif
+            "monospace" -> FontFamily.Monospace
+            else -> FontFamily(
+                ShareQuoteCardUtil.resolveTypeface(
+                    context = context,
+                    fontPath = readerPreferences.font,
+                    fontVariant = readerPreferences.fontVariant,
+                )
+            )
+        }
+    }
+
+    val editorFontSize = remember(readerPreferences.fontSize) {
+        (16f * readerPreferences.fontSize.toFloat()).coerceIn(10f, 36f).sp
+    }
+    val editorLineHeight = remember(editorFontSize, readerPreferences.lineHeight) {
+        (editorFontSize.value * readerPreferences.lineHeight.toFloat().coerceIn(1.0f, 3.0f)).sp
+    }
+    val horizontalMarginDp = remember(configuration.screenWidthDp, readerPreferences.pageHorizontalMargins) {
+        val marginRatio = (readerPreferences.pageHorizontalMargins.toFloat().coerceIn(0f, 5f) * 0.1f) / 2f
+        (configuration.screenWidthDp * marginRatio).dp.coerceIn(20.dp, 64.dp)
+    }
+
+    val isPageLight = pageBgColor.luminance() > 0.5f
+    DisposableEffect(state.isVisible, isPageLight) {
+        val window = (context as? Activity)?.window
+        val controller = window?.let { WindowCompat.getInsetsController(it, view) }
+        val prevLightStatus = controller?.isAppearanceLightStatusBars
+        val prevLightNav = controller?.isAppearanceLightNavigationBars
+        if (state.isVisible && controller != null) {
+            controller.isAppearanceLightStatusBars = isPageLight
+            controller.isAppearanceLightNavigationBars = isPageLight
+        }
+        onDispose {
+            if (controller != null) {
+                if (prevLightStatus != null) controller.isAppearanceLightStatusBars = prevLightStatus
+                if (prevLightNav != null) controller.isAppearanceLightNavigationBars = prevLightNav
+            }
+        }
+    }
+
     var textFieldValue by remember(state.initialText, state.initialCursorOffset, state.isLoading) {
         val safeCursor = state.initialCursorOffset.coerceIn(0, state.initialText.length)
         mutableStateOf(
@@ -132,81 +216,70 @@ private fun QuickEditContent(
         requestClose()
     }
 
+    val isLightTheme = MaterialTheme.colorScheme.surface.luminance() > 0.5f
+    val borderColor = MaterialTheme.colorScheme.outlineVariant.copy(
+        alpha = if (isLightTheme) 0.55f else 0.35f
+    )
+    val saveBorderColor = MaterialTheme.colorScheme.outlineVariant.copy(
+        alpha = if (isLightTheme) 0.45f else 0.28f
+    )
+    val editorActionsEnabled = !state.isLoading && !state.isSaving
+
     Surface(
-        color = MaterialTheme.colorScheme.background,
-        contentColor = MaterialTheme.colorScheme.onBackground,
+        color = pageBgColor,
+        contentColor = pageTextColor,
         modifier = Modifier
             .fillMaxSize()
             .consumeClick(),
     ) {
         Column(modifier = Modifier.fillMaxSize()) {
-            // Top bar
-            Surface(
-                color = MaterialTheme.colorScheme.surfaceContainer,
-                tonalElevation = 2.dp,
+            // Clean split top row matching the Reader (detached circular Back + clean document title)
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .windowInsetsPadding(
+                        WindowInsets.statusBarsIgnoringVisibility
+                            .union(WindowInsets.displayCutout)
+                            .only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal)
+                    )
+                    .padding(horizontal = 12.dp, vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
             ) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .statusBarsPadding()
-                        .padding(horizontal = 12.dp, vertical = 10.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                Surface(
+                    onClick = requestClose,
+                    enabled = !state.isSaving,
+                    shape = CircleShape,
+                    color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                    contentColor = MaterialTheme.colorScheme.onSurface,
+                    tonalElevation = 4.dp,
+                    shadowElevation = 6.dp,
+                    border = BorderStroke(1.dp, borderColor),
+                    modifier = Modifier.size(44.dp),
                 ) {
-                    Surface(
-                        onClick = requestClose,
-                        enabled = !state.isSaving,
-                        shape = CircleShape,
-                        color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                        contentColor = MaterialTheme.colorScheme.onSurface,
-                        modifier = Modifier.size(40.dp),
-                    ) {
-                        Box(contentAlignment = Alignment.Center) {
-                            Icon(
-                                imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
-                                contentDescription = stringResource(R.string.back),
-                                modifier = Modifier.size(20.dp),
-                            )
-                        }
-                    }
-
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = state.bookTitle.ifBlank { stringResource(R.string.quick_edit) },
-                            style = MaterialTheme.typography.titleMedium,
-                            fontWeight = FontWeight.SemiBold,
-                            color = MaterialTheme.colorScheme.onSurface,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                        Text(
-                            text = stringResource(R.string.quick_edit),
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            maxLines = 1,
-                        )
-                    }
-
-                    Surface(
-                        shape = CircleShape,
-                        color = MaterialTheme.colorScheme.secondaryContainer,
-                        contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
-                    ) {
-                        Text(
-                            text = ".${state.fileExtension.uppercase(Locale.US)}",
-                            style = MaterialTheme.typography.labelMedium,
-                            fontWeight = FontWeight.SemiBold,
-                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                    Box(contentAlignment = Alignment.Center) {
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
+                            contentDescription = stringResource(R.string.back),
+                            modifier = Modifier.size(20.dp),
                         )
                     }
                 }
+
+                Text(
+                    text = state.bookTitle.ifBlank { stringResource(R.string.quick_edit) },
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.SemiBold,
+                    color = pageTextColor.copy(alpha = 0.92f),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier
+                        .weight(1f)
+                        .padding(end = 8.dp),
+                )
             }
 
-            HorizontalDivider(
-                color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f),
-            )
-
-            // Raw text editor body
+            // Same-theme reader prose editor body
             Box(
                 modifier = Modifier
                     .weight(1f)
@@ -240,99 +313,108 @@ private fun QuickEditContent(
                         onValueChange = { textFieldValue = it },
                         enabled = !state.isSaving,
                         textStyle = MaterialTheme.typography.bodyLarge.copy(
-                            fontFamily = FontFamily.Monospace,
-                            fontSize = 15.sp,
-                            lineHeight = 24.sp,
-                            color = MaterialTheme.colorScheme.onBackground,
+                            fontFamily = bodyFontFamily,
+                            fontSize = editorFontSize,
+                            lineHeight = editorLineHeight,
+                            color = pageTextColor,
                         ),
                         cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
                         onTextLayout = { textLayoutResult = it },
                         modifier = Modifier
                             .fillMaxSize()
                             .verticalScroll(scrollState)
-                            .padding(horizontal = 18.dp, vertical = 16.dp),
+                            .padding(horizontal = horizontalMarginDp, vertical = 14.dp),
                     )
                 }
             }
 
-            // Compact 5-button formatting bar pinned above the keyboard
-            Surface(
-                color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                tonalElevation = 4.dp,
-                shadowElevation = 6.dp,
-                border = BorderStroke(
-                    width = 1.dp,
-                    color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.3f),
-                ),
+            // M3 Expressive floating capsule toolbar + detached circular Save button above keyboard
+            Row(
                 modifier = Modifier
                     .fillMaxWidth()
                     .imePadding()
-                    .navigationBarsPadding(),
+                    .windowInsetsPadding(
+                        WindowInsets.navigationBarsIgnoringVisibility
+                            .only(WindowInsetsSides.Bottom + WindowInsetsSides.Horizontal)
+                    )
+                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                horizontalArrangement = Arrangement.spacedBy(10.dp, Alignment.CenterHorizontally),
+                verticalAlignment = Alignment.CenterVertically,
             ) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 10.dp, vertical = 8.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                Surface(
+                    shape = CircleShape,
+                    color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                    tonalElevation = 4.dp,
+                    shadowElevation = 10.dp,
+                    border = BorderStroke(1.dp, borderColor),
                 ) {
                     Row(
-                        modifier = Modifier
-                            .weight(1f)
-                            .horizontalScroll(rememberScrollState()),
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp),
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
                     ) {
-                        FormatChipButton(
-                            label = stringResource(R.string.quick_edit_chapter),
-                            enabled = !state.isLoading && !state.isSaving,
+                        QuickEditFormatIconButton(
+                            icon = Icons.Rounded.Title,
+                            contentDescription = stringResource(R.string.quick_edit_chapter),
+                            enabled = editorActionsEnabled,
                             onClick = { textFieldValue = insertHeading(textFieldValue) },
                         )
-                        FormatChipButton(
-                            label = stringResource(R.string.quick_edit_bold),
-                            fontWeight = FontWeight.Bold,
-                            enabled = !state.isLoading && !state.isSaving,
+                        QuickEditFormatIconButton(
+                            icon = Icons.Rounded.FormatBold,
+                            contentDescription = stringResource(R.string.quick_edit_bold),
+                            enabled = editorActionsEnabled,
                             onClick = { textFieldValue = wrapOrInsertMarkdown(textFieldValue, "**", "**") },
                         )
-                        FormatChipButton(
-                            label = stringResource(R.string.quick_edit_italic),
-                            fontStyle = FontStyle.Italic,
-                            enabled = !state.isLoading && !state.isSaving,
+                        QuickEditFormatIconButton(
+                            icon = Icons.Rounded.FormatItalic,
+                            contentDescription = stringResource(R.string.quick_edit_italic),
+                            enabled = editorActionsEnabled,
                             onClick = { textFieldValue = wrapOrInsertMarkdown(textFieldValue, "*", "*") },
                         )
-                        FormatChipButton(
-                            label = stringResource(R.string.quick_edit_scene_break),
-                            enabled = !state.isLoading && !state.isSaving,
+                        QuickEditFormatIconButton(
+                            icon = Icons.Rounded.HorizontalRule,
+                            contentDescription = stringResource(R.string.quick_edit_scene_break),
+                            enabled = editorActionsEnabled,
                             onClick = { textFieldValue = insertSceneBreak(textFieldValue) },
                         )
                     }
+                }
 
-                    Button(
-                        onClick = { onSave(textFieldValue.text) },
-                        enabled = hasUnsavedChanges && !state.isSaving,
-                        shape = CircleShape,
-                        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
-                    ) {
+                val saveEnabled = hasUnsavedChanges && !state.isSaving
+                val saveActive = saveEnabled || state.isSaving
+                Surface(
+                    onClick = { onSave(textFieldValue.text) },
+                    enabled = saveEnabled,
+                    shape = CircleShape,
+                    color = if (saveActive) {
+                        MaterialTheme.colorScheme.primaryContainer
+                    } else {
+                        MaterialTheme.colorScheme.surfaceContainerHigh
+                    },
+                    contentColor = if (saveActive) {
+                        MaterialTheme.colorScheme.onPrimaryContainer
+                    } else {
+                        MaterialTheme.colorScheme.onSurface.copy(alpha = 0.38f)
+                    },
+                    tonalElevation = 4.dp,
+                    shadowElevation = if (saveActive) 10.dp else 4.dp,
+                    border = BorderStroke(1.dp, saveBorderColor),
+                    modifier = Modifier.size(62.dp),
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
                         if (state.isSaving) {
                             ExpressiveLoadingIndicator(
-                                modifier = Modifier.size(16.dp),
-                                strokeWidth = 2.dp,
-                                color = MaterialTheme.colorScheme.onPrimary,
+                                modifier = Modifier.size(24.dp),
+                                strokeWidth = 2.5.dp,
+                                color = MaterialTheme.colorScheme.onPrimaryContainer,
                             )
                         } else {
                             Icon(
                                 imageVector = Icons.Rounded.Check,
-                                contentDescription = null,
-                                modifier = Modifier.size(16.dp),
+                                contentDescription = stringResource(R.string.quick_edit_save),
+                                modifier = Modifier.size(24.dp),
                             )
                         }
-                        Spacer(modifier = Modifier.width(6.dp))
-                        Text(
-                            text = stringResource(R.string.quick_edit_save),
-                            style = MaterialTheme.typography.labelLarge,
-                            fontWeight = FontWeight.SemiBold,
-                            maxLines = 1,
-                        )
                     }
                 }
             }
@@ -367,37 +449,31 @@ private fun QuickEditContent(
 }
 
 @Composable
-private fun FormatChipButton(
-    label: String,
+private fun QuickEditFormatIconButton(
+    icon: ImageVector,
+    contentDescription: String,
     enabled: Boolean,
     onClick: () -> Unit,
-    fontWeight: FontWeight = FontWeight.Medium,
-    fontStyle: FontStyle = FontStyle.Normal,
 ) {
     Surface(
         onClick = onClick,
         enabled = enabled,
-        shape = RoundedCornerShape(12.dp),
-        color = MaterialTheme.colorScheme.surfaceContainerHighest,
+        shape = CircleShape,
+        color = Color.Transparent,
         contentColor = if (enabled) {
-            MaterialTheme.colorScheme.onSurface
+            MaterialTheme.colorScheme.onSurfaceVariant
         } else {
             MaterialTheme.colorScheme.onSurface.copy(alpha = 0.38f)
         },
-        border = BorderStroke(
-            width = 1.dp,
-            color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f),
-        ),
+        modifier = Modifier.size(48.dp),
     ) {
-        Text(
-            text = label,
-            style = MaterialTheme.typography.labelLarge,
-            fontWeight = fontWeight,
-            fontStyle = fontStyle,
-            maxLines = 1,
-            softWrap = false,
-            modifier = Modifier.padding(horizontal = 11.dp, vertical = 8.dp),
-        )
+        Box(contentAlignment = Alignment.Center) {
+            Icon(
+                imageVector = icon,
+                contentDescription = contentDescription,
+                modifier = Modifier.size(22.dp),
+            )
+        }
     }
 }
 

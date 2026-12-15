@@ -81,7 +81,7 @@ import com.wxn.reader.data.dto.ReaderThemeConfigEntity
         PerBookMetaEntity::class,
         PerBookThemeOverrideEntity::class,
     ],
-    version = 12,
+    version = 13,
     exportSchema = true,
 )
 abstract class AppDatabase : RoomDatabase() {
@@ -746,6 +746,15 @@ abstract class AppDatabase : RoomDatabase() {
             override fun migrate(db: SupportSQLiteDatabase) {
                 db.execSQL("ALTER TABLE reader_theme_configs ADD COLUMN bookColorMode TEXT NOT NULL DEFAULT 'SMART'")
                 db.execSQL("ALTER TABLE per_book_theme_overrides ADD COLUMN bookColorMode TEXT NOT NULL DEFAULT 'SMART'")
+            }
+        }
+
+        val Migration_12_13 = object : Migration(12, 13) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE reader_theme_configs ADD COLUMN headingFont TEXT NOT NULL DEFAULT ''")
+                db.execSQL("ALTER TABLE reader_theme_configs ADD COLUMN headingFontVariant TEXT NOT NULL DEFAULT 'regular'")
+                db.execSQL("ALTER TABLE per_book_theme_overrides ADD COLUMN headingFont TEXT NOT NULL DEFAULT ''")
+                db.execSQL("ALTER TABLE per_book_theme_overrides ADD COLUMN headingFontVariant TEXT NOT NULL DEFAULT 'regular'")
             }
         }
     }

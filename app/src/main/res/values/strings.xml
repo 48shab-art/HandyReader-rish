@@ -599,6 +599,10 @@
 
     <string name="loaded_font">Loaded Fonts</string>
     <string name="font_management">Fonts</string>
+    <string name="body_font">Body Font</string>
+    <string name="heading_font">Heading Font</string>
+    <string name="heading_font_match_body">Match Body Font</string>
+    <string name="heading_font_match_body_desc">Use the active Body Font for chapter titles and headings</string>
     <string name="delete_font">Delete Font</string>
     <string name="delete_font_confirm">Are you sure you want to delete \"%1$s\"? This will remove all downloaded font files.</string>
     <string name="system_fonts">System Fonts</string>

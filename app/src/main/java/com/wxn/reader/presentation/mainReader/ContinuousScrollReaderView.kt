@@ -1375,9 +1375,10 @@ private fun drawTextChars(
                         }
                     }
                 }
-                tags.firstOrNull()
+                tags.firstOrNull { it.name == "h1" || it.name == "h2" || it.name == "h3" }
+                    ?: tags.firstOrNull()
             }
-            if (isHighlight) {
+            if (isHighlight && texttag?.name !in arrayOf("h1", "h2", "h3", "h4")) {
                 ChapterProvider.contentPaint
             } else {
                 ChapterProvider.getPaintByTagName(texttag)
@@ -1399,7 +1400,12 @@ private fun drawTextChars(
         val inlineScale = resolved.fontScale ?: 1.0f
         val inlineColor = resolved.color
         val inlineVerticalAlign = resolved.verticalAlign
-        RenderResources.applyCharPaint(ch, isTitle, isBold, isSmall, textCssInfo, inlineScale, inlineColor)
+        val isHeading = parentPaint === ChapterProvider.titlePaint ||
+            parentPaint === ChapterProvider.h1Paint ||
+            parentPaint === ChapterProvider.h2Paint ||
+            parentPaint === ChapterProvider.h3Paint ||
+            parentPaint === ChapterProvider.h4Paint
+        RenderResources.applyCharPaint(ch, isTitle, isBold, isSmall, textCssInfo, inlineScale, inlineColor, isHeading)
 
         // 计算 sup/sub 垂直偏移（在 applyCharPaint 之后，textSize 已是最终值）
         val baselineOffset = if (!ch.isImage && inlineVerticalAlign != null

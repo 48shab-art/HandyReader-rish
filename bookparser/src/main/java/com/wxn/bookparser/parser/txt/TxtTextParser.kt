@@ -4,6 +4,7 @@ import android.content.Context
 import android.os.Build
 import com.wxn.base.bean.BookChapter
 import com.wxn.base.bean.ReaderText
+import com.wxn.base.bean.TextTag
 import com.wxn.base.exception.NotTextFileException
 import com.wxn.base.util.Logger
 import com.wxn.bookparser.TextParser
@@ -382,7 +383,27 @@ class TxtTextParser @Inject constructor(
                     result.add(ReaderText.Chapter(title = rawLine.clearAllMarkdown().trim(), nested = false))
                     titleAdded = true
                 }
-                else -> result.add(ReaderText.Text(line = markdownParser.parse(rawLine).toString()))
+                else -> {
+                    val heading = markdownParser.parseAtxHeading(trimmed)
+                    if (heading != null) {
+                        val (level, cleanTitle) = heading
+                        result.add(
+                            ReaderText.Text(
+                                line = cleanTitle,
+                                annotations = listOf(
+                                    TextTag(
+                                        uuid = "txt_h${level}_${result.size}",
+                                        name = "h$level",
+                                        start = 0,
+                                        end = cleanTitle.length
+                                    )
+                                )
+                            )
+                        )
+                    } else {
+                        result.add(ReaderText.Text(line = markdownParser.parse(rawLine).toString()))
+                    }
+                }
             }
         }
 

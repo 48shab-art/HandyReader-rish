@@ -19,6 +19,8 @@ fun ReaderThemePreset.applyTo(current: ReaderPreferences): ReaderPreferences {
         backgroundImage = backgroundImage,
         font = font,
         fontVariant = fontVariant,
+        headingFont = headingFont,
+        headingFontVariant = headingFontVariant,
         fontSize = fontSize,
         lineHeight = lineHeight,
         letterSpacing = letterSpacing,

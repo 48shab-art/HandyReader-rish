@@ -39,6 +39,8 @@ class ReaderPreferencesUtil @Inject constructor(context: Context) {
         val FONT_FAMILY = stringPreferencesKey("font_family")                                      //字体
         val FONT_BOLD = intPreferencesKey("font_bold")                                      //字体是否粗体
         val FONT_VARIANT = stringPreferencesKey("font_variant")                              //字体变体名称
+        val HEADING_FONT_FAMILY = stringPreferencesKey("heading_font_family")               //标题字体
+        val HEADING_FONT_VARIANT = stringPreferencesKey("heading_font_variant")             //标题字体变体名称
 
         val PAGE_HORIZONTAL_MARGINS = doublePreferencesKey("page_horizontal_margins")      //页面水平间距
         val PAGE_VERTICAL_MARGINS = doublePreferencesKey("page_vertical_margins")                     //页面顶部间距
@@ -90,6 +92,8 @@ class ReaderPreferencesUtil @Inject constructor(context: Context) {
             font = "sans_serif",
             fontBold = 0,
             fontVariant = "regular",
+            headingFont = "",
+            headingFontVariant = "regular",
             titleSize = 1.0,
             titleTopSpacing = 18.0,
             titleBottomSpacing = 15.0,
@@ -170,6 +174,8 @@ class ReaderPreferencesUtil @Inject constructor(context: Context) {
                 pref[FONT_FAMILY] = defaultPreferences.font
                 pref[FONT_BOLD] = defaultPreferences.fontBold
                 pref[FONT_VARIANT] = defaultPreferences.fontVariant
+                pref[HEADING_FONT_FAMILY] = defaultPreferences.headingFont
+                pref[HEADING_FONT_VARIANT] = defaultPreferences.headingFontVariant
                 pref[TITLE_FONT_SIZE] = defaultPreferences.titleSize.toDouble()
                 pref[TITLE_TOP_SPACING] = defaultPreferences.titleTopSpacing.toDouble()
                 pref[TITLE_BOTTOM_SPACING] = defaultPreferences.titleBottomSpacing.toDouble()
@@ -245,6 +251,8 @@ class ReaderPreferencesUtil @Inject constructor(context: Context) {
             font = if (preferences[FONT_FAMILY].isNullOrEmpty()) { defaultPreferences.font } else { preferences[FONT_FAMILY].orEmpty() },
             fontBold = preferences[FONT_BOLD] ?: defaultPreferences.fontBold,
             fontVariant = preferences[FONT_VARIANT] ?: defaultPreferences.fontVariant,
+            headingFont = preferences[HEADING_FONT_FAMILY] ?: defaultPreferences.headingFont,
+            headingFontVariant = preferences[HEADING_FONT_VARIANT] ?: defaultPreferences.headingFontVariant,
             titleSize = preferences[TITLE_FONT_SIZE] ?: defaultPreferences.titleSize,
             titleTopSpacing = preferences[TITLE_TOP_SPACING] ?: defaultPreferences.titleTopSpacing,
             titleBottomSpacing = preferences[TITLE_BOTTOM_SPACING] ?: defaultPreferences.titleBottomSpacing,
@@ -431,6 +439,14 @@ class ReaderPreferencesUtil @Inject constructor(context: Context) {
         }
     }
 
+    suspend fun updateHeadingFontPrefs(headingFont: String, headingFontVariant: String) {
+        Logger.d("ReaderPreferencesUtil::updateHeadingFontPrefs[$headingFont, $headingFontVariant]")
+        dataStore.edit { prefs ->
+            prefs[HEADING_FONT_FAMILY] = headingFont
+            prefs[HEADING_FONT_VARIANT] = headingFontVariant
+        }
+    }
+
     /**
      * 批量更新阅读偏好（C-01 修复 + Q-10 关键）。
      *
@@ -447,6 +463,8 @@ class ReaderPreferencesUtil @Inject constructor(context: Context) {
             preferences[FONT_FAMILY] = newPreferences.font
             preferences[FONT_BOLD] = newPreferences.fontBold
             preferences[FONT_VARIANT] = newPreferences.fontVariant
+            preferences[HEADING_FONT_FAMILY] = newPreferences.headingFont
+            preferences[HEADING_FONT_VARIANT] = newPreferences.headingFontVariant
             preferences[TITLE_FONT_SIZE] = newPreferences.titleSize
             preferences[TITLE_TOP_SPACING] = newPreferences.titleTopSpacing
             preferences[TITLE_BOTTOM_SPACING] = newPreferences.titleBottomSpacing
@@ -528,6 +546,8 @@ class ReaderPreferencesUtil @Inject constructor(context: Context) {
             preferences[FONT_FAMILY] = defaultPreferences.font
             preferences[FONT_BOLD] = defaultPreferences.fontBold
             preferences[FONT_VARIANT] = defaultPreferences.fontVariant
+            preferences[HEADING_FONT_FAMILY] = defaultPreferences.headingFont
+            preferences[HEADING_FONT_VARIANT] = defaultPreferences.headingFontVariant
 
             preferences[PAGE_HORIZONTAL_MARGINS] = defaultPreferences.pageHorizontalMargins.toDouble()
             preferences[PAGE_VERTICAL_MARGINS] = defaultPreferences.pageVerticalMargins.toDouble()

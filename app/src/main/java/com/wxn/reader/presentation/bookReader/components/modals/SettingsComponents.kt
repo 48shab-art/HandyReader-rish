@@ -48,7 +48,8 @@ import com.wxn.reader.ui.theme.visibleIn
 enum class ReadUiEditType {
     ColorType_TEXT,
     ColorType_BACKGROUND,
-    FontType
+    FontType,
+    HeadingFontType
 }
 
 @Composable

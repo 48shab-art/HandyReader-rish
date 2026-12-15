@@ -1100,6 +1100,9 @@ class MainReadViewModel @Inject constructor(
     private val _showFontName = MutableStateFlow<String>("")
     val showFontName: StateFlow<String> = _showFontName.asStateFlow()
 
+    private val _showHeadingFontName = MutableStateFlow<String>("")
+    val showHeadingFontName: StateFlow<String> = _showHeadingFontName.asStateFlow()
+
     private val _searchSheetState = MutableStateFlow(SearchSheetState.HIDDEN)
     val searchSheetState: StateFlow<SearchSheetState> = _searchSheetState.asStateFlow()
 
@@ -1253,24 +1256,17 @@ class MainReadViewModel @Inject constructor(
         readerPrefsUtil.setEffectiveOverride(newPref)
         VolumeEventBus.volumeKeyPageTurning = newPref.volumeKeyPageTurning
 
-        val fontName = when {
-            newPref.font.isEmpty() -> "sans_serif"
-            newPref.font in arrayOf("serif", "sans_serif", "monospace") -> newPref.font
-            else -> {
-                val dirName = newPref.font.substringAfterLast("/")
-                if (dirName.startsWith("imported_")) {
-                    dirName.removePrefix("imported_")
-                        .substringBeforeLast("_")
-                } else {
-                    dirName
-                }
-            }
-        }
-
-        _showFontName.value = if (newPref.fontVariant.isEmpty()) {
-            fontName
+        _showFontName.value = formatFontDisplayName(
+            font = newPref.font.ifEmpty { "sans_serif" },
+            fontVariant = newPref.fontVariant
+        )
+        _showHeadingFontName.value = if (newPref.headingFont.isBlank()) {
+            context.getString(R.string.heading_font_match_body)
         } else {
-            "$fontName/${newPref.fontVariant}"
+            formatFontDisplayName(
+                font = newPref.headingFont,
+                fontVariant = newPref.headingFontVariant
+            )
         }
 
         if (isBrightnessCommitting) {
@@ -1316,6 +1312,8 @@ class MainReadViewModel @Inject constructor(
                 oldPref.fontSize != newPref.fontSize ||
                 oldPref.font != newPref.font ||
                 oldPref.fontVariant != newPref.fontVariant ||
+                oldPref.headingFont != newPref.headingFont ||
+                oldPref.headingFontVariant != newPref.headingFontVariant ||
                 oldPref.letterSpacing != newPref.letterSpacing ||
                 oldPref.lineHeight != newPref.lineHeight ||
                 oldPref.pageHorizontalMargins != newPref.pageHorizontalMargins ||
@@ -3462,6 +3460,46 @@ class MainReadViewModel @Inject constructor(
         } else {
             readerPrefsUtil.updateFontPrefs(localDir, variant)
         }
+    }
+
+    fun selectHeadingMatchBodyFont() = updateHeadingFontSelection("", "regular")
+
+    fun selectHeadingSystemFont(name: String) = updateHeadingFontSelection(name, "regular")
+
+    fun selectHeadingDownloadedFont(localDir: String, variant: String) {
+        Logger.i("MainReadViewModel::selectHeadingDownloadedFont:localDir=$localDir, variant=$variant")
+        updateHeadingFontSelection(localDir, variant)
+    }
+
+    private fun updateHeadingFontSelection(font: String, variant: String) = launchPerBookWrite {
+        val bookId = currentBookId.value ?: return@launchPerBookWrite
+        val themeId = perBookThemeId
+        if (isPerBookMode && themeId != null) {
+            val base = currentEffectivePrefs(bookId, themeId)
+            perBookConfigRepo.saveSnapshot(
+                bookId,
+                themeId,
+                base.copy(headingFont = font, headingFontVariant = variant)
+            )
+        } else {
+            readerPrefsUtil.updateHeadingFontPrefs(font, variant)
+        }
+    }
+
+    private fun formatFontDisplayName(font: String, fontVariant: String): String {
+        val fontName = when {
+            font.isEmpty() -> "sans_serif"
+            font in arrayOf("serif", "sans_serif", "monospace") -> font
+            else -> {
+                val dirName = font.substringAfterLast("/")
+                if (dirName.startsWith("imported_")) {
+                    dirName.removePrefix("imported_").substringBeforeLast("_")
+                } else {
+                    dirName
+                }
+            }
+        }
+        return if (fontVariant.isEmpty()) fontName else "$fontName/$fontVariant"
     }
 
     private val _isImporting = MutableStateFlow(false)

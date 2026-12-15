@@ -193,6 +193,11 @@ object ChapterProvider {
     var typeface: Typeface = Typeface.SANS_SERIF
 
     /***
+     * 标题字体
+     */
+    var titleTypeface: Typeface = Typeface.DEFAULT_BOLD
+
+    /***
      * 回退字体: 当主字体缺少字符字形时使用系统字体作为回退
      */
     var fallbackTypeface: Typeface = Typeface.SANS_SERIF
@@ -235,88 +240,99 @@ object ChapterProvider {
 
 
     private val typerfaceMap = mutableMapOf<String, Typeface>()
+    private val titleTypefaceMap = mutableMapOf<String, Typeface>()
 
-    fun getTypeface(fontWeight: CssFontWeight, cssFontStyle: CssFontStyle) =
-        when (fontWeight) {
-            CssFontWeight.FontWeightNormal -> {
-                if (cssFontStyle == CssFontStyle.CssFontStyleItalic) {
-                    if (typerfaceMap["weight_normal_italic"] == null) {
-                        typerfaceMap["weight_normal_italic"] =
-                            Typeface.create(typeface, Typeface.ITALIC)
-                    }
-                    typerfaceMap["weight_normal_italic"]
-                } else {
-                    if (typerfaceMap["weight_normal_normal"] == null) {
-                        typerfaceMap["weight_normal_normal"] =
-                            Typeface.create(typeface, Typeface.NORMAL)
-                    }
-                    typerfaceMap["weight_normal_normal"]
+    fun getTypeface(fontWeight: CssFontWeight, cssFontStyle: CssFontStyle): Typeface? =
+        resolveStyledTypeface(
+            base = typeface,
+            cache = typerfaceMap,
+            fontWeight = fontWeight,
+            cssFontStyle = cssFontStyle,
+            normalUsesBaseDirectly = false
+        )
+
+    fun getTitleTypeface(fontWeight: CssFontWeight, cssFontStyle: CssFontStyle): Typeface? =
+        resolveStyledTypeface(
+            base = titleTypeface,
+            cache = titleTypefaceMap,
+            fontWeight = fontWeight,
+            cssFontStyle = cssFontStyle,
+            normalUsesBaseDirectly = true
+        )
+
+    private fun resolveStyledTypeface(
+        base: Typeface,
+        cache: MutableMap<String, Typeface>,
+        fontWeight: CssFontWeight,
+        cssFontStyle: CssFontStyle,
+        normalUsesBaseDirectly: Boolean
+    ): Typeface? = when (fontWeight) {
+        CssFontWeight.FontWeightNormal -> {
+            if (cssFontStyle == CssFontStyle.CssFontStyleItalic) {
+                cache.getOrPut("weight_normal_italic") {
+                    Typeface.create(base, Typeface.ITALIC)
                 }
-            }
-
-            CssFontWeight.FontWeightBold -> {
-                if (cssFontStyle == CssFontStyle.CssFontStyleItalic) {
-                    if (typerfaceMap["weight_bold_italic"] == null) {
-                        typerfaceMap["weight_bold_italic"] =
-                            Typeface.create(typeface, Typeface.BOLD_ITALIC)
-                    }
-                    typerfaceMap["weight_bold_italic"]
-                } else {
-                    if (typerfaceMap["weight_bold"] == null) {
-                        typerfaceMap["weight_bold"] = Typeface.create(typeface, Typeface.BOLD)
-                    }
-                    typerfaceMap["weight_bold"]
-                }
-            }
-
-            CssFontWeight.FontWeightBolder -> {
-                if (cssFontStyle == CssFontStyle.CssFontStyleItalic) {
-                    if (typerfaceMap["weight_bolder_italic"] == null) {
-                        typerfaceMap["weight_bolder_italic"] =
-                            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
-                                Typeface.create(typeface, 900, true)
-                            } else {
-                                Typeface.create(typeface, Typeface.BOLD_ITALIC)
-                            }
-                    }
-                    typerfaceMap["weight_bolder_italic"]
-                } else {
-                    if (typerfaceMap["weight_bolder"] == null) {
-                        typerfaceMap["weight_bolder"] =
-                            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
-                                Typeface.create(typeface, 900, false)
-                            } else {
-                                Typeface.create(typeface, Typeface.BOLD)
-                            }
-                    }
-                    typerfaceMap["weight_bolder"]
-                }
-            }
-
-            CssFontWeight.FontWeightLighter -> {
-                if (cssFontStyle == CssFontStyle.CssFontStyleItalic) {
-                    if (typerfaceMap["weight_lighter_italic"] == null) {
-                        typerfaceMap["weight_lighter_italic"] =
-                            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
-                                Typeface.create(typeface, 300, true)
-                            } else {
-                                Typeface.create(typeface, Typeface.ITALIC)
-                            }
-                    }
-                    typerfaceMap["weight_lighter_italic"]
-                } else {
-                    if (typerfaceMap["weight_lighter"] == null) {
-                        typerfaceMap["weight_lighter"] =
-                            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
-                                Typeface.create(typeface, 300, false)
-                            } else {
-                                Typeface.create(typeface, Typeface.NORMAL)
-                            }
-                    }
-                    typerfaceMap["weight_lighter"]
+            } else if (normalUsesBaseDirectly) {
+                base
+            } else {
+                cache.getOrPut("weight_normal_normal") {
+                    Typeface.create(base, Typeface.NORMAL)
                 }
             }
         }
+
+        CssFontWeight.FontWeightBold -> {
+            if (cssFontStyle == CssFontStyle.CssFontStyleItalic) {
+                cache.getOrPut("weight_bold_italic") {
+                    Typeface.create(base, Typeface.BOLD_ITALIC)
+                }
+            } else {
+                cache.getOrPut("weight_bold") {
+                    Typeface.create(base, Typeface.BOLD)
+                }
+            }
+        }
+
+        CssFontWeight.FontWeightBolder -> {
+            if (cssFontStyle == CssFontStyle.CssFontStyleItalic) {
+                cache.getOrPut("weight_bolder_italic") {
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                        Typeface.create(base, 900, true)
+                    } else {
+                        Typeface.create(base, Typeface.BOLD_ITALIC)
+                    }
+                }
+            } else {
+                cache.getOrPut("weight_bolder") {
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                        Typeface.create(base, 900, false)
+                    } else {
+                        Typeface.create(base, Typeface.BOLD)
+                    }
+                }
+            }
+        }
+
+        CssFontWeight.FontWeightLighter -> {
+            if (cssFontStyle == CssFontStyle.CssFontStyleItalic) {
+                cache.getOrPut("weight_lighter_italic") {
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                        Typeface.create(base, 300, true)
+                    } else {
+                        Typeface.create(base, Typeface.ITALIC)
+                    }
+                }
+            } else {
+                cache.getOrPut("weight_lighter") {
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                        Typeface.create(base, 300, false)
+                    } else {
+                        Typeface.create(base, Typeface.NORMAL)
+                    }
+                }
+            }
+        }
+    }
 
     /****
      * 根据TextTag的name属性，得到对应的TextPaint
@@ -498,41 +514,7 @@ object ChapterProvider {
             if (fontCacheKey == cachedFontPath && cachedTypeface != null) {
                 cachedTypeface!!
             } else {
-                val isSystemFont = fontPath in listOf("serif", "sans_serif", "monospace")
-                val resolved = when {
-                    fontPath == "serif" -> Typeface.SERIF
-                    fontPath == "sans_serif" -> Typeface.SANS_SERIF
-                    fontPath == "monospace" -> Typeface.MONOSPACE
-                    fontPath.isContentPath() && Build.VERSION.SDK_INT >= Build.VERSION_CODES.O -> {
-                        context.contentResolver
-                            .openFileDescriptor(Uri.parse(fontPath), "r")!!.use { pfd ->
-                                Typeface.Builder(pfd.fileDescriptor).build()
-                            }
-                    }
-                    fontPath.isContentPath() -> {
-                        Typeface.createFromFile(PathUtil.getPath(context, Uri.parse(fontPath)))
-                    }
-                    fontPath.isNotEmpty() && !isSystemFont -> {
-                        val fontDir = File(fontPath)
-                        val variantFile = fontDir.listFiles()?.firstOrNull {
-                            it.nameWithoutExtension.equals(fontVariant, ignoreCase = true)
-                                    && (it.extension.equals("ttf", ignoreCase = true)
-                                    || it.extension.equals("otf", ignoreCase = true))
-                        }
-                        if (variantFile != null && variantFile.exists()) {
-                            Typeface.createFromFile(variantFile)
-                        } else {
-                            val anyFont = fontDir.listFiles()?.firstOrNull {
-                                it.extension.equals("ttf", ignoreCase = true)
-                                        || it.extension.equals("otf", ignoreCase = true)
-                            }
-                            if (anyFont != null) Typeface.createFromFile(anyFont)
-                            else Typeface.SANS_SERIF
-                        }
-                    }
-                    fontPath.isNotEmpty() -> Typeface.createFromFile(fontPath)
-                    else -> Typeface.SANS_SERIF
-                }
+                val resolved = resolveFontTypeface(context, fontPath, fontVariant)
                 cachedFontPath = fontCacheKey
                 cachedTypeface = resolved
                 resolved
@@ -544,34 +526,54 @@ object ChapterProvider {
             Typeface.SANS_SERIF
         }
         typerfaceMap.clear()
+        titleTypefaceMap.clear()
 
         //回退字体
         fallbackTypeface = Typeface.SANS_SERIF
 
-        //标题字体
-        val titleTypeface = try {
-            val titleFontPath = prefs.font.orEmpty()
-            if (titleFontPath == cachedTitleFontPath && cachedTitleTypeface != null) {
+        //标题字体（headingFont 为空时跟随 Body Font；非空时使用独立的 Heading Font）
+        val headingFontPath = prefs.headingFont.orEmpty()
+        val headingFontVariant = prefs.headingFontVariant ?: "regular"
+        val isMatchingBodyFont = headingFontPath.isBlank()
+        val effectiveHeadingFontPath = if (isMatchingBodyFont) fontPath else headingFontPath
+        val effectiveHeadingVariant = if (isMatchingBodyFont) fontVariant else headingFontVariant
+
+        titleTypeface = try {
+            val headingCacheKey = "$effectiveHeadingFontPath|$effectiveHeadingVariant|$isMatchingBodyFont"
+            if (headingCacheKey == cachedTitleFontPath && cachedTitleTypeface != null) {
                 cachedTitleTypeface!!
             } else {
                 val isSystemFont =
-                    titleFontPath in listOf("serif", "sans_serif", "monospace", "")
-                val resolved = if (!isSystemFont && titleFontPath.isNotEmpty()) {
-                    val fontDir = File(titleFontPath)
-                    val boldFile = fontDir.listFiles()?.firstOrNull {
-                        it.nameWithoutExtension.equals("bold", ignoreCase = true)
-                                && (it.extension.equals("ttf", ignoreCase = true)
-                                || it.extension.equals("otf", ignoreCase = true))
-                    }
-                    if (boldFile != null && boldFile.exists()) {
-                        Typeface.createFromFile(boldFile)
+                    effectiveHeadingFontPath in listOf("serif", "sans_serif", "monospace", "")
+                val resolved = if (isMatchingBodyFont) {
+                    if (!isSystemFont && effectiveHeadingFontPath.isNotEmpty()) {
+                        val fontDir = File(effectiveHeadingFontPath)
+                        val boldFile = fontDir.listFiles()?.firstOrNull {
+                            it.nameWithoutExtension.equals("bold", ignoreCase = true)
+                                    && (it.extension.equals("ttf", ignoreCase = true)
+                                    || it.extension.equals("otf", ignoreCase = true))
+                        }
+                        if (boldFile != null && boldFile.exists()) {
+                            Typeface.createFromFile(boldFile)
+                        } else {
+                            Typeface.create(typeface, Typeface.BOLD)
+                        }
                     } else {
                         Typeface.create(typeface, Typeface.BOLD)
                     }
                 } else {
-                    Typeface.create(typeface, Typeface.BOLD)
+                    val baseHeadingTypeface = resolveFontTypeface(
+                        context,
+                        effectiveHeadingFontPath,
+                        effectiveHeadingVariant
+                    )
+                    if (isSystemFont) {
+                        Typeface.create(baseHeadingTypeface, Typeface.BOLD)
+                    } else {
+                        baseHeadingTypeface
+                    }
                 }
-                cachedTitleFontPath = titleFontPath
+                cachedTitleFontPath = headingCacheKey
                 cachedTitleTypeface = resolved
                 resolved
             }
@@ -1144,12 +1146,15 @@ object ChapterProvider {
 
 
         val textPaint = TextPaint()
+        val headingTag = if (paragraph is ReaderText.Text) {
+            paragraph.annotations.firstOrNull { item ->
+                item.name == "h1" || item.name == "h2" || item.name == "h3"
+            }
+        } else null
+        val isHeadingParagraph = headingTag != null
         val parentPaint = if (paragraph is ReaderText.Text) {
-            val checkedTag = paragraph.annotations.firstOrNull { item ->
-                item.name == "h1" ||
-                        item.name == "h2" ||
-                        item.name == "h3" ||
-                        item.name == "a"
+            val checkedTag = headingTag ?: paragraph.annotations.firstOrNull { item ->
+                item.name == "a"
             }
             getPaintByTagName(checkedTag)
         } else if (paragraph is ReaderText.Chapter) {
@@ -1189,9 +1194,12 @@ object ChapterProvider {
         var lineHeightParam = 1f    //行高系数
         var oneWordWidth = 0f
         if (paragraph is ReaderText.Text) {
-            //文字粗体
-            textPaint.typeface =
+            //文字粗体（标题段落保留 Heading Font，正文段落使用 Body Font）
+            textPaint.typeface = if (isHeadingParagraph) {
+                getTitleTypeface(paragraph.textCssInfo.fontWeight, paragraph.textCssInfo.fontStyle)
+            } else {
                 getTypeface(paragraph.textCssInfo.fontWeight, paragraph.textCssInfo.fontStyle)
+            }
             textAlign = paragraph.textCssInfo.textAlign
             if (paragraph.textCssInfo.fontStyle == CssFontStyle.CssFontStyleItalic) {   //设置斜体
                 textPaint.textSkewX = -0.25f
@@ -1497,6 +1505,48 @@ object ChapterProvider {
             3 -> CssTextAlign.CssTextAlignCenter
             4 -> CssTextAlign.CssTextAlignJustify
             else -> CssTextAlign.CssTextAlignJustify
+        }
+    }
+
+    private fun resolveFontTypeface(
+        context: Context,
+        fontPath: String,
+        fontVariant: String
+    ): Typeface {
+        val isSystemFont = fontPath in listOf("serif", "sans_serif", "monospace")
+        return when {
+            fontPath == "serif" -> Typeface.SERIF
+            fontPath == "sans_serif" -> Typeface.SANS_SERIF
+            fontPath == "monospace" -> Typeface.MONOSPACE
+            fontPath.isContentPath() && Build.VERSION.SDK_INT >= Build.VERSION_CODES.O -> {
+                context.contentResolver
+                    .openFileDescriptor(Uri.parse(fontPath), "r")!!.use { pfd ->
+                        Typeface.Builder(pfd.fileDescriptor).build()
+                    }
+            }
+            fontPath.isContentPath() -> {
+                Typeface.createFromFile(PathUtil.getPath(context, Uri.parse(fontPath)))
+            }
+            fontPath.isNotEmpty() && !isSystemFont -> {
+                val fontDir = File(fontPath)
+                val variantFile = fontDir.listFiles()?.firstOrNull {
+                    it.nameWithoutExtension.equals(fontVariant, ignoreCase = true)
+                            && (it.extension.equals("ttf", ignoreCase = true)
+                            || it.extension.equals("otf", ignoreCase = true))
+                }
+                if (variantFile != null && variantFile.exists()) {
+                    Typeface.createFromFile(variantFile)
+                } else {
+                    val anyFont = fontDir.listFiles()?.firstOrNull {
+                        it.extension.equals("ttf", ignoreCase = true)
+                                || it.extension.equals("otf", ignoreCase = true)
+                    }
+                    if (anyFont != null) Typeface.createFromFile(anyFont)
+                    else Typeface.SANS_SERIF
+                }
+            }
+            fontPath.isNotEmpty() -> Typeface.createFromFile(fontPath)
+            else -> Typeface.SANS_SERIF
         }
     }
 }

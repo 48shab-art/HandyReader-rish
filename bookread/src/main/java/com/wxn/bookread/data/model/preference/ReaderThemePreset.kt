@@ -41,6 +41,8 @@ data class ReaderThemePreset(
     val backgroundImage: String = "",
     val font: String,
     val fontVariant: String = "regular",
+    val headingFont: String = "",
+    val headingFontVariant: String = "regular",
     val fontSize: Double,
     val lineHeight: Double,
     val letterSpacing: Double = 0.0,

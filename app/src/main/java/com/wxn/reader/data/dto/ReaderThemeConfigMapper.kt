@@ -25,6 +25,8 @@ fun ReaderPreferences.toReaderThemeConfigEntity(themeId: String? = readerThemeId
         backgroundImage = backgroundImage,
         font = font,
         fontVariant = fontVariant,
+        headingFont = headingFont,
+        headingFontVariant = headingFontVariant,
         fontSize = fontSize,
         lineHeight = lineHeight,
         letterSpacing = letterSpacing,
@@ -60,6 +62,8 @@ fun ReaderThemeConfigEntity.toReaderPreferences(current: ReaderPreferences): Rea
         backgroundImage = backgroundImage,
         font = font,
         fontVariant = fontVariant,
+        headingFont = headingFont,
+        headingFontVariant = headingFontVariant,
         fontSize = fontSize,
         lineHeight = lineHeight,
         letterSpacing = letterSpacing,
@@ -96,6 +100,8 @@ fun ReaderThemePreset.toReaderThemeConfigEntity(): ReaderThemeConfigEntity {
         backgroundImage = backgroundImage,
         font = font,
         fontVariant = fontVariant,
+        headingFont = headingFont,
+        headingFontVariant = headingFontVariant,
         fontSize = fontSize,
         lineHeight = lineHeight,
         letterSpacing = letterSpacing,
@@ -146,6 +152,8 @@ fun ReaderThemeConfigEntity.differsFrom(preset: ReaderThemePreset): Boolean =
         backgroundImage != preset.backgroundImage ||
         font != preset.font ||
         fontVariant != preset.fontVariant ||
+        headingFont != preset.headingFont ||
+        headingFontVariant != preset.headingFontVariant ||
         fontSize.differsFrom(preset.fontSize) ||
         lineHeight.differsFrom(preset.lineHeight) ||
         letterSpacing.differsFrom(preset.letterSpacing) ||
