@@ -1,6 +1,7 @@
 package com.wxn.reader.data.source.local
 
 import android.content.Context
+import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
@@ -26,12 +27,15 @@ class ThemePreferencesUtil @Inject constructor(context: Context) {
         val COLOR_SCHEME = stringPreferencesKey("color_scheme")
 
         val HOME_BACKGROUND_IMAGE = stringPreferencesKey("home_background_image")
+
+        val USE_GOOGLE_SANS_FLEX = booleanPreferencesKey("use_google_sans_flex")
     }
 
     val defaultPreferences = ThemePreferences(
         appTheme = AppTheme.SYSTEM,
         colorScheme = ColorSchemeOption.DYNAMIC,
         homeBackgroundImage = "",
+        useGoogleSansFlex = true,
     )
 
     init {
@@ -47,7 +51,7 @@ class ThemePreferencesUtil @Inject constructor(context: Context) {
                 prefs[APP_THEME] = defaultPreferences.appTheme.name
                 prefs[COLOR_SCHEME] = defaultPreferences.colorScheme.persistedKey
                 prefs[HOME_BACKGROUND_IMAGE] = defaultPreferences.homeBackgroundImage
-
+                prefs[USE_GOOGLE_SANS_FLEX] = defaultPreferences.useGoogleSansFlex
             }
         }
     }
@@ -58,6 +62,8 @@ class ThemePreferencesUtil @Inject constructor(context: Context) {
             colorScheme = ColorSchemeOption.fromPersistedKey(preferences[COLOR_SCHEME]),
             homeBackgroundImage = preferences[HOME_BACKGROUND_IMAGE]
                 ?: defaultPreferences.homeBackgroundImage,
+            useGoogleSansFlex = preferences[USE_GOOGLE_SANS_FLEX]
+                ?: defaultPreferences.useGoogleSansFlex,
         )
     }
 
@@ -79,6 +85,7 @@ class ThemePreferencesUtil @Inject constructor(context: Context) {
             preferences[APP_THEME] = newPreferences.appTheme.name
             preferences[COLOR_SCHEME] = newPreferences.colorScheme.persistedKey
             preferences[HOME_BACKGROUND_IMAGE] = newPreferences.homeBackgroundImage
+            preferences[USE_GOOGLE_SANS_FLEX] = newPreferences.useGoogleSansFlex
         }
     }
 
@@ -104,6 +111,12 @@ class ThemePreferencesUtil @Inject constructor(context: Context) {
     suspend fun updateBgImage(bgColorImg: String) {
         dataStore.edit { preferences ->
             preferences[HOME_BACKGROUND_IMAGE] = bgColorImg
+        }
+    }
+
+    suspend fun updateUseGoogleSansFlex(enabled: Boolean) {
+        dataStore.edit { preferences ->
+            preferences[USE_GOOGLE_SANS_FLEX] = enabled
         }
     }
 }

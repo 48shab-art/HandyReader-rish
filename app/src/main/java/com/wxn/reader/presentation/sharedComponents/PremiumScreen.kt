@@ -13,7 +13,6 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Brightness1
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material3.*
@@ -64,26 +63,21 @@ fun PremiumScreen(
 
     var showPrivacyPolicyModal by remember { mutableStateOf(false) }
     val formattedPrice by purchaseHelper.formattedPrice.collectAsStateWithLifecycle()
-    Scaffold(
-        topBar = {
-            AppTopAppBar(
-                title = { Text("") },
-                navigationIcon = {
-                    IconButton(onClick = { navController.navigateUp() }) {
-                        Icon(
-                            Icons.AutoMirrored.Filled.ArrowBack,
-                            contentDescription = stringResource(R.string.back)
-                        )
-                    }
-                },
-            )
-        },
-    ) { paddingValues ->
+    val navBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
+    ExpressiveSubPageScaffold(
+        title = "",
+        onBack = { navController.navigateUp() },
+        backContentDescription = stringResource(R.string.back),
+    ) { topContentPadding ->
         Column(
             modifier = Modifier
                 .fillMaxSize()
-                .padding(paddingValues)
-                .padding(horizontal = 16.dp),
+                .padding(
+                    start = 16.dp,
+                    top = topContentPadding,
+                    end = 16.dp,
+                    bottom = navBottom + 16.dp,
+                ),
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.SpaceBetween
         ) {

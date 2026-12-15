@@ -1,6 +1,8 @@
 package com.wxn.reader.service
 
 import com.wxn.base.bean.Locator
+import com.wxn.base.bean.MiniBarThumbnailShape
+import com.wxn.base.bean.NowPlayingSheetDefaultMode
 import com.wxn.base.bean.SpeakSentence
 import com.wxn.base.bean.TtsFallbackPolicy
 import com.wxn.base.bean.TtsHighlightStyle
@@ -37,6 +39,11 @@ data class TtsState(
     val edgeVoice: String = "en-US-AriaNeural",
     val fallbackPolicy: TtsFallbackPolicy = TtsFallbackPolicy.AUTO_SWITCH_EDGE,
     val highlightStyle: TtsHighlightStyle = TtsHighlightStyle.EXPRESSIVE_TYPE,
+    val miniBarThumbnailShape: MiniBarThumbnailShape = MiniBarThumbnailShape.CLOVER_4_LEAF,
+    val miniBarSpinEnabled: Boolean = true,
+    val nowPlayingSheetDefaultMode: NowPlayingSheetDefaultMode = NowPlayingSheetDefaultMode.COVER,
+    val nowPlayingLastSheetMode: String = "COVER",
+    val autoGenerateEditorialCovers: Boolean = true,
 
     // 播放进度
     val currentLocator: Locator? = null,

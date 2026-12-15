@@ -1,5 +1,7 @@
 package com.wxn.bookread.data.model.preference
 
+import com.wxn.base.bean.MiniBarThumbnailShape
+import com.wxn.base.bean.NowPlayingSheetDefaultMode
 import com.wxn.base.bean.PlayerButtonStyle
 import com.wxn.base.bean.TTSEngineType
 import com.wxn.base.bean.TtsFallbackPolicy
@@ -22,6 +24,11 @@ data class TtsPreferences constructor(
     val fallbackPolicy: TtsFallbackPolicy = TtsFallbackPolicy.AUTO_SWITCH_EDGE,
     val playerButtonStyle: PlayerButtonStyle = PlayerButtonStyle.CLASSIC_CENTERED,
     val highlightStyle: TtsHighlightStyle = TtsHighlightStyle.EXPRESSIVE_TYPE,
+    val miniBarThumbnailShape: MiniBarThumbnailShape = MiniBarThumbnailShape.CLOVER_4_LEAF,
+    val miniBarSpinEnabled: Boolean = true,
+    val nowPlayingSheetDefaultMode: NowPlayingSheetDefaultMode = NowPlayingSheetDefaultMode.COVER,
+    val nowPlayingLastSheetMode: String = "COVER",
+    val autoGenerateEditorialCovers: Boolean = true,
 ) {
     companion object {
         const val DEFAULT_GEMINI_MODEL = "gemini-3.8-flash-tts"

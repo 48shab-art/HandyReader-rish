@@ -1,0 +1,141 @@
+package com.wxn.reader.presentation.settings.viewmodels
+
+import android.app.Application
+import androidx.lifecycle.AndroidViewModel
+import androidx.lifecycle.viewModelScope
+import com.wxn.base.bean.Book
+import com.wxn.base.bean.MiniBarThumbnailShape
+import com.wxn.base.bean.NowPlayingSheetDefaultMode
+import com.wxn.base.bean.PlayerButtonStyle
+import com.wxn.base.bean.TTSEngineType
+import com.wxn.base.bean.TtsFallbackPolicy
+import com.wxn.base.bean.TtsHighlightStyle
+import com.wxn.bookread.data.model.preference.TtsPreferences
+import com.wxn.bookread.data.source.local.TtsPreferencesUtil
+import com.wxn.reader.domain.repository.BooksRepository
+import com.wxn.reader.util.tts.GeminiTtsCredentialStore
+import com.wxn.reader.util.tts.offline.OfflineDownloadedBookSummary
+import com.wxn.reader.util.tts.offline.OfflineTtsDownloadManager
+import dagger.hilt.android.lifecycle.HiltViewModel
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.firstOrNull
+import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.launch
+import javax.inject.Inject
+
+data class DownloadedAudioBookItem(
+    val bookId: Long,
+    val book: Book?,
+    val summary: OfflineDownloadedBookSummary,
+)
+
+@HiltViewModel
+class AudioPlayerSettingsViewModel @Inject constructor(
+    private val ttsPreferencesUtil: TtsPreferencesUtil,
+    private val geminiCredentialStore: GeminiTtsCredentialStore,
+    private val offlineDownloadManager: OfflineTtsDownloadManager,
+    private val booksRepository: BooksRepository,
+    application: Application,
+) : AndroidViewModel(application) {
+
+    val ttsPreferences: StateFlow<TtsPreferences?> = ttsPreferencesUtil.ttsPreferencesFlow
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), null)
+
+    val geminiApiKey: StateFlow<String> = geminiCredentialStore.apiKeyFlow
+
+    val downloadedAudioBooks: StateFlow<List<DownloadedAudioBookItem>> = combine(
+        offlineDownloadManager.observeAllDownloadedBooks(),
+        booksRepository.getAllBooks(),
+    ) { summaries, allBooks ->
+        val bookMap = allBooks.associateBy { it.id }
+        summaries.map { summary ->
+            DownloadedAudioBookItem(
+                bookId = summary.bookId,
+                book = bookMap[summary.bookId],
+                summary = summary,
+            )
+        }
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+
+    private fun updatePrefs(transform: (TtsPreferences) -> TtsPreferences) {
+        viewModelScope.launch(Dispatchers.IO) {
+            val current = ttsPreferences.value
+                ?: ttsPreferencesUtil.ttsPreferencesFlow.firstOrNull()
+                ?: TtsPreferencesUtil.defaultPreferences
+            ttsPreferencesUtil.updatePreferences(transform(current))
+        }
+    }
+
+    fun updateEngineType(engineType: TTSEngineType) {
+        updatePrefs { it.copy(ttsEngineType = engineType) }
+    }
+
+    fun saveGeminiApiKey(key: String) {
+        geminiCredentialStore.saveApiKey(key)
+    }
+
+    fun updateGeminiModel(model: String) {
+        updatePrefs { it.copy(geminiModel = model) }
+    }
+
+    fun updateGeminiVoice(voice: String) {
+        updatePrefs { it.copy(geminiVoice = voice) }
+    }
+
+    fun updateGeminiStylePrompt(prompt: String) {
+        updatePrefs { it.copy(geminiStylePrompt = prompt) }
+    }
+
+    fun updateEdgeVoice(shortName: String) {
+        updatePrefs { it.copy(edgeVoice = shortName) }
+    }
+
+    fun updateFallbackPolicy(policy: TtsFallbackPolicy) {
+        updatePrefs { it.copy(fallbackPolicy = policy) }
+    }
+
+    fun updatePlayerButtonStyle(style: PlayerButtonStyle) {
+        updatePrefs { it.copy(playerButtonStyle = style) }
+    }
+
+    fun updateHighlightStyle(style: TtsHighlightStyle) {
+        updatePrefs { it.copy(highlightStyle = style) }
+    }
+
+    fun updateMiniBarThumbnailShape(shape: MiniBarThumbnailShape) {
+        updatePrefs { it.copy(miniBarThumbnailShape = shape) }
+    }
+
+    fun updateMiniBarSpinEnabled(enabled: Boolean) {
+        updatePrefs { it.copy(miniBarSpinEnabled = enabled) }
+    }
+
+    fun updateNowPlayingSheetDefaultMode(mode: NowPlayingSheetDefaultMode) {
+        updatePrefs { it.copy(nowPlayingSheetDefaultMode = mode) }
+    }
+
+    fun updateAutoGenerateEditorialCovers(enabled: Boolean) {
+        updatePrefs { it.copy(autoGenerateEditorialCovers = enabled) }
+    }
+
+    fun deleteOfflineChapter(bookId: Long, chapterIndex: Int) {
+        viewModelScope.launch(Dispatchers.IO) {
+            offlineDownloadManager.deleteChapter(bookId, chapterIndex)
+        }
+    }
+
+    fun deleteOfflineBook(bookId: Long) {
+        viewModelScope.launch(Dispatchers.IO) {
+            offlineDownloadManager.deleteBook(bookId)
+        }
+    }
+
+    fun clearAllOfflineAudio() {
+        viewModelScope.launch(Dispatchers.IO) {
+            offlineDownloadManager.deleteAll()
+        }
+    }
+}

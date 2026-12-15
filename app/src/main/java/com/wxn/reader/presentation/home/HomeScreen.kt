@@ -844,6 +844,7 @@ fun HomeScreen(
                     onSpeedChange = { viewModel.setTtsSpeed(it) },
                     onScrubFinished = { viewModel.seekTtsToProgress(it) },
                     onSeekToSentence = { viewModel.seekTtsToSentence(it) },
+                    onRememberSheetMode = { viewModel.updateNowPlayingLastSheetMode(it) },
                     onReadAlong = {
                         viewModel.openReadAlongBook { route ->
                             navController.navigate(route)

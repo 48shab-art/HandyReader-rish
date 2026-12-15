@@ -79,9 +79,11 @@ import com.wxn.base.bean.TtsPlaybackStatus
 import com.wxn.reader.data.model.ThemePreferences
 import com.wxn.reader.data.source.local.GuidePrefUtil
 import com.wxn.reader.data.source.local.ThemePreferencesUtil
+import com.wxn.bookread.data.source.local.TtsPreferencesUtil
 import com.wxn.reader.service.TtsState
 import com.wxn.reader.service.TtsStateHolder
 import com.wxn.reader.util.TtsServiceController
+import kotlinx.coroutines.flow.firstOrNull
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.CancellationException
 import android.database.sqlite.SQLiteFullException
@@ -116,6 +118,7 @@ class HomeViewModel
     private val contentHashCalculator: ContentHashCalculator,
     private val ttsStateHolder: TtsStateHolder,
     private val ttsServiceController: TtsServiceController,
+    private val ttsPreferencesUtil: TtsPreferencesUtil,
     application: Application,
 ) : AndroidViewModel(application) {
 
@@ -161,6 +164,15 @@ class HomeViewModel
     @OptIn(UnstableApi::class)
     fun seekTtsToSentence(sentenceIndex: Int) {
         ttsServiceController.seekToSentence(context, sentenceIndex)
+    }
+
+    fun updateNowPlayingLastSheetMode(modeName: String) {
+        viewModelScope.launchIO {
+            val prefs = ttsPreferencesUtil.ttsPreferencesFlow.firstOrNull() ?: return@launchIO
+            if (prefs.nowPlayingLastSheetMode != modeName) {
+                ttsPreferencesUtil.updatePreferences(prefs.copy(nowPlayingLastSheetMode = modeName))
+            }
+        }
     }
 
     fun openReadAlongBook(onRouteReady: (String) -> Unit) {
@@ -1038,7 +1050,12 @@ class HomeViewModel
                         // 见 docs/plans/2026-07-07-扫描导入同书去重.md §4.1
                         ret = -2
                     } else {
-                        val generatedCover = EditorialCoverGenerator.ensureCoverForTextBook(context, book)
+                        val autoEditorial = ttsPreferencesUtil.ttsPreferencesFlow.firstOrNull()?.autoGenerateEditorialCovers ?: true
+                        val generatedCover = if (autoEditorial) {
+                            EditorialCoverGenerator.ensureCoverForTextBook(context, book)
+                        } else {
+                            book.coverImage
+                        }
                         val bookWithCover = if (!generatedCover.isNullOrBlank()) {
                             book.copy(coverImage = generatedCover)
                         } else {
@@ -1478,7 +1495,12 @@ class HomeViewModel
             }
             val (filePath, source) = resolved
 
-            val generatedCover = EditorialCoverGenerator.ensureCoverForTextBook(context, book)
+            val autoEditorial = ttsPreferencesUtil.ttsPreferencesFlow.firstOrNull()?.autoGenerateEditorialCovers ?: true
+            val generatedCover = if (autoEditorial) {
+                EditorialCoverGenerator.ensureCoverForTextBook(context, book)
+            } else {
+                book.coverImage
+            }
             val bookToInsert = book.copy(
                 importStatus = 0,
                 source = source,

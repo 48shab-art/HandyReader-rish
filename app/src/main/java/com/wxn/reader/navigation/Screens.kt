@@ -73,4 +73,6 @@ sealed class Screens(val route: String) {
 
     /** ★ 同步方案 §7.2:备份与还原入口。 */
     data object BackupSettingsScreen : Screens("backup_settings_screen")
+
+    data object AudioPlayerSettingsScreen : Screens("audio_player_settings_screen")
 }

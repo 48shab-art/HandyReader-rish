@@ -83,6 +83,8 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
+import com.wxn.base.bean.MiniBarThumbnailShape
+import com.wxn.base.bean.NowPlayingSheetDefaultMode
 import com.wxn.base.bean.TTSEngineType
 import com.wxn.base.bean.TtsPlaybackStatus
 import com.wxn.reader.R
@@ -91,13 +93,19 @@ import com.wxn.reader.presentation.sharedComponents.BookCover
 import com.wxn.reader.service.TtsState
 import com.wxn.reader.ui.theme.M3Motion
 import com.wxn.reader.ui.theme.Slider
+import com.wxn.reader.ui.theme.SystemBarContrastEffect
 import kotlin.math.cos
 import kotlin.math.sin
 
 /**
- * Material 3 Expressive 4-Leaf Clover scalloped shape (`Clover4Leaf`).
+ * Parametric scalloped radial M3 Expressive shapes for the Mini-Bar thumbnail.
  */
-val Clover4LeafShape: Shape = object : Shape {
+private fun radialScallopedShape(
+    lobes: Int,
+    baseRadiusFraction: Float,
+    amplitudeFraction: Float,
+    steps: Int = 120,
+): Shape = object : Shape {
     override fun createOutline(
         size: Size,
         layoutDirection: LayoutDirection,
@@ -107,13 +115,13 @@ val Clover4LeafShape: Shape = object : Shape {
         val h = size.height
         val cx = w * 0.5f
         val cy = h * 0.5f
-        val baseR = minOf(w, h) * 0.44f
-        val lobeAmp = minOf(w, h) * 0.085f
-        val steps = 96
+        val minDim = minOf(w, h)
+        val baseR = minDim * baseRadiusFraction
+        val lobeAmp = minDim * amplitudeFraction
         val path = Path()
         for (i in 0..steps) {
             val theta = (2.0 * Math.PI * i) / steps
-            val r = baseR + lobeAmp * cos(4.0 * theta).toFloat()
+            val r = baseR + lobeAmp * cos(lobes * theta).toFloat()
             val x = cx + r * cos(theta).toFloat()
             val y = cy + r * sin(theta).toFloat()
             if (i == 0) path.moveTo(x, y) else path.lineTo(x, y)
@@ -121,6 +129,19 @@ val Clover4LeafShape: Shape = object : Shape {
         path.close()
         return Outline.Generic(path)
     }
+}
+
+val Clover4LeafShape: Shape = radialScallopedShape(lobes = 4, baseRadiusFraction = 0.44f, amplitudeFraction = 0.085f)
+val CookieShape: Shape = radialScallopedShape(lobes = 8, baseRadiusFraction = 0.45f, amplitudeFraction = 0.045f)
+val SoftBurstShape: Shape = radialScallopedShape(lobes = 10, baseRadiusFraction = 0.43f, amplitudeFraction = 0.065f)
+val SunnyShape: Shape = radialScallopedShape(lobes = 12, baseRadiusFraction = 0.42f, amplitudeFraction = 0.070f)
+
+fun miniBarShapeFor(shape: MiniBarThumbnailShape): Shape = when (shape) {
+    MiniBarThumbnailShape.CLOVER_4_LEAF -> Clover4LeafShape
+    MiniBarThumbnailShape.COOKIE -> CookieShape
+    MiniBarThumbnailShape.SOFT_BURST -> SoftBurstShape
+    MiniBarThumbnailShape.SUNNY -> SunnyShape
+    MiniBarThumbnailShape.CIRCLE -> CircleShape
 }
 
 private enum class NowPlayingSheetMode {
@@ -140,6 +161,7 @@ fun MiniNowPlayingBar(
     onScrubFinished: (Float) -> Unit,
     onSeekToSentence: (Int) -> Unit,
     onReadAlong: () -> Unit,
+    onRememberSheetMode: (String) -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     var showSheet by rememberSaveable { mutableStateOf(false) }
@@ -147,6 +169,10 @@ fun MiniNowPlayingBar(
     val isPlaying = ttsState.ttsPlayerStatus.isPlaying
     val isPending = ttsState.ttsPlayerStatus == TtsPlaybackStatus.PENDING_PLAYING ||
         ttsState.ttsPlayerStatus == TtsPlaybackStatus.PENDING_PAUSE
+    val thumbnailShape = remember(ttsState.miniBarThumbnailShape) {
+        miniBarShapeFor(ttsState.miniBarThumbnailShape)
+    }
+    val spinActive = isPlaying && ttsState.miniBarSpinEnabled
 
     val engineLabel = when (TTSEngineType.fromCode(ttsState.engineType)) {
         TTSEngineType.GEMINI -> stringResource(R.string.tts_engine_gemini)
@@ -165,8 +191,11 @@ fun MiniNowPlayingBar(
     }
 
     var cloverSpinDeg by remember { mutableFloatStateOf(0f) }
-    LaunchedEffect(isPlaying) {
-        if (!isPlaying) return@LaunchedEffect
+    LaunchedEffect(spinActive) {
+        if (!spinActive) {
+            if (!ttsState.miniBarSpinEnabled) cloverSpinDeg = 0f
+            return@LaunchedEffect
+        }
         var lastNanos = 0L
         while (true) {
             withFrameNanos { frameNanos ->
@@ -223,7 +252,7 @@ fun MiniNowPlayingBar(
                     modifier = Modifier
                         .size(42.dp)
                         .graphicsLayer { rotationZ = cloverSpinDeg }
-                        .clip(Clover4LeafShape),
+                        .clip(thumbnailShape),
                 ) {
                     BookCover(
                         coverImage = ttsState.bookCover,
@@ -231,7 +260,7 @@ fun MiniNowPlayingBar(
                         author = "",
                         isAudiobook = true,
                         modifier = Modifier.fillMaxSize(),
-                        shape = Clover4LeafShape,
+                        shape = thumbnailShape,
                         showText = false,
                         contentScale = ContentScale.Crop,
                     )
@@ -325,6 +354,8 @@ fun MiniNowPlayingBar(
             engineLabel = engineLabel,
             chapterProgress = chapterProgress,
             cloverSpinDeg = cloverSpinDeg,
+            thumbnailShape = thumbnailShape,
+            onRememberSheetMode = onRememberSheetMode,
             onDismiss = { showSheet = false },
             onTogglePlayPause = onTogglePlayPause,
             onSkipPrev = onSkipPrev,
@@ -347,6 +378,8 @@ private fun DualModeNowPlayingSheet(
     engineLabel: String,
     chapterProgress: Float,
     cloverSpinDeg: Float,
+    thumbnailShape: Shape,
+    onRememberSheetMode: (String) -> Unit,
     onDismiss: () -> Unit,
     onTogglePlayPause: () -> Unit,
     onSkipPrev: () -> Unit,
@@ -357,7 +390,19 @@ private fun DualModeNowPlayingSheet(
     onReadAlong: () -> Unit,
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-    var mode by rememberSaveable { mutableStateOf(NowPlayingSheetMode.COVER) }
+    val initialMode = remember(ttsState.nowPlayingSheetDefaultMode, ttsState.nowPlayingLastSheetMode) {
+        when (ttsState.nowPlayingSheetDefaultMode) {
+            NowPlayingSheetDefaultMode.COVER -> NowPlayingSheetMode.COVER
+            NowPlayingSheetDefaultMode.FADED_TEXT -> NowPlayingSheetMode.TEXT
+            NowPlayingSheetDefaultMode.REMEMBER_LAST ->
+                if (ttsState.nowPlayingLastSheetMode == NowPlayingSheetMode.TEXT.name) {
+                    NowPlayingSheetMode.TEXT
+                } else {
+                    NowPlayingSheetMode.COVER
+                }
+        }
+    }
+    var mode by rememberSaveable(initialMode) { mutableStateOf(initialMode) }
 
     val isPlaying = ttsState.ttsPlayerStatus.isPlaying
     val isPending = ttsState.ttsPlayerStatus == TtsPlaybackStatus.PENDING_PLAYING ||
@@ -375,6 +420,7 @@ private fun DualModeNowPlayingSheet(
         containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
         shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
     ) {
+        SystemBarContrastEffect()
         Column(
             modifier = Modifier
                 .fillMaxWidth()
@@ -395,7 +441,10 @@ private fun DualModeNowPlayingSheet(
                     ).forEachIndexed { index, (tabMode, label) ->
                         SegmentedButton(
                             selected = mode == tabMode,
-                            onClick = { mode = tabMode },
+                            onClick = {
+                                mode = tabMode
+                                onRememberSheetMode(tabMode.name)
+                            },
                             shape = SegmentedButtonDefaults.itemShape(index = index, count = 2),
                         ) {
                             Text(
@@ -444,7 +493,7 @@ private fun DualModeNowPlayingSheet(
                             modifier = Modifier
                                 .size(210.dp)
                                 .graphicsLayer { rotationZ = cloverSpinDeg }
-                                .clip(Clover4LeafShape),
+                                .clip(thumbnailShape),
                         ) {
                             BookCover(
                                 coverImage = ttsState.bookCover,
@@ -452,7 +501,7 @@ private fun DualModeNowPlayingSheet(
                                 author = "",
                                 isAudiobook = true,
                                 modifier = Modifier.fillMaxSize(),
-                                shape = Clover4LeafShape,
+                                shape = thumbnailShape,
                                 contentScale = ContentScale.Crop,
                             )
                         }

@@ -63,6 +63,8 @@ fun SetFullScreen(context: Context, showSystemBars: Boolean) {
         WindowCompat.getInsetsController(window, window.decorView)
     }
 
+    val isLightBars = !com.wxn.reader.ui.theme.LocalIsDarkTheme.current
+
     DisposableEffect(Unit) {
         FullScreenManager.registerFullScreen()
         onDispose {
@@ -70,11 +72,13 @@ fun SetFullScreen(context: Context, showSystemBars: Boolean) {
         }
     }
 
-    LaunchedEffect(showSystemBars, windowInsetsController) {
+    LaunchedEffect(showSystemBars, windowInsetsController, isLightBars) {
         // 记录最新请求值，供 unregisterFullScreen 判断是否需要恢复系统栏。
         FullScreenManager.updateShowSystemBars(showSystemBars)
         windowInsetsController.systemBarsBehavior =
             WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+        windowInsetsController.isAppearanceLightStatusBars = isLightBars
+        windowInsetsController.isAppearanceLightNavigationBars = isLightBars
 
         if (showSystemBars) {
             windowInsetsController.show(WindowInsetsCompat.Type.systemBars())

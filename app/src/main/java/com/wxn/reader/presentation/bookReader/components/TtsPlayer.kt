@@ -238,28 +238,27 @@ fun TtsPlayer(
 
     val buttonStyle = ttsPrefs?.playerButtonStyle ?: PlayerButtonStyle.CLASSIC_CENTERED
     val isExpandedPanel = ttsPanelStatus != TtsPlayerPanelStatus.PanelShowPlayer
-    val fadeBrush = remember(pageBackgroundColor, isExpandedPanel) {
-        if (isExpandedPanel) {
-            Brush.verticalGradient(
-                0.0f to Color.Transparent,
-                0.10f to pageBackgroundColor.copy(alpha = 0.88f),
-                0.22f to pageBackgroundColor.copy(alpha = 0.98f),
-                1.0f to pageBackgroundColor,
-            )
-        } else {
-            Brush.verticalGradient(
-                0.0f to Color.Transparent,
-                0.24f to pageBackgroundColor.copy(alpha = 0.56f),
-                0.54f to pageBackgroundColor.copy(alpha = 0.90f),
-                1.0f to pageBackgroundColor,
-            )
-        }
+    val themeBgColor = MaterialTheme.colorScheme.background
+    val topVeilBrush = remember(themeBgColor, isExpandedPanel) {
+        Brush.verticalGradient(
+            0.0f to Color.Transparent,
+            0.35f to themeBgColor.copy(alpha = 0.45f),
+            0.70f to themeBgColor.copy(alpha = 0.85f),
+            1.0f to themeBgColor.copy(alpha = 0.96f),
+        )
+    }
+    val controlsFadeBrush = remember(themeBgColor) {
+        Brush.verticalGradient(
+            0.0f to themeBgColor.copy(alpha = 0.96f),
+            0.22f to themeBgColor,
+            1.0f to themeBgColor,
+        )
     }
 
-    // Borderless seamless theme-matched vertical gradient fade at the bottom of the Reader page
-    // so upcoming lines fade softly behind the controls while keeping spoken text visible.
+    // Borderless tall (~240dp) gradual theme-matched vertical gradient veil at the bottom of
+    // the Reader page so upcoming lines fade softly without clashing behind the controls.
     Box(modifier = Modifier.fillMaxSize()) {
-        Box(
+        Column(
             modifier = Modifier
                 .align(Alignment.BottomCenter)
                 .fillMaxWidth()
@@ -269,25 +268,36 @@ fun TtsPlayer(
                     transformOrigin = TransformOrigin(0.5f, 1f)
                     alpha = (clampedP / 0.35f).coerceIn(0f, 1f)
                     translationY = (1f - clampedP) * liftDistancePx
-                }
-                .background(brush = fadeBrush)
-                .pointerInput(Unit) {
-                    detectTapGestures { /* keep touches inside bottom controls from toggling reader menu */ }
-                }
-                .padding(
-                    start = 18.dp,
-                    end = 18.dp,
-                    top = if (isExpandedPanel) 32.dp else 44.dp,
-                    bottom = animatedBottomPadding,
-                ),
-            contentAlignment = Alignment.BottomCenter,
+                },
+            horizontalAlignment = Alignment.CenterHorizontally,
         ) {
             Box(
                 modifier = Modifier
-                    .widthIn(max = 540.dp)
-                    .fillMaxWidth(),
+                    .fillMaxWidth()
+                    .height(if (isExpandedPanel) 72.dp else 240.dp)
+                    .background(brush = topVeilBrush),
+            )
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(brush = controlsFadeBrush)
+                    .pointerInput(Unit) {
+                        detectTapGestures { /* keep touches inside bottom controls from toggling reader menu */ }
+                    }
+                    .padding(
+                        start = 18.dp,
+                        end = 18.dp,
+                        top = 4.dp,
+                        bottom = animatedBottomPadding + 8.dp,
+                    ),
+                contentAlignment = Alignment.BottomCenter,
             ) {
-                AnimatedContent(
+                Box(
+                    modifier = Modifier
+                        .widthIn(max = 540.dp)
+                        .fillMaxWidth(),
+                ) {
+                    AnimatedContent(
                     targetState = ttsPanelStatus,
                     transitionSpec = {
                         fadeIn(tween(M3Motion.Duration.SHORT)) togetherWith
@@ -433,6 +443,7 @@ fun TtsPlayer(
                             )
                         }
                     }
+                }
                 }
             }
         }

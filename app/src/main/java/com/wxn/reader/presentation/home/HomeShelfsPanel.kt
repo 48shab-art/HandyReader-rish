@@ -115,7 +115,7 @@ fun HomeShelfsPanel(
             }
 
             TopHeaderScrollFade(
-                fadeHeight = contentTopPadding + 26.dp,
+                fadeHeight = headerTop,
                 modifier = Modifier.align(Alignment.TopCenter),
             )
 

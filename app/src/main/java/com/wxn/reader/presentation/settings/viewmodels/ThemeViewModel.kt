@@ -94,4 +94,17 @@ class ThemeViewModel @Inject constructor(
             _updateEvent.tryEmit(ThemeUpdateEvent.AppThemeUpdated(newAppTheme))
         }
     }
+
+    fun updateHomeBgImage(path: String) {
+        viewModelScope.launch {
+            themePreferencesUtil.updateBgImage(path)
+            _updateEvent.tryEmit(ThemeUpdateEvent.ThemeUpdated)
+        }
+    }
+
+    fun updateUseGoogleSansFlex(enabled: Boolean) {
+        viewModelScope.launch {
+            themePreferencesUtil.updateUseGoogleSansFlex(enabled)
+        }
+    }
 }

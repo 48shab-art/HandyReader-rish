@@ -5,25 +5,24 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Sort
 import com.wxn.reader.ui.theme.ExpressiveLoadingIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
-import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -39,7 +38,8 @@ import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.wxn.reader.R
 import com.wxn.reader.navigation.LocalNavController
-import com.wxn.reader.presentation.sharedComponents.AppTopAppBar
+import com.wxn.reader.presentation.home.components.HeaderCircleIconButton
+import com.wxn.reader.presentation.sharedComponents.ExpressiveSubPageScaffold
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -53,51 +53,39 @@ fun LookupHistoryScreen(
     var showBookFilter by remember { mutableStateOf(false) }
     var showLangFilter by remember { mutableStateOf(false) }
 
-    Scaffold(
-        topBar = {
-            AppTopAppBar(
-                title = { Text(stringResource(R.string.lookup_history)) },
-                navigationIcon = {
-                    IconButton(onClick = { navController.navigateUp() }) {
-                        Icon(
-                            Icons.AutoMirrored.Filled.ArrowBack,
-                            contentDescription = stringResource(R.string.cd_navigate_back)
+    val navBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
+
+    ExpressiveSubPageScaffold(
+        title = stringResource(R.string.lookup_history),
+        onBack = { navController.navigateUp() },
+        actions = {
+            Box {
+                HeaderCircleIconButton(
+                    icon = Icons.Default.Sort,
+                    contentDescription = stringResource(R.string.cd_sort),
+                    onClick = { showSortMenu = true },
+                )
+                DropdownMenu(
+                    expanded = showSortMenu,
+                    onDismissRequest = { showSortMenu = false },
+                ) {
+                    SortBy.entries.forEach { sortBy ->
+                        DropdownMenuItem(
+                            text = { Text(sortByLabel(sortBy)) },
+                            onClick = {
+                                viewModel.setSortBy(sortBy)
+                                showSortMenu = false
+                            },
                         )
                     }
-                },
-                actions = {
-                    Box {
-                        IconButton(onClick = {
-                            showSortMenu = true
-                        }) {
-                            Icon(Icons.Default.Sort, contentDescription = stringResource(R.string.cd_sort))
-                        }
-                        DropdownMenu(
-                            expanded = showSortMenu,
-                            onDismissRequest = {
-                                showSortMenu = false
-                            }
-                        ) {
-                            SortBy.entries.forEach { sortBy ->
-                                DropdownMenuItem(
-                                    text = { Text(sortByLabel(sortBy)) },
-                                    onClick = {
-                                        viewModel.setSortBy(sortBy)
-                                        showSortMenu =false
-                                    }
-                                )
-                            }
-                        }
-                    }
                 }
-            )
-        }
-    ) { innerPadding ->
-
+            }
+        },
+    ) { topContentPadding ->
         Column(
             modifier = Modifier
                 .fillMaxSize()
-                .padding(innerPadding)
+                .padding(top = topContentPadding, bottom = navBottom)
         ) {
             FilterBar(
                 uiState = uiState,
@@ -112,9 +100,7 @@ fun LookupHistoryScreen(
             when {
                 uiState.isLoading -> {
                     Box(
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .padding(innerPadding),
+                        modifier = Modifier.fillMaxSize(),
                         contentAlignment = Alignment.Center
                     ) {
                         ExpressiveLoadingIndicator()
@@ -123,9 +109,7 @@ fun LookupHistoryScreen(
 
                 uiState.error != null -> {
                     Box(
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .padding(innerPadding),
+                        modifier = Modifier.fillMaxSize(),
                         contentAlignment = Alignment.Center
                     ) {
                         Column(horizontalAlignment = Alignment.CenterHorizontally) {
@@ -139,7 +123,7 @@ fun LookupHistoryScreen(
                 }
 
                 uiState.cards.isEmpty() -> {
-                    EmptyState(modifier = Modifier.padding(innerPadding))
+                    EmptyState()
                 }
 
                 else -> {

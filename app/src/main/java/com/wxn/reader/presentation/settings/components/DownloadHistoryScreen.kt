@@ -5,13 +5,17 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ArrowBack
 import androidx.compose.material.icons.filled.Download
@@ -26,7 +30,9 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
@@ -37,7 +43,7 @@ import com.wxn.reader.data.dto.DownloadHistoryEntity
 import com.wxn.reader.domain.model.DownloadStatus
 import com.wxn.reader.navigation.LocalNavController
 import com.wxn.reader.presentation.settings.viewmodels.DownloadHistoryViewModel
-import com.wxn.reader.presentation.sharedComponents.AppTopAppBar
+import com.wxn.reader.presentation.sharedComponents.ExpressiveSubPageScaffold
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -46,29 +52,27 @@ fun DownloadHistoryScreen(
 ) {
     val uiState by viewModel.uiState.collectAsState()
     val navController = LocalNavController.current
-
-    Scaffold(
-        topBar = {
-            AppTopAppBar(
-                title = { Text(stringResource(R.string.download_history)) },
-                navigationIcon = {
-                    IconButton(onClick = { navController.navigateUp() }) {
-                        Icon(Icons.Default.ArrowBack, contentDescription = "Back")
-                    }
-                }
-            )
+    val listState = rememberLazyListState()
+    val isScrolled by remember {
+        derivedStateOf {
+            listState.firstVisibleItemIndex > 0 || listState.firstVisibleItemScrollOffset > 8
         }
-    ) { padding ->
+    }
+    val navBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
+
+    ExpressiveSubPageScaffold(
+        title = stringResource(R.string.download_history),
+        onBack = { navController.navigateUp() },
+        isScrolled = isScrolled,
+    ) { topContentPadding ->
         Box(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(padding)
+            modifier = Modifier.fillMaxSize()
         ) {
             if (uiState.isLoading) {
                 ExpressiveLoadingIndicator(modifier = Modifier.align(Alignment.Center))
             } else if (uiState.error != null) {
                 Column(
-                    modifier = Modifier.align(Alignment.Center),
+                    modifier = Modifier.align(Alignment.Center).padding(top = topContentPadding),
                     horizontalAlignment = Alignment.CenterHorizontally
                 ) {
                     Text(stringResource(R.string.error_loading_history))
@@ -79,7 +83,7 @@ fun DownloadHistoryScreen(
                 }
             } else if (uiState.downloadHistory.isEmpty()) {
                 Column(
-                    modifier = Modifier.align(Alignment.Center),
+                    modifier = Modifier.align(Alignment.Center).padding(top = topContentPadding),
                     horizontalAlignment = Alignment.CenterHorizontally
                 ) {
                     Icon(
@@ -92,8 +96,14 @@ fun DownloadHistoryScreen(
                 }
             } else {
                 LazyColumn(
+                    state = listState,
                     modifier = Modifier.fillMaxSize(),
-                    contentPadding = PaddingValues(16.dp)
+                    contentPadding = PaddingValues(
+                        start = 16.dp,
+                        top = topContentPadding + 8.dp,
+                        end = 16.dp,
+                        bottom = navBottom + 24.dp,
+                    )
                 ) {
                     items(uiState.downloadHistory) { item ->
                         DownloadHistoryItem(item)

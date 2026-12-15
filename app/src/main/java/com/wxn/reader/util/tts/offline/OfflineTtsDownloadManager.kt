@@ -75,6 +75,10 @@ class OfflineTtsDownloadManager @Inject constructor(
         return repository.getTotalOfflineSizeBytes()
     }
 
+    fun observeAllDownloadedBooks(): Flow<List<OfflineDownloadedBookSummary>> {
+        return repository.observeAllDownloadedBooks()
+    }
+
     fun deleteChapter(bookId: Long, chapterIndex: Int) {
         cancelChapterDownload(bookId, chapterIndex)
         repository.deleteChapter(bookId, chapterIndex)

@@ -5,5 +5,6 @@ import com.wxn.reader.ui.theme.ColorSchemeOption
 data class ThemePreferences(
     val appTheme: AppTheme,
     val colorScheme: ColorSchemeOption,
-    val homeBackgroundImage: String
+    val homeBackgroundImage: String,
+    val useGoogleSansFlex: Boolean = true,
 )

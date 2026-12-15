@@ -8,11 +8,15 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -25,7 +29,6 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.CloudDownload
 import androidx.compose.material.icons.filled.Delete
@@ -48,7 +51,6 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ProgressIndicatorDefaults
-import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SwipeToDismissBox
 import androidx.compose.material3.SwipeToDismissBoxValue
 import androidx.compose.material3.Text
@@ -81,7 +83,7 @@ import com.wxn.reader.domain.model.TTSModelData
 import com.wxn.reader.navigation.LocalNavController
 import com.wxn.reader.presentation.ttsModels.viewmodels.ModelCardShowType
 import com.wxn.reader.presentation.ttsModels.viewmodels.TTSModelsListViewModel
-import com.wxn.reader.presentation.sharedComponents.AppTopAppBar
+import com.wxn.reader.presentation.sharedComponents.ExpressiveSubPageScaffold
 import com.wxn.reader.util.HeartRatingBar
 import com.wxn.reader.util.HeightSpace
 import com.wxn.reader.util.download.DownloadState
@@ -119,29 +121,29 @@ fun TTSModelsListPage(
         }
     }
 
-    Scaffold(
-        topBar = {
-            AppTopAppBar(
-                title = { Text(stringResource(R.string.tts_model_management)) },
-                navigationIcon = {
-                    IconButton(onClick = { navNavigator.navigateUp() }) {
-                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
-                    }
-                }
-            )
+    val isScrolled by remember {
+        derivedStateOf {
+            listState.firstVisibleItemIndex > 0 || listState.firstVisibleItemScrollOffset > 8
         }
-    ) { padding ->
+    }
+    val navBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
+
+    ExpressiveSubPageScaffold(
+        title = stringResource(R.string.tts_model_management),
+        onBack = { navNavigator.navigateUp() },
+        isScrolled = isScrolled,
+    ) { topContentPadding ->
         Box(
             modifier = Modifier
                 .fillMaxSize()
-                .padding(padding)
+                .padding(top = topContentPadding)
         ) {
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(16.dp)
+                    .padding(horizontal = 16.dp)
             ) {
-                Spacer(Modifier.height(12.dp))
+                Spacer(Modifier.height(8.dp))
 
                 AnimatedVisibility(visible = showBaseModelDownloadMission) {
                     Box(modifier = Modifier.fillMaxWidth()) {
@@ -269,6 +271,7 @@ fun TTSModelsListPage(
                     else -> {
                         LazyColumn(
                             state = listState,
+                            contentPadding = PaddingValues(bottom = navBottom + 24.dp),
                             modifier = Modifier.fillMaxSize()
                         ) {
                             items(

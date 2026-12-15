@@ -6,9 +6,12 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
@@ -27,7 +30,9 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -48,9 +53,9 @@ import com.wxn.reader.navigation.LocalNavController
 import com.wxn.reader.navigation.Screens
 import com.wxn.reader.presentation.statistics.components.ReadingGraph
 import com.wxn.reader.presentation.statistics.components.ReadingHeatmap
+import com.wxn.reader.presentation.sharedComponents.ExpressiveSubPageScaffold
 import com.wxn.reader.presentation.statistics.components.StatColumn
 import com.wxn.reader.presentation.statistics.components.parseReadingTime
-import com.wxn.reader.presentation.sharedComponents.AppTopAppBar
 import kotlinx.coroutines.launch
 import java.util.Locale
 
@@ -88,38 +93,32 @@ fun StatisticsContent(
     val navController: NavHostController = LocalNavController.current
     val scope = rememberCoroutineScope()
     val resources = LocalContext.current.resources
+    val scrollState = rememberScrollState()
+    val isScrolled by remember { derivedStateOf { scrollState.value > 8 } }
+    val navBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
 
     Box(modifier = Modifier.fillMaxSize()) {
-        Scaffold(
-            topBar = {
-                AppTopAppBar(
-                    title = { Text(stringResource(R.string.statistics)) },
-                    navigationIcon = {
-                        IconButton(onClick = {
-                            scope.launch {
-                                navController.popBackStack()
-                            }
-                        }) {
-                            Icon(
-                                Icons.AutoMirrored.Filled.ArrowBack,
-                                contentDescription = stringResource(R.string.back)
-                            )
-                        }
-                    },
-                )
-            }
-        ) { innerPadding ->
+        ExpressiveSubPageScaffold(
+            title = stringResource(R.string.statistics),
+            onBack = {
+                scope.launch {
+                    navController.popBackStack()
+                }
+            },
+            isScrolled = isScrolled,
+        ) { topContentPadding ->
             Column(
                 modifier = Modifier
                     .fillMaxSize()
-                    .padding(innerPadding)
-                    .padding(horizontal = 16.dp)
                     .then(
-                        if (appPreferences.isPremium) Modifier.verticalScroll(
-                            rememberScrollState()
-                        ) else Modifier
+                        if (appPreferences.isPremium) Modifier.verticalScroll(scrollState) else Modifier
                     )
-                    .padding(vertical = 16.dp),
+                    .padding(
+                        start = 16.dp,
+                        top = topContentPadding + 8.dp,
+                        end = 16.dp,
+                        bottom = navBottom + 24.dp,
+                    ),
                 verticalArrangement = Arrangement.spacedBy(16.dp)
             ) {
 

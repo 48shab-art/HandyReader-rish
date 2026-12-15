@@ -90,7 +90,7 @@ fun HomeOverviewPanel(
         }
 
         TopHeaderScrollFade(
-            fadeHeight = headerTop + 26.dp,
+            fadeHeight = headerTop + 10.dp,
             modifier = Modifier.align(Alignment.TopCenter),
         )
     }

@@ -14,8 +14,11 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
@@ -55,6 +58,7 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -76,7 +80,7 @@ import com.wxn.reader.navigation.LocalNavController
 import com.wxn.reader.navigation.Screens
 import com.wxn.reader.presentation.settings.SettingsViewModel
 import com.wxn.reader.presentation.settings.DeleteDirectoryState
-import com.wxn.reader.presentation.sharedComponents.AppTopAppBar
+import com.wxn.reader.presentation.sharedComponents.ExpressiveSubPageScaffold
 import com.wxn.reader.util.HeightSpace
 import com.wxn.reader.util.LanguageInfo
 import com.wxn.reader.util.LanguageUtil
@@ -120,22 +124,19 @@ fun GeneralSettings(
         }
 
     if (appPreferences != null) {
-        Scaffold(
-            topBar = {
-                AppTopAppBar(
-                    title = { Text(stringResource(R.string.general_settings)) },
-                    navigationIcon = {
-                        IconButton(onClick = { navController.navigateUp() }) {
-                            Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
-                        }
-                    },
-                )
-            },
-        ) { paddingValues ->
+        val scrollState = rememberScrollState()
+        val isScrolled by remember { derivedStateOf { scrollState.value > 8 } }
+        val navBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
+
+        ExpressiveSubPageScaffold(
+            title = stringResource(R.string.general_settings),
+            onBack = { navController.navigateUp() },
+            isScrolled = isScrolled,
+        ) { topContentPadding ->
             Column(
                 modifier = Modifier
-                    .padding(paddingValues)
-                    .verticalScroll(rememberScrollState()),
+                    .verticalScroll(scrollState)
+                    .padding(top = topContentPadding, bottom = navBottom + 24.dp),
             ) {
 
                 //Pdf support
@@ -554,170 +555,10 @@ fun GeneralSettings(
             )
         }
 
-        if (deleteState !is DeleteDirectoryState.Idle) {
-
-            val directoryName = when (deleteState) {
-                is DeleteDirectoryState.Confirming -> (deleteState as DeleteDirectoryState.Confirming).directoryName
-                is DeleteDirectoryState.Deleting -> (deleteState as DeleteDirectoryState.Deleting).directoryName
-                is DeleteDirectoryState.TtsBlocked -> (deleteState as DeleteDirectoryState.TtsBlocked).directoryName
-                is DeleteDirectoryState.Completed -> (deleteState as DeleteDirectoryState.Completed).directoryName
-                else -> ""
-            }
-
-            AlertDialog(
-                onDismissRequest = {
-                    when (deleteState) {
-                        is DeleteDirectoryState.Confirming,
-                        is DeleteDirectoryState.Deleting -> {}
-
-                        else -> viewModel.resetDeleteDirectoryState()
-                    }
-                },
-                title = {
-                    Text(stringResource(R.string.remove_directory, directoryName))
-                },
-                text = {
-                    Crossfade(
-                        targetState = deleteState,
-                        animationSpec = tween(durationMillis = 200),
-                        label = "deleteDialogContent"
-                    ) { state ->
-                        when (state) {
-                            is DeleteDirectoryState.Confirming -> {
-                                Text(
-                                    stringResource(
-                                        R.string.remove_directory_description,
-                                        state.bookCount
-                                    )
-                                )
-                            }
-
-                            is DeleteDirectoryState.Deleting -> {
-                                Column {
-                                    if (state.total > 0) {
-                                        LinearProgressIndicator(
-                                            progress = {
-                                                state.current.toFloat() / state.total.toFloat()
-                                            },
-                                            modifier = Modifier.fillMaxWidth()
-                                        )
-                                        Spacer(Modifier.height(8.dp))
-                                        Text(
-                                            stringResource(
-                                                R.string.removing_directory_books,
-                                                state.current,
-                                                state.total
-                                            )
-                                        )
-                                        Spacer(Modifier.height(4.dp))
-                                        Text(
-                                            stringResource(
-                                                R.string.removing_book_title,
-                                                state.bookTitle
-                                            ),
-                                            style = MaterialTheme.typography.bodySmall,
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                                        )
-                                    } else {
-                                        LinearProgressIndicator(
-                                            modifier = Modifier.fillMaxWidth()
-                                        )
-                                        Spacer(Modifier.height(8.dp))
-                                        Text(stringResource(R.string.loading))
-                                    }
-                                }
-                            }
-
-                            is DeleteDirectoryState.TtsBlocked -> {
-                                Text(stringResource(R.string.directory_remove_tts_blocked))
-                            }
-
-                            is DeleteDirectoryState.Completed -> {
-                                if (state.totalBooks > 0) {
-                                    if (state.failedBooks > 0) {
-                                        Text(
-                                            stringResource(
-                                                R.string.deletion_partial_failure,
-                                                state.deletedBooks,
-                                                state.failedBooks
-                                            )
-                                        )
-                                    } else {
-                                        Text(
-                                            stringResource(
-                                                R.string.directory_removed_success,
-                                                state.deletedBooks
-                                            )
-                                        )
-                                    }
-                                } else {
-                                    Text(stringResource(R.string.directory_removed_no_books))
-                                }
-                            }
-
-                            else -> {}
-                        }
-                    }
-                },
-                confirmButton = {
-                    Crossfade(
-                        targetState = deleteState,
-                        animationSpec = tween(durationMillis = 200),
-                        label = "deleteDialogConfirm"
-                    ) { state ->
-                        when (state) {
-                            is DeleteDirectoryState.Confirming -> {
-                                Button(
-                                    colors = ButtonDefaults.buttonColors(
-                                        contentColor = MaterialTheme.colorScheme.onErrorContainer,
-                                        containerColor = MaterialTheme.colorScheme.errorContainer,
-                                    ),
-                                    onClick = { viewModel.confirmDeleteDirectory() }
-                                ) {
-                                    Text(stringResource(R.string.delete))
-                                }
-                            }
-
-                            is DeleteDirectoryState.Deleting -> {
-                                Spacer(Modifier.width(1.dp))
-                            }
-
-                            is DeleteDirectoryState.TtsBlocked,
-                            is DeleteDirectoryState.Completed -> {
-                                Button(onClick = { viewModel.resetDeleteDirectoryState() }) {
-                                    Text(stringResource(R.string.ok))
-                                }
-                            }
-
-                            else -> {}
-                        }
-                    }
-                },
-                dismissButton = {
-                    Crossfade(
-                        targetState = deleteState,
-                        animationSpec = tween(durationMillis = 200),
-                        label = "deleteDialogDismiss"
-                    ) { state ->
-                        when (state) {
-                            is DeleteDirectoryState.Confirming -> {
-                                TextButton(onClick = { viewModel.resetDeleteDirectoryState() }) {
-                                    Text(stringResource(R.string.cancel))
-                                }
-                            }
-
-                            is DeleteDirectoryState.Deleting -> {
-                                Spacer(Modifier.width(1.dp))
-                            }
-
-                            else -> {
-                                Spacer(Modifier.width(1.dp))
-                            }
-                        }
-                    }
-                }
-            )
-        }
+        DeleteDirectoryDialogHost(
+            deleteState = deleteState,
+            viewModel = viewModel,
+        )
 
         if (showAiTTSHintDialog) {
             AlertDialog(

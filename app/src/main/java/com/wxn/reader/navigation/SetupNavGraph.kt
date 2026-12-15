@@ -22,6 +22,7 @@ import com.wxn.reader.presentation.settings.components.FeedbackScreen
 import com.wxn.reader.presentation.settings.components.GeneralSettings
 import com.wxn.reader.presentation.settings.components.SpeakerScreen
 import com.wxn.reader.presentation.settings.components.AboutAppScreen
+import com.wxn.reader.presentation.settings.components.AudioPlayerSettingsScreen
 import com.wxn.reader.presentation.shelves.ShelvesScreen
 import com.wxn.reader.presentation.settings.components.ThemeScreen
 import com.wxn.reader.presentation.sharedComponents.PremiumScreen
@@ -166,6 +167,12 @@ fun SetupNavGraph(startDestination: String) {
             route = Screens.AboutAppScreen.route,
         ) {
             AboutAppScreen()
+        }
+
+        composable(
+            route = Screens.AudioPlayerSettingsScreen.route,
+        ) {
+            AudioPlayerSettingsScreen()
         }
 
         //composable(

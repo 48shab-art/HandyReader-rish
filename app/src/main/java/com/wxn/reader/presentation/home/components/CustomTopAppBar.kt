@@ -111,8 +111,7 @@ fun TopHeaderScrollFade(
             .background(
                 brush = Brush.verticalGradient(
                     0.0f to bgColor,
-                    0.62f to bgColor.copy(alpha = 0.94f),
-                    0.84f to bgColor.copy(alpha = 0.56f),
+                    0.70f to bgColor.copy(alpha = 0.90f),
                     1.0f to Color.Transparent,
                 )
             )
@@ -316,55 +315,6 @@ fun CustomTopAppBar(
                             contentDescription = stringResource(R.string.cd_change_layout),
                             onClick = onOpenLayoutOptions,
                         )
-                    }
-                }
-            }
-        } else if (selectedTabRow == 2) {
-            Box {
-                HeaderCircleIconButton(
-                    icon = Icons.Filled.MoreVert,
-                    contentDescription = stringResource(R.string.cd_more_actions),
-                    enabled = !isAddingBook,
-                    onClick = { dropdownMenuExpanded = !dropdownMenuExpanded },
-                    modifier = Modifier.onSizeChanged { size ->
-                        dropdownMenuOffset.value = DpOffset((size.width / 5).dp, 4.dp)
-                    },
-                )
-                DropdownMenu(
-                    expanded = dropdownMenuExpanded,
-                    onDismissRequest = { dropdownMenuExpanded = false },
-                    offset = dropdownMenuOffset.value,
-                ) {
-                    val shelfForMenu = if (selectedTab != 0) shelves.getOrNull(selectedTab - 1) else null
-                    if (shelfForMenu != null) {
-                        DropdownMenuItem(
-                            onClick = {
-                                shelfToRemove = shelfForMenu
-                                showConfirmDialog = true
-                                dropdownMenuExpanded = false
-                            },
-                            text = {
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.SpaceBetween,
-                                ) {
-                                    Text(
-                                        stringResource(R.string.remove_shelf, shelfForMenu.name),
-                                        color = MaterialTheme.colorScheme.error,
-                                    )
-                                    Icon(
-                                        imageVector = Icons.Outlined.Delete,
-                                        contentDescription = stringResource(R.string.cd_delete_shelf),
-                                        tint = MaterialTheme.colorScheme.error,
-                                    )
-                                }
-                            },
-                        )
-                    }
-
-                    ImagePicker { path ->
-                        viewModel.updateHomeBgImage(path)
                     }
                 }
             }

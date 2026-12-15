@@ -8,6 +8,8 @@ import androidx.datastore.preferences.core.floatPreferencesKey
 import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
+import com.wxn.base.bean.MiniBarThumbnailShape
+import com.wxn.base.bean.NowPlayingSheetDefaultMode
 import com.wxn.base.bean.PlayerButtonStyle
 import com.wxn.base.bean.TTSEngineType
 import com.wxn.base.bean.TtsFallbackPolicy
@@ -44,6 +46,11 @@ class TtsPreferencesUtil @Inject constructor(
         val FALLBACK_POLICY = stringPreferencesKey("tts_fallback_policy")
         val PLAYER_BUTTON_STYLE = stringPreferencesKey("player_button_style")
         val HIGHLIGHT_STYLE = stringPreferencesKey("tts_highlight_style")
+        val MINI_BAR_THUMBNAIL_SHAPE = stringPreferencesKey("mini_bar_thumbnail_shape")
+        val MINI_BAR_SPIN_ENABLED = booleanPreferencesKey("mini_bar_spin_enabled")
+        val NOW_PLAYING_SHEET_DEFAULT = stringPreferencesKey("now_playing_sheet_default")
+        val NOW_PLAYING_LAST_MODE = stringPreferencesKey("now_playing_last_mode")
+        val AUTO_GENERATE_EDITORIAL_COVERS = booleanPreferencesKey("auto_generate_editorial_covers")
 
         val defaultPreferences = TtsPreferences(
             localeCode = "" , //"en",
@@ -61,6 +68,11 @@ class TtsPreferencesUtil @Inject constructor(
             fallbackPolicy = TtsFallbackPolicy.AUTO_SWITCH_EDGE,
             playerButtonStyle = PlayerButtonStyle.CLASSIC_CENTERED,
             highlightStyle = TtsHighlightStyle.EXPRESSIVE_TYPE,
+            miniBarThumbnailShape = MiniBarThumbnailShape.CLOVER_4_LEAF,
+            miniBarSpinEnabled = true,
+            nowPlayingSheetDefaultMode = NowPlayingSheetDefaultMode.COVER,
+            nowPlayingLastSheetMode = "COVER",
+            autoGenerateEditorialCovers = true,
         )
     }
 
@@ -98,6 +110,13 @@ class TtsPreferencesUtil @Inject constructor(
             fallbackPolicy = TtsFallbackPolicy.fromString(preferences[FALLBACK_POLICY]),
             playerButtonStyle = PlayerButtonStyle.fromString(preferences[PLAYER_BUTTON_STYLE]),
             highlightStyle = TtsHighlightStyle.fromString(preferences[HIGHLIGHT_STYLE]),
+            miniBarThumbnailShape = MiniBarThumbnailShape.fromString(preferences[MINI_BAR_THUMBNAIL_SHAPE]),
+            miniBarSpinEnabled = preferences[MINI_BAR_SPIN_ENABLED] ?: defaultPreferences.miniBarSpinEnabled,
+            nowPlayingSheetDefaultMode = NowPlayingSheetDefaultMode.fromString(preferences[NOW_PLAYING_SHEET_DEFAULT]),
+            nowPlayingLastSheetMode = preferences[NOW_PLAYING_LAST_MODE]?.takeIf { it.isNotBlank() }
+                ?: defaultPreferences.nowPlayingLastSheetMode,
+            autoGenerateEditorialCovers = preferences[AUTO_GENERATE_EDITORIAL_COVERS]
+                ?: defaultPreferences.autoGenerateEditorialCovers,
         )
     }
 
@@ -118,6 +137,11 @@ class TtsPreferencesUtil @Inject constructor(
             preferences[FALLBACK_POLICY] = newPreferences.fallbackPolicy.name
             preferences[PLAYER_BUTTON_STYLE] = newPreferences.playerButtonStyle.name
             preferences[HIGHLIGHT_STYLE] = newPreferences.highlightStyle.name
+            preferences[MINI_BAR_THUMBNAIL_SHAPE] = newPreferences.miniBarThumbnailShape.name
+            preferences[MINI_BAR_SPIN_ENABLED] = newPreferences.miniBarSpinEnabled
+            preferences[NOW_PLAYING_SHEET_DEFAULT] = newPreferences.nowPlayingSheetDefaultMode.name
+            preferences[NOW_PLAYING_LAST_MODE] = newPreferences.nowPlayingLastSheetMode
+            preferences[AUTO_GENERATE_EDITORIAL_COVERS] = newPreferences.autoGenerateEditorialCovers
         }
     }
 

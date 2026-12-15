@@ -2,15 +2,20 @@ package com.wxn.reader.presentation.settings.components
 
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.wrapContentWidth
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.RestartAlt
 import androidx.compose.material.icons.outlined.Delete
@@ -22,7 +27,6 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.ListItem
 import androidx.compose.material3.ListItemDefaults
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Snackbar
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
@@ -30,6 +34,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -46,7 +51,8 @@ import com.wxn.base.bean.Book
 import com.wxn.reader.navigation.LocalNavController
 import com.wxn.reader.presentation.settings.viewmodels.DeletedBooksViewModel
 import com.wxn.reader.presentation.settings.states.DeletedBooksState
-import com.wxn.reader.presentation.sharedComponents.AppTopAppBar
+import com.wxn.reader.presentation.sharedComponents.ExpressiveHeaderActionPill
+import com.wxn.reader.presentation.sharedComponents.ExpressiveSubPageScaffold
 import kotlinx.coroutines.delay
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -77,46 +83,53 @@ fun DeletedBooksScreen(
     }
 
 
-    Scaffold(
-        topBar = {
-            AppTopAppBar(
-                navigationIcon = {
+    val listState = rememberLazyListState()
+    val isScrolled by remember {
+        derivedStateOf {
+            listState.firstVisibleItemIndex > 0 || listState.firstVisibleItemScrollOffset > 8
+        }
+    }
+    val navBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
+
+    ExpressiveSubPageScaffold(
+        title = if (isSelectionMode) {
+            stringResource(R.string.selected, selectedBooks.size)
+        } else {
+            stringResource(R.string.deleted_books)
+        },
+        onBack = {
+            if (isSelectionMode) {
+                selectedBooks = emptySet()
+            } else {
+                navController.navigateUp()
+            }
+        },
+        backIcon = if (isSelectionMode) Icons.Default.Close else Icons.AutoMirrored.Rounded.ArrowBack,
+        backContentDescription = if (isSelectionMode) {
+            stringResource(R.string.cd_clear_selection)
+        } else {
+            stringResource(R.string.cd_navigate_back)
+        },
+        isScrolled = isScrolled,
+        actions = {
+            if (isSelectionMode) {
+                ExpressiveHeaderActionPill {
                     IconButton(onClick = {
-                        if (isSelectionMode) {
-                            selectedBooks = emptySet()
-                        } else {
-                            navController.navigateUp()
-                        }
+                        viewModel.restoreBooks(selectedBooks)
+                        selectedBooks = emptySet()
+                        showRestoreSuccessMessage = true
                     }) {
+                        Icon(Icons.Default.RestartAlt, contentDescription = stringResource(R.string.cd_restore_selected))
+                    }
+                    IconButton(onClick = { showDeleteDialog = true }) {
                         Icon(
-                            if (isSelectionMode) Icons.Default.Close else Icons.AutoMirrored.Filled.ArrowBack,
-                            contentDescription = if (isSelectionMode) stringResource(R.string.cd_clear_selection) else stringResource(R.string.cd_navigate_back)
+                            Icons.Outlined.Delete,
+                            contentDescription = stringResource(R.string.cd_delete_selected),
+                            tint = MaterialTheme.colorScheme.error
                         )
                     }
-                },
-                title = { Text(text = if (isSelectionMode) stringResource(
-                    R.string.selected,
-                    selectedBooks.size
-                ) else stringResource(R.string.deleted_books)) },
-                actions = {
-                    if (isSelectionMode) {
-                        IconButton(onClick = {
-                            viewModel.restoreBooks(selectedBooks)
-                            selectedBooks = emptySet()
-                            showRestoreSuccessMessage = true
-                        }) {
-                            Icon(Icons.Default.RestartAlt, contentDescription = stringResource(R.string.cd_restore_selected))
-                        }
-                        IconButton(onClick = { showDeleteDialog = true }) {
-                            Icon(
-                                Icons.Outlined.Delete,
-                                contentDescription = stringResource(R.string.cd_delete_selected),
-                                tint = MaterialTheme.colorScheme.error
-                            )
-                        }
-                    }
                 }
-            )
+            }
         },
         snackbarHost = {
             SnackbarHost(
@@ -154,7 +167,7 @@ fun DeletedBooksScreen(
                 }
             }
         },
-    ) { innerPadding ->
+    ) { topContentPadding ->
         // Handle different states of deletedBooksState
         when (deletedBooksState) {
             is DeletedBooksState.Loading -> {
@@ -162,7 +175,7 @@ fun DeletedBooksScreen(
                 Box(
                     modifier = Modifier
                         .fillMaxSize()
-                        .padding(innerPadding),
+                        .padding(top = topContentPadding),
                     contentAlignment = Alignment.Center
                 ) {
                     ExpressiveLoadingIndicator()
@@ -173,7 +186,7 @@ fun DeletedBooksScreen(
                 Box(
                     modifier = Modifier
                         .fillMaxSize()
-                        .padding(innerPadding),
+                        .padding(top = topContentPadding),
                     contentAlignment = Alignment.Center
                 ) {
                     Text(
@@ -190,7 +203,7 @@ fun DeletedBooksScreen(
                     Box(
                         modifier = Modifier
                             .fillMaxSize()
-                            .padding(innerPadding),
+                            .padding(top = topContentPadding),
                         contentAlignment = Alignment.Center
                     ) {
                         Text(
@@ -200,9 +213,9 @@ fun DeletedBooksScreen(
                     }
                 } else {
                     LazyColumn(
-                        modifier = Modifier
-                            .padding(innerPadding)
-                            .fillMaxSize()
+                        state = listState,
+                        contentPadding = PaddingValues(top = topContentPadding, bottom = navBottom + 24.dp),
+                        modifier = Modifier.fillMaxSize()
                     ) {
                         items(deletedBooks) { book ->
                             val isSelected = book in selectedBooks

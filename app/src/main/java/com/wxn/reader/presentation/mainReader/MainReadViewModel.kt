@@ -1183,7 +1183,12 @@ class MainReadViewModel @Inject constructor(
         try {
             val loadedBook = getBookByIdUseCase(bookId)
             if (loadedBook != null) {
-                val generatedCover = EditorialCoverGenerator.ensureCoverForTextBook(context, loadedBook)
+                val autoEditorial = ttsPreferencesUtil.ttsPreferencesFlow.firstOrNull()?.autoGenerateEditorialCovers ?: true
+                val generatedCover = if (autoEditorial) {
+                    EditorialCoverGenerator.ensureCoverForTextBook(context, loadedBook)
+                } else {
+                    loadedBook.coverImage
+                }
                 val theBook = if (!generatedCover.isNullOrBlank() && generatedCover != loadedBook.coverImage) {
                     val updated = loadedBook.copy(coverImage = generatedCover)
                     runCatching { updateBookUseCase(updated) }

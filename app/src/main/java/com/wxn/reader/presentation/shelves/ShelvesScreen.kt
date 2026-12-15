@@ -6,6 +6,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
@@ -29,7 +30,7 @@ import com.wxn.reader.domain.model.Shelf
 import com.wxn.reader.navigation.LocalNavController
 import com.wxn.reader.navigation.PurchaseHelperController
 import com.wxn.reader.navigation.Screens
-import com.wxn.reader.presentation.sharedComponents.AppTopAppBar
+import com.wxn.reader.presentation.sharedComponents.ExpressiveSubPageScaffold
 import com.wxn.reader.presentation.sharedComponents.dialogs.AddShelfDialog
 import com.wxn.reader.presentation.sharedComponents.dialogs.DeleteShelfDialog
 import com.wxn.reader.util.PurchaseHelper
@@ -58,30 +59,27 @@ fun ShelvesScreen(
 //    var showPremiumModal by remember { mutableStateOf(false) }
 
     if(appPreferences != null) {
+        val listState = rememberLazyListState()
+        val isScrolled by remember {
+            derivedStateOf {
+                listState.firstVisibleItemIndex > 0 || listState.firstVisibleItemScrollOffset > 8
+            }
+        }
+        val navBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
 
-        Scaffold(
-            topBar = {
-                AppTopAppBar(
-                    title = { Text(stringResource(R.string.shelves)) },
-                    navigationIcon = {
-                        IconButton(onClick = {
-                            scope.launch {
-//                                drawerState.open()
-                                navController.popBackStack()
-                            }
-                        }) {
-                            Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
-                        }
-                    },
-                )
+        ExpressiveSubPageScaffold(
+            title = stringResource(R.string.shelves),
+            onBack = {
+                scope.launch {
+                    navController.popBackStack()
+                }
             },
+            isScrolled = isScrolled,
             floatingActionButton = {
                 FloatingActionButton(
                     onClick = {
                         if (shelvesState.let { it is ShelvesState.Success && it.shelves.isNotEmpty() } && !appPreferences!!.isPremium) {
                             navController.navigate(Screens.PremiumScreen.route);
-//                            showPremiumModal = true
-//                            viewModel.purchasePremium(purchaseHelper)
                         } else {
                             showAddShelfDialog = true
                         }
@@ -99,13 +97,16 @@ fun ShelvesScreen(
                     }
                 )
             }
-        ) { paddingValues ->
+        ) { topContentPadding ->
             when (val state = shelvesState) {
                 is ShelvesState.Success -> {
                     LazyColumn(
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .padding(paddingValues)
+                        state = listState,
+                        contentPadding = PaddingValues(
+                            top = topContentPadding,
+                            bottom = navBottom + 88.dp,
+                        ),
+                        modifier = Modifier.fillMaxSize(),
                     ) {
                         itemsIndexed(state.shelves) { index, shelf ->
                             ListItem(

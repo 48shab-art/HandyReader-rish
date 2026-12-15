@@ -1000,7 +1000,7 @@ class TtsPlaybackService : MediaSessionService() {
     }
 
     private fun resolveCoverBitmap(state: TtsState): Bitmap? {
-        val coverKey = "${state.bookCover.orEmpty()}|${state.bookTitle}|${state.bookFileType}"
+        val coverKey = "${state.bookCover.orEmpty()}|${state.bookTitle}|${state.bookFileType}|${state.autoGenerateEditorialCovers}"
         if (coverKey == lastCoverKey && lastCoverBitmap != null) {
             return lastCoverBitmap
         }
@@ -1021,7 +1021,7 @@ class TtsPlaybackService : MediaSessionService() {
             }
         }
 
-        val resolved = decoded ?: if (state.bookTitle.isNotBlank()) {
+        val resolved = decoded ?: if (state.autoGenerateEditorialCovers && state.bookTitle.isNotBlank()) {
             EditorialCoverGenerator.generateCoverBitmap(
                 title = state.bookTitle,
                 fileType = state.bookFileType,

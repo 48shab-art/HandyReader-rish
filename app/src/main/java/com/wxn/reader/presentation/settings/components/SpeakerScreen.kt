@@ -5,16 +5,23 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.asPaddingValues
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
@@ -22,7 +29,6 @@ import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Female
 import androidx.compose.material.icons.filled.Male
-import androidx.compose.material.icons.filled.Menu
 import androidx.compose.material.icons.filled.RadioButtonChecked
 import androidx.compose.material.icons.filled.RadioButtonUnchecked
 import androidx.compose.material.icons.filled.Search
@@ -42,16 +48,14 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.ListItem
 import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TextField
-import androidx.compose.material3.TopAppBar
-import androidx.compose.material3.TopAppBarDefaults.topAppBarColors
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
@@ -73,7 +77,10 @@ import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.wxn.reader.R
+import com.wxn.reader.navigation.LocalNavController
 import com.wxn.reader.presentation.settings.viewmodels.SpeakerViewModel
+import com.wxn.reader.presentation.sharedComponents.ExpressiveHeaderActionPill
+import com.wxn.reader.presentation.sharedComponents.ExpressiveSubPageScaffold
 import com.wxn.reader.util.tts.data.Option
 import com.wxn.reader.util.tts.data.OutputFormat
 import com.wxn.reader.util.tts.data.SettingsData
@@ -91,8 +98,8 @@ fun SpeakerScreen(
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun SpeakerContentView(viewModel: SpeakerViewModel, openDrawer: (() -> Unit)? = null) {
-
+private fun SpeakerContentView(viewModel: SpeakerViewModel) {
+    val navController = LocalNavController.current
     val speakers by viewModel.speakerUiState.collectAsStateWithLifecycle()
     val voices by viewModel.voicesUiState.collectAsStateWithLifecycle()
     val message by viewModel.messageUiState.collectAsStateWithLifecycle()
@@ -106,6 +113,13 @@ private fun SpeakerContentView(viewModel: SpeakerViewModel, openDrawer: (() -> U
 
     val scope = rememberCoroutineScope()
     val snackBarHostState = remember { SnackbarHostState() }
+    val listState = rememberLazyListState()
+    val isScrolled by remember {
+        derivedStateOf {
+            listState.firstVisibleItemIndex > 0 || listState.firstVisibleItemScrollOffset > 8
+        }
+    }
+    val navBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
 
     val context = LocalContext.current
 
@@ -121,53 +135,50 @@ private fun SpeakerContentView(viewModel: SpeakerViewModel, openDrawer: (() -> U
         }
     }
 
-    Scaffold(
-        snackbarHost = {
-            SnackbarHost(hostState = snackBarHostState)
+    ExpressiveSubPageScaffold(
+        title = stringResource(R.string.speaker_edge_tts),
+        subtitle = if (editMode) stringResource(R.string.speaker_selected_count, editItems.size) else null,
+        onBack = {
+            if (editMode) {
+                editMode = false
+                editItems.clear()
+            } else {
+                navController.navigateUp()
+            }
         },
-        topBar = {
-            TopAppBar(
-                colors = topAppBarColors(
-                containerColor = MaterialTheme.colorScheme.primaryContainer,
-                titleContentColor = MaterialTheme.colorScheme.primary,
-            ), title = {
-                Text(text = stringResource(R.string.speaker_edge_tts))
-            }, navigationIcon = {
-                IconButton2(stringResource(R.string.cd_menu), Icons.Default.Menu) { openDrawer?.invoke() }
-            }, actions = {
-                when (editMode) {
-                    true -> {
-                        Text(stringResource(R.string.speaker_selected_count, editItems.size))
-                        IconButton2(
-                            stringResource(R.string.delete), Icons.Filled.Delete
-                        ) {
-                            viewModel.removeSpeakers(editItems)
-                        }
-                        IconButton2(stringResource(R.string.cancel), Icons.Filled.Close) {
-                            editMode = false
-                            editItems.clear()
-                        }
+        backIcon = if (editMode) Icons.Filled.Close else Icons.AutoMirrored.Rounded.ArrowBack,
+        isScrolled = isScrolled,
+        snackbarHost = { SnackbarHost(hostState = snackBarHostState) },
+        actions = {
+            ExpressiveHeaderActionPill {
+                if (editMode) {
+                    IconButton2(
+                        stringResource(R.string.delete),
+                        Icons.Filled.Delete,
+                    ) {
+                        viewModel.removeSpeakers(editItems)
                     }
-
-                    false -> {
-//                        IconButton2("Open Settings", Icons.Filled.Settings) {
-//                            openSetting = true
-//                        }
-                        IconButton2(stringResource(R.string.cd_add_items), Icons.Filled.Add) {
-                            openPicker = true
-                            viewModel.loadVoices()
-                        }
-                        IconButton2(stringResource(R.string.cd_edit_items), Icons.Filled.Edit) {
-                            editMode = true
-                        }
+                    IconButton2(stringResource(R.string.cancel), Icons.Filled.Close) {
+                        editMode = false
+                        editItems.clear()
+                    }
+                } else {
+                    IconButton2(stringResource(R.string.cd_add_items), Icons.Filled.Add) {
+                        openPicker = true
+                        viewModel.loadVoices()
+                    }
+                    IconButton2(stringResource(R.string.cd_edit_items), Icons.Filled.Edit) {
+                        editMode = true
                     }
                 }
-            })
+            }
         },
-    ) { innerPadding ->
+    ) { topContentPadding ->
         LazyColumn(
-            modifier = Modifier.padding(innerPadding),
+            state = listState,
+            contentPadding = PaddingValues(top = topContentPadding + 4.dp, bottom = navBottom + 24.dp),
             verticalArrangement = Arrangement.spacedBy(5.dp),
+            modifier = Modifier.fillMaxSize(),
         ) {
             items(speakers) { speaker ->
                 Item(

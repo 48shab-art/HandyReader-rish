@@ -76,6 +76,11 @@ class TtsStateHolder @Inject constructor(
                         edgeVoice = preferences.edgeVoice,
                         fallbackPolicy = preferences.fallbackPolicy,
                         highlightStyle = preferences.highlightStyle,
+                        miniBarThumbnailShape = preferences.miniBarThumbnailShape,
+                        miniBarSpinEnabled = preferences.miniBarSpinEnabled,
+                        nowPlayingSheetDefaultMode = preferences.nowPlayingSheetDefaultMode,
+                        nowPlayingLastSheetMode = preferences.nowPlayingLastSheetMode,
+                        autoGenerateEditorialCovers = preferences.autoGenerateEditorialCovers,
                         ttsEngineStatus = newStatus
                     )
                 }

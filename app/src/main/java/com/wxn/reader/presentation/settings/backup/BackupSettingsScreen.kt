@@ -3,8 +3,13 @@ package com.wxn.reader.presentation.settings.backup
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.asPaddingValues
+import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material3.AlertDialog
@@ -19,15 +24,18 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.unit.dp
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.navigation.NavHostController
 import com.wxn.reader.R
 import com.wxn.reader.navigation.LocalNavController
-import com.wxn.reader.presentation.sharedComponents.AppTopAppBar
+import com.wxn.reader.presentation.sharedComponents.ExpressiveSubPageScaffold
 import com.wxn.reader.util.sync.BackupProgressState
 
 /**
@@ -67,19 +75,23 @@ fun BackupSettingsScreen(
         uri?.let { viewModel.startRestore(it) }
     }
 
-    Scaffold(
-        topBar = {
-            AppTopAppBar(title = { Text(stringResource(R.string.backup_restore_title)) },
-                navigationIcon = {
-                    IconButton(onClick = { navController.navigateUp() }) {
-                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
-                    }
-                },
-            )
+    val listState = rememberLazyListState()
+    val isScrolled by remember {
+        derivedStateOf {
+            listState.firstVisibleItemIndex > 0 || listState.firstVisibleItemScrollOffset > 8
+        }
+    }
+    val navBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
 
-        },
-    ) { padding ->
-        LazyColumn(Modifier.padding(padding)) {
+    ExpressiveSubPageScaffold(
+        title = stringResource(R.string.backup_restore_title),
+        onBack = { navController.navigateUp() },
+        isScrolled = isScrolled,
+    ) { topContentPadding ->
+        LazyColumn(
+            state = listState,
+            contentPadding = PaddingValues(top = topContentPadding, bottom = navBottom + 24.dp),
+        ) {
             item {
                 ListItem(
                     headlineContent = { Text(stringResource(R.string.backup_action)) },

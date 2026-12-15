@@ -7,11 +7,18 @@ import com.wxn.reader.util.tts.TtsChunkCache
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.update
 import java.io.File
 import javax.inject.Inject
 import javax.inject.Singleton
+
+data class OfflineDownloadedBookSummary(
+    val bookId: Long,
+    val totalBytes: Long,
+    val chapters: List<OfflineChapterManifest>,
+)
 
 /**
  * Disk repository for offline downloaded chapter audio (chunks + manifest.json)
@@ -29,6 +36,7 @@ class OfflineTtsRepository @Inject constructor(
 
     // (bookId, chapterIndex) -> live state (tracks active downloads + cached disk states)
     private val activeStates = MutableStateFlow<Map<Pair<Long, Int>, OfflineChapterDownloadState>>(emptyMap())
+    private val diskRevision = MutableStateFlow(0L)
 
     fun chapterDir(bookId: Long, chapterIndex: Int): File {
         return File(File(rootDir, "book_$bookId"), "ch_$chapterIndex")
@@ -184,6 +192,7 @@ class OfflineTtsRepository @Inject constructor(
             tempChapterDir(bookId, chapterIndex).deleteRecursively()
         }
         updateState(bookId, chapterIndex, OfflineChapterDownloadState.NotDownloaded)
+        diskRevision.update { it + 1L }
     }
 
     fun deleteBook(bookId: Long) {
@@ -193,6 +202,7 @@ class OfflineTtsRepository @Inject constructor(
         activeStates.update { current ->
             current.filterKeys { it.first != bookId }
         }
+        diskRevision.update { it + 1L }
     }
 
     fun deleteAll() {
@@ -201,6 +211,45 @@ class OfflineTtsRepository @Inject constructor(
             rootDir.mkdirs()
         }
         activeStates.value = emptyMap()
+        diskRevision.update { it + 1L }
+    }
+
+    fun listDownloadedBooks(): List<OfflineDownloadedBookSummary> {
+        if (!rootDir.exists()) return emptyList()
+        val summaries = mutableListOf<OfflineDownloadedBookSummary>()
+        val bookDirs = rootDir.listFiles().orEmpty()
+            .filter { it.isDirectory && it.name.startsWith("book_") }
+        for (bookDir in bookDirs) {
+            val bookId = bookDir.name.removePrefix("book_").toLongOrNull() ?: continue
+            val chapters = bookDir.listFiles().orEmpty()
+                .filter { it.isDirectory && it.name.startsWith("ch_") && !it.name.endsWith(".tmp") }
+                .mapNotNull { chDir ->
+                    val chIdx = chDir.name.removePrefix("ch_").toIntOrNull() ?: return@mapNotNull null
+                    loadManifest(bookId, chIdx)
+                }
+                .sortedBy { it.chapterIndex }
+            if (chapters.isNotEmpty()) {
+                val totalBytes = chapters.sumOf { ch ->
+                    getChapterSizeBytes(bookId, ch.chapterIndex).coerceAtLeast(ch.totalBytes)
+                }
+                summaries.add(
+                    OfflineDownloadedBookSummary(
+                        bookId = bookId,
+                        totalBytes = totalBytes,
+                        chapters = chapters,
+                    )
+                )
+            }
+        }
+        return summaries.sortedByDescending { summary ->
+            summary.chapters.maxOfOrNull { it.createdAtMs } ?: 0L
+        }
+    }
+
+    fun observeAllDownloadedBooks(): Flow<List<OfflineDownloadedBookSummary>> {
+        return combine(activeStates, diskRevision) { _, _ ->
+            listDownloadedBooks()
+        }
     }
 
     internal fun updateState(bookId: Long, chapterIndex: Int, state: OfflineChapterDownloadState) {
@@ -233,6 +282,7 @@ class OfflineTtsRepository @Inject constructor(
                     tmpDir.copyRecursively(targetDir, overwrite = true)
                     tmpDir.deleteRecursively()
                 }
+                diskRevision.update { it + 1L }
                 true
             } catch (t: Throwable) {
                 Logger.e("OfflineTtsRepository: failed promoting chapter $chapterIndex: ${t.message}")

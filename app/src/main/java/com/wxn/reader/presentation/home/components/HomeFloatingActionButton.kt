@@ -1,52 +1,62 @@
 package com.wxn.reader.presentation.home.components
 
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
 import androidx.compose.animation.shrinkVertically
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.CreateNewFolder
 import androidx.compose.material.icons.outlined.FileOpen
 import androidx.compose.material.icons.outlined.Public
 import androidx.compose.material.icons.rounded.Add
-import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.SmallFloatingActionButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.wxn.reader.R
 
 /**
- * Prominent detached circular `+` FAB (74dp diameter, bold `+` icon) placed inline
- * directly to the right of the floating bottom navigation pill on the Library tab.
+ * Prominent detached circular `+` FAB (74dp diameter) placed inline directly to the right
+ * of the floating bottom navigation pill on the Library tab. Morphs to a `primary`-filled
+ * circular `✕` button when expanded.
  */
 @Composable
 fun LibraryInlineAddFab(
@@ -107,15 +117,36 @@ fun LibraryInlineAddFab(
 
         val rotation by animateFloatAsState(
             targetValue = if (isExpanded) 45f else 0f,
-            animationSpec = tween(durationMillis = 260, easing = FastOutSlowInEasing),
+            animationSpec = spring(
+                dampingRatio = 0.68f,
+                stiffness = Spring.StiffnessMediumLow,
+            ),
             label = "fabRotation",
+        )
+        val containerColor by animateColorAsState(
+            targetValue = if (isExpanded) {
+                MaterialTheme.colorScheme.primary
+            } else {
+                MaterialTheme.colorScheme.primaryContainer
+            },
+            animationSpec = tween(220),
+            label = "fabContainerColor",
+        )
+        val contentColor by animateColorAsState(
+            targetValue = if (isExpanded) {
+                MaterialTheme.colorScheme.onPrimary
+            } else {
+                MaterialTheme.colorScheme.onPrimaryContainer
+            },
+            animationSpec = tween(220),
+            label = "fabContentColor",
         )
 
         Surface(
             onClick = onToggleExpand,
             shape = CircleShape,
-            color = MaterialTheme.colorScheme.primaryContainer,
-            contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
+            color = containerColor,
+            contentColor = contentColor,
             tonalElevation = 4.dp,
             shadowElevation = 10.dp,
             border = BorderStroke(
@@ -140,7 +171,8 @@ fun LibraryInlineAddFab(
 }
 
 /**
- * Speed-dial menu anchored above the inline Library `+` circular FAB.
+ * M3 Expressive FAB menu anchored above the inline Library circular button,
+ * rendered as unified capsule pills containing both icon and label inside each pill.
  */
 @Composable
 fun LibraryFabSpeedDialMenu(
@@ -153,90 +185,98 @@ fun LibraryFabSpeedDialMenu(
 ) {
     AnimatedVisibility(
         visible = isExpanded,
-        enter = fadeIn(tween(180)) + expandVertically(expandFrom = Alignment.Bottom),
-        exit = fadeOut(tween(140)) + shrinkVertically(shrinkTowards = Alignment.Bottom),
+        enter = fadeIn(tween(180)) +
+            slideInVertically(
+                animationSpec = spring(
+                    dampingRatio = 0.72f,
+                    stiffness = Spring.StiffnessMediumLow,
+                ),
+                initialOffsetY = { it / 2 },
+            ) +
+            scaleIn(
+                animationSpec = spring(
+                    dampingRatio = 0.74f,
+                    stiffness = Spring.StiffnessMediumLow,
+                ),
+                initialScale = 0.86f,
+                transformOrigin = TransformOrigin(1f, 1f),
+            ) +
+            expandVertically(expandFrom = Alignment.Bottom),
+        exit = fadeOut(tween(130)) +
+            slideOutVertically(tween(130), targetOffsetY = { it / 3 }) +
+            scaleOut(tween(130), targetScale = 0.90f, transformOrigin = TransformOrigin(1f, 1f)) +
+            shrinkVertically(shrinkTowards = Alignment.Bottom),
         modifier = modifier,
     ) {
         Column(
             horizontalAlignment = Alignment.End,
+            verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                FilledTonalButton(
-                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
-                    shape = RoundedCornerShape(16.dp),
-                    onClick = {
-                        onDismiss()
-                        onImportFileClick()
-                    },
-                ) {
-                    Text(stringResource(R.string.import_file))
-                }
-                Spacer(modifier = Modifier.width(12.dp))
-                SmallFloatingActionButton(
-                    shape = CircleShape,
-                    onClick = {
-                        onDismiss()
-                        onImportFileClick()
-                    },
-                ) {
-                    Icon(
-                        Icons.Outlined.FileOpen,
-                        contentDescription = stringResource(R.string.content_desc_import_file),
-                    )
-                }
-            }
-            Spacer(modifier = Modifier.height(10.dp))
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                FilledTonalButton(
-                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
-                    shape = RoundedCornerShape(16.dp),
-                    onClick = {
-                        onDismiss()
-                        onAddScanDirClick()
-                    },
-                ) {
-                    Text(stringResource(R.string.add_scan_directory))
-                }
-                Spacer(modifier = Modifier.width(12.dp))
-                SmallFloatingActionButton(
-                    shape = CircleShape,
-                    onClick = {
-                        onDismiss()
-                        onAddScanDirClick()
-                    },
-                ) {
-                    Icon(
-                        Icons.Rounded.Add,
-                        contentDescription = stringResource(R.string.content_desc_add_scan_dir),
-                    )
-                }
-            }
-            Spacer(modifier = Modifier.height(10.dp))
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                FilledTonalButton(
-                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
-                    shape = RoundedCornerShape(16.dp),
-                    onClick = {
-                        onDismiss()
-                        onOpdsClick()
-                    },
-                ) {
-                    Text(stringResource(R.string.online_opds_library))
-                }
-                Spacer(modifier = Modifier.width(12.dp))
-                SmallFloatingActionButton(
-                    shape = CircleShape,
-                    onClick = {
-                        onDismiss()
-                        onOpdsClick()
-                    },
-                ) {
-                    Icon(
-                        Icons.Outlined.Public,
-                        contentDescription = stringResource(R.string.content_desc_opds_library),
-                    )
-                }
-            }
+            LibraryMenuCapsulePill(
+                icon = Icons.Outlined.FileOpen,
+                label = stringResource(R.string.import_file),
+                onClick = {
+                    onDismiss()
+                    onImportFileClick()
+                },
+            )
+            LibraryMenuCapsulePill(
+                icon = Icons.Outlined.CreateNewFolder,
+                label = stringResource(R.string.add_scan_directory),
+                onClick = {
+                    onDismiss()
+                    onAddScanDirClick()
+                },
+            )
+            LibraryMenuCapsulePill(
+                icon = Icons.Outlined.Public,
+                label = stringResource(R.string.online_opds_library),
+                onClick = {
+                    onDismiss()
+                    onOpdsClick()
+                },
+            )
+        }
+    }
+}
+
+@Composable
+private fun LibraryMenuCapsulePill(
+    icon: ImageVector,
+    label: String,
+    onClick: () -> Unit,
+) {
+    val isLightTheme = MaterialTheme.colorScheme.surface.luminance() > 0.5f
+    Surface(
+        onClick = onClick,
+        shape = CircleShape,
+        color = MaterialTheme.colorScheme.primaryContainer,
+        contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
+        tonalElevation = 6.dp,
+        shadowElevation = 8.dp,
+        border = BorderStroke(
+            width = 1.dp,
+            color = MaterialTheme.colorScheme.outlineVariant.copy(
+                alpha = if (isLightTheme) 0.42f else 0.25f,
+            ),
+        ),
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 20.dp, vertical = 14.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Icon(
+                imageVector = icon,
+                contentDescription = null,
+                modifier = Modifier.size(20.dp),
+            )
+            Spacer(modifier = Modifier.width(12.dp))
+            Text(
+                text = label,
+                style = MaterialTheme.typography.titleSmall,
+                fontWeight = FontWeight.SemiBold,
+                maxLines = 1,
+            )
         }
     }
 }

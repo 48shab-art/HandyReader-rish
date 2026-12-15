@@ -6,18 +6,24 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.wrapContentSize
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
@@ -75,8 +81,9 @@ import com.wxn.reader.domain.model.Note
 import com.wxn.reader.navigation.LocalNavController
 import com.wxn.reader.navigation.Screens
 import com.wxn.reader.presentation.bookReader.components.dialogs.NoteContent
-import com.wxn.reader.presentation.sharedComponents.AppTopAppBar
+import com.wxn.reader.presentation.home.components.HeaderCircleIconButton
 import com.wxn.reader.presentation.sharedComponents.BookCover
+import com.wxn.reader.presentation.sharedComponents.ExpressiveSubPageScaffold
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -94,6 +101,12 @@ fun NotesScreenV2(
     var searchQuery by remember { mutableStateOf("") }
     var isSearchActive by remember { mutableStateOf(false) }
     val searchFocusRequester = remember { FocusRequester() }
+    val listState = rememberLazyListState()
+    val isScrolled by remember {
+        androidx.compose.runtime.derivedStateOf {
+            listState.firstVisibleItemIndex > 0 || listState.firstVisibleItemScrollOffset > 8
+        }
+    }
 
     LaunchedEffect(isSearchActive) {
         if (isSearchActive) {
@@ -117,36 +130,23 @@ fun NotesScreenV2(
     }
 
     appPreferences?.let { prefs ->
-        Scaffold(
-            topBar = {
-                AppTopAppBar(
-                    title = { Text(stringResource(R.string.notes)) },
-                    navigationIcon = {
-                        IconButton(onClick = {
-                            navController.popBackStack()
-                        }) {
-                            Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
-                        }
-                    },
-                    actions = {
-                        IconButton(
-                            onClick = {
-                                isSearchActive = !isSearchActive
-                            }
-                        ) {
-                            Icon(
-                                if (isSearchActive) Icons.Default.Close else Icons.Default.Search,
-                                contentDescription = "Search Note"
-                            )
-                        }
-                    }
+        val navBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
+        ExpressiveSubPageScaffold(
+            title = stringResource(R.string.notes),
+            onBack = { navController.popBackStack() },
+            isScrolled = isScrolled,
+            actions = {
+                HeaderCircleIconButton(
+                    icon = if (isSearchActive) Icons.Default.Close else Icons.Default.Search,
+                    contentDescription = "Search Note",
+                    onClick = { isSearchActive = !isSearchActive },
                 )
-            }
-        ) { innerPadding ->
+            },
+        ) { topContentPadding ->
             Column(
                 modifier = Modifier
                     .fillMaxSize()
-                    .padding(innerPadding)
+                    .padding(top = topContentPadding)
             ) {
                 AnimatedVisibility(visible = isSearchActive) {
                     TextField(
@@ -179,6 +179,8 @@ fun NotesScreenV2(
                         searchQuery = searchQuery,
                         bookMap = bookMap,
                         showBookTitle = selectedBookId == null,
+                        listState = listState,
+                        bottomPadding = navBottom + 16.dp,
                         onNoteClick = { note ->
                             showNoteDialog = true
                             selectedNote = note
@@ -410,6 +412,8 @@ private fun FilteredNotesContent(
     searchQuery: String,
     bookMap: Map<Long, Book>,
     showBookTitle: Boolean,
+    listState: LazyListState,
+    bottomPadding: androidx.compose.ui.unit.Dp,
     onNoteClick: (Note) -> Unit,
     onUpdateNote: (Note) -> Unit,
     onRemoveNote: (Note) -> Unit,
@@ -438,9 +442,14 @@ private fun FilteredNotesContent(
         }
     } else {
         LazyColumn(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(16.dp)
+            state = listState,
+            contentPadding = PaddingValues(
+                start = 16.dp,
+                top = 8.dp,
+                end = 16.dp,
+                bottom = bottomPadding,
+            ),
+            modifier = Modifier.fillMaxSize(),
         ) {
             items(filteredNotes, key = { it.id }) { note ->
                 val bookTitle = if (showBookTitle) {
