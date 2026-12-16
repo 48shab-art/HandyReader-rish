@@ -64,6 +64,7 @@ class CloudTtsAudioEngine(
         val devanagariHinglishAudio: Boolean = false,
         val customPronunciationsJson: String = "",
         val audioPoolMaxMb: Int = 500,
+        val highlightSyncOffsetMs: Long = 0L,
     ) {
         fun resolvedGeminiApiKeys(): List<String> {
             val pool = geminiApiKeys.map { it.trim() }.filter { it.isNotEmpty() }.distinct()
@@ -167,6 +168,12 @@ class CloudTtsAudioEngine(
     private var lastResumePersistMs: Long = 0L
     private var playJob: Job? = null
     private var waitingChapterDeferred: CompletableDeferred<Boolean>? = null
+    @Volatile
+    private var highlightSyncOffsetMs: Long = 0L
+
+    fun setHighlightSyncOffsetMs(offsetMs: Long) {
+        highlightSyncOffsetMs = offsetMs.coerceIn(-2000L, 2000L)
+    }
 
     fun setListener(listener: Listener?) {
         this.listener = listener
@@ -175,6 +182,7 @@ class CloudTtsAudioEngine(
     fun updateConfig(config: Config) {
         val old = currentConfig
         currentConfig = config
+        highlightSyncOffsetMs = config.highlightSyncOffsetMs.coerceIn(-2000L, 2000L)
         if (old != null && (
                 old.engineType != config.engineType ||
                     old.geminiModel != config.geminiModel ||
@@ -822,7 +830,8 @@ class CloudTtsAudioEngine(
                 triggerLazyNextChunkPrefetch(chunk.chunkIndex)
             }
 
-            val activeSeg = timings.lastOrNull { playedMs >= it.startMs } ?: timings.firstOrNull()
+            val effectivePlayedMs = (playedMs - highlightSyncOffsetMs).coerceIn(0L, chunkDurationMs)
+            val activeSeg = timings.lastOrNull { effectivePlayedMs >= it.startMs } ?: timings.firstOrNull()
             if (activeSeg != null) {
                 currentSentenceIndex = activeSeg.sentenceIndex
                 currentParagraphIndex = activeSeg.paragraphIndex
@@ -944,9 +953,19 @@ class CloudTtsAudioEngine(
             if (offlineAudio != null) {
                 val manifest = offlineRepo?.loadManifest(config.bookId, chapterIndex)
                 val boundaries = if (manifest != null) {
-                    manifest.paragraphMappings
-                        .filter { it.chunkIndex == chunk.chunkIndex }
-                        .map { EdgeBoundary(it.startMsInChunk, (it.endMsInChunk - it.startMsInChunk).coerceAtLeast(0L), "") }
+                    val chunkSentenceTimings = manifest.chunks
+                        .firstOrNull { it.chunkIndex == chunk.chunkIndex }
+                        ?.sentenceTimings
+                        .orEmpty()
+                    if (chunkSentenceTimings.isNotEmpty()) {
+                        chunkSentenceTimings.map {
+                            EdgeBoundary(it.startMs, (it.endMs - it.startMs).coerceAtLeast(0L), "", isWord = false)
+                        }
+                    } else {
+                        manifest.paragraphMappings
+                            .filter { it.chunkIndex == chunk.chunkIndex }
+                            .map { EdgeBoundary(it.startMsInChunk, (it.endMsInChunk - it.startMsInChunk).coerceAtLeast(0L), "") }
+                    }
                 } else {
                     emptyList()
                 }
@@ -1026,7 +1045,7 @@ class CloudTtsAudioEngine(
 
             try {
                 val keys = config.resolvedGeminiApiKeys()
-                val payloadText = prepareTtsPayloadText(chunk.text, config)
+                val payloadText = prepareTtsPayloadText(chunk.text, config, isEdgeTarget = false)
                 val audio = if (config.dualVoiceHindiDialogue) {
                     synthesizeDualVoiceGeminiChunk(payloadText, config)
                 } else {
@@ -1042,6 +1061,16 @@ class CloudTtsAudioEngine(
                 }
                 consecutive429Count = 0
                 geminiCooldownUntilMs = 0L
+                val refinedBoundaries = runCatching {
+                    GeminiTimingAligner.alignBoundaries(
+                        chunk = chunk,
+                        audio = audio,
+                        context = chunkCache?.context,
+                        devanagariHinglishAudio = config.devanagariHinglishAudio,
+                        customPronunciationsJson = config.customPronunciationsJson,
+                        geminiApiKeys = keys,
+                    )
+                }.getOrDefault(emptyList())
                 if (config.bookId > 0L) {
                     val key = cacheKeyFor(config, chapterIndex, chunk.chunkIndex, TTSEngineType.GEMINI)
                     val maxBytes = if (config.audioPoolMaxMb > 0) config.audioPoolMaxMb.toLong() * 1024L * 1024L else 0L
@@ -1049,13 +1078,14 @@ class CloudTtsAudioEngine(
                         chunkCache?.put(
                             key = key,
                             audio = audio,
+                            boundaries = refinedBoundaries,
                             chunk = chunk,
                             totalChunksInChapter = chunks.size,
                             maxUnpinnedBytes = maxBytes,
                         )
                     }
                 }
-                return SynthesizedChunk(audio, emptyList(), TTSEngineType.GEMINI)
+                return SynthesizedChunk(audio, refinedBoundaries, TTSEngineType.GEMINI)
             } catch (ce: CancellationException) {
                 throw ce
             } catch (e: TtsSynthesisException) {
@@ -1138,7 +1168,7 @@ class CloudTtsAudioEngine(
         }
 
         val voiceInfo = TtsVoiceCatalog.findEdgeVoice(config.edgeVoice)
-        val payloadText = prepareTtsPayloadText(chunk.text, config)
+        val payloadText = prepareTtsPayloadText(chunk.text, config, isEdgeTarget = true)
         val result = try {
             if (config.dualVoiceHindiDialogue) {
                 synthesizeDualVoiceEdgeChunk(payloadText, config, voiceInfo)
@@ -1176,9 +1206,14 @@ class CloudTtsAudioEngine(
         return SynthesizedChunk(result.audio, result.boundaries, TTSEngineType.EDGE_TTS)
     }
 
-    private suspend fun prepareTtsPayloadText(rawText: String, config: Config): String {
+    private suspend fun prepareTtsPayloadText(
+        rawText: String,
+        config: Config,
+        isEdgeTarget: Boolean = false,
+    ): String {
         var text = TtsTextPreprocessor.applyCustomPronunciations(rawText, config.customPronunciationsJson)
-        if (config.devanagariHinglishAudio) {
+        val bypassDevanagari = isEdgeTarget && TtsVoiceCatalog.isNonMultilingualEnglishEdgeVoice(config.edgeVoice)
+        if (config.devanagariHinglishAudio && !bypassDevanagari) {
             val ctx = chunkCache?.context
             val keys = config.resolvedGeminiApiKeys()
             if (ctx != null && keys.isNotEmpty()) {

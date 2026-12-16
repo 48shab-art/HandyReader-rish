@@ -56,6 +56,8 @@ class TtsPreferencesUtil @Inject constructor(
         val AUDIO_POOL_MAX_MB = intPreferencesKey("audio_pool_max_mb")
         val DEVANAGARI_HINGLISH_AUDIO = booleanPreferencesKey("devanagari_hinglish_audio")
         val CUSTOM_PRONUNCIATIONS_JSON = stringPreferencesKey("custom_pronunciations_json")
+        val AUTO_SCROLL_WITH_NARRATION = booleanPreferencesKey("auto_scroll_with_narration")
+        val HIGHLIGHT_SYNC_OFFSET_SEC = floatPreferencesKey("highlight_sync_offset_sec")
 
         val defaultPreferences = TtsPreferences(
             localeCode = "" , //"en",
@@ -83,6 +85,8 @@ class TtsPreferencesUtil @Inject constructor(
             audioPoolMaxMb = TtsPreferences.DEFAULT_AUDIO_POOL_MAX_MB,
             devanagariHinglishAudio = false,
             customPronunciationsJson = "",
+            autoScrollWithNarration = true,
+            highlightSyncOffsetSec = 0.0f,
         )
     }
 
@@ -136,6 +140,10 @@ class TtsPreferencesUtil @Inject constructor(
                 ?: defaultPreferences.devanagariHinglishAudio,
             customPronunciationsJson = preferences[CUSTOM_PRONUNCIATIONS_JSON]
                 ?: defaultPreferences.customPronunciationsJson,
+            autoScrollWithNarration = preferences[AUTO_SCROLL_WITH_NARRATION]
+                ?: defaultPreferences.autoScrollWithNarration,
+            highlightSyncOffsetSec = (preferences[HIGHLIGHT_SYNC_OFFSET_SEC]
+                ?: defaultPreferences.highlightSyncOffsetSec).coerceIn(-2.0f, 2.0f),
         )
     }
 
@@ -166,6 +174,8 @@ class TtsPreferencesUtil @Inject constructor(
             preferences[AUDIO_POOL_MAX_MB] = newPreferences.audioPoolMaxMb
             preferences[DEVANAGARI_HINGLISH_AUDIO] = newPreferences.devanagariHinglishAudio
             preferences[CUSTOM_PRONUNCIATIONS_JSON] = newPreferences.customPronunciationsJson
+            preferences[AUTO_SCROLL_WITH_NARRATION] = newPreferences.autoScrollWithNarration
+            preferences[HIGHLIGHT_SYNC_OFFSET_SEC] = newPreferences.highlightSyncOffsetSec.coerceIn(-2.0f, 2.0f)
         }
     }
 

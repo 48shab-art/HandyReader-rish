@@ -128,6 +128,7 @@ class TtsNavigator(
 
     private var callback: SuspendSpeakCallback? = null
     private val scope = Coroutines.mainScope() // 播放队列：无限制通道，外部向其中发送句子
+    private var syncOffsetObserverJob: Job? = null
     private val sentenceChannel = Channel<SpeakSentence>(UNLIMITED)
     private var playJob: Job? = null
 
@@ -1093,6 +1094,15 @@ class TtsNavigator(
                             engine.pause()
                         }
                         engine.updateConfig(resolvedConfig)
+                        if (syncOffsetObserverJob == null) {
+                            syncOffsetObserverJob = scope.launch {
+                                ttsPreferencesUtil.ttsPreferencesFlow.collect { prefs ->
+                                    cloudEngine?.setHighlightSyncOffsetMs(
+                                        kotlin.math.round(prefs.highlightSyncOffsetSec * 1000f).toLong()
+                                    )
+                                }
+                            }
+                        }
                         val (sentencesSnapshot, startIdxSnapshot) = withState {
                             curSentences.toList() to speechSentenceIndex
                         }

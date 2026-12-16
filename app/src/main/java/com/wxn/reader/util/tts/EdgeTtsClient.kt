@@ -307,6 +307,11 @@ object EdgeTtsClient {
     private fun buildSsmlFrame(text: String, voiceName: String, locale: String): String {
         val ts = currentTimestamp()
         val reqId = newUuid()
+        val ssmlBody = if (TtsVoiceCatalog.isMultilingualEdgeVoice(voiceName)) {
+            wrapDevanagariRunsWithLangTag(text)
+        } else {
+            text
+        }
         return buildString {
             append("X-RequestId:").append(reqId).append("\r\n")
             append("Content-Type:application/ssml+xml\r\n")
@@ -317,10 +322,19 @@ object EdgeTtsClient {
             append("'><voice name='")
             append(voiceName)
             append("'><prosody pitch='+0Hz' rate='+0%' volume='+0%'>")
-            append(text)
+            append(ssmlBody)
             append("</prosody></voice></speak>")
         }
     }
+
+    private fun wrapDevanagariRunsWithLangTag(xmlEscapedText: String): String {
+        return DEVANAGARI_RUN_REGEX.replace(xmlEscapedText) { match ->
+            "<lang xml:lang=\"hi-IN\">${match.value}</lang>"
+        }
+    }
+
+    private val DEVANAGARI_RUN_REGEX =
+        Regex("[\\u0900-\\u097F]+(?:[\\s,.;:!?\\u0964\\u0965-]+[\\u0900-\\u097F]+)*")
 
     private fun sanitizeText(raw: String): String {
         return raw

@@ -34,6 +34,8 @@ data class TtsPreferences constructor(
     val audioPoolMaxMb: Int = DEFAULT_AUDIO_POOL_MAX_MB,
     val devanagariHinglishAudio: Boolean = false,
     val customPronunciationsJson: String = "",
+    val autoScrollWithNarration: Boolean = true,
+    val highlightSyncOffsetSec: Float = 0.0f,
 ) {
     companion object {
         const val DEFAULT_GEMINI_MODEL = "gemini-3.8-flash-tts"

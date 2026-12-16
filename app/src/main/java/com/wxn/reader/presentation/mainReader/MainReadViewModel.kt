@@ -143,9 +143,11 @@ import com.wxn.reader.util.tts.TtsNavigator
 import com.wxn.reader.util.tts.TtsVoiceCatalog
 import com.wxn.reader.util.tts.TtsVoicePreviewPlayer
 import com.wxn.reader.util.tts.data.Speaker
+import com.wxn.reader.util.tts.offline.AudiobookExporter
 import com.wxn.reader.util.tts.offline.OfflineChapterDownloadState
 import com.wxn.reader.util.tts.offline.OfflineTtsDownloadManager
 import com.wxn.reader.util.tts.offline.OfflineTtsMode
+import com.wxn.reader.util.tts.offline.OfflineTtsRepository
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -252,6 +254,7 @@ class MainReadViewModel @Inject constructor(
     val ttsModelsRepository: TTSModelsRepository,
     private val geminiTtsCredentialStore: GeminiTtsCredentialStore,
     private val offlineTtsDownloadManager: OfflineTtsDownloadManager,
+    private val offlineTtsRepository: OfflineTtsRepository,
     private val ttsVoicePreviewPlayer: TtsVoicePreviewPlayer,
 
     private val translateRepository: TranslateRepository,
@@ -4517,6 +4520,7 @@ class MainReadViewModel @Inject constructor(
             devanagariHinglishAudio = ttsPref?.devanagariHinglishAudio ?: false,
             customPronunciationsJson = ttsPref?.customPronunciationsJson.orEmpty(),
             audioPoolMaxMb = ttsPref?.audioPoolMaxMb ?: TtsPreferences.DEFAULT_AUDIO_POOL_MAX_MB,
+            highlightSyncOffsetMs = kotlin.math.round((ttsPref?.highlightSyncOffsetSec ?: 0.0f) * 1000f).toLong(),
         )
     }
 
@@ -4686,6 +4690,76 @@ class MainReadViewModel @Inject constructor(
     fun deleteOfflineChapter(chapterIndex: Int) {
         val bookId = _book.value?.id ?: _currentBookId.value ?: return
         offlineTtsDownloadManager.deleteChapter(bookId, chapterIndex)
+    }
+
+    fun rebuildOfflineChapter(chapterIndex: Int) {
+        val bookId = _book.value?.id ?: _currentBookId.value ?: return
+        val engineType = _ttsPrefs.value?.ttsEngineType ?: TTSEngineType.EDGE_TTS
+        offlineTtsDownloadManager.rebuildChapter(bookId, chapterIndex, engineType)
+        android.widget.Toast.makeText(
+            getApplication(),
+            getApplication<Application>().getString(com.wxn.reader.R.string.tts_rebuild_chapter_started),
+            android.widget.Toast.LENGTH_SHORT,
+        ).show()
+    }
+
+    fun exportOfflineChapterAudiobook(chapterIndex: Int, chapterTitle: String) {
+        val bookId = _book.value?.id ?: _currentBookId.value ?: return
+        val bookTitle = _book.value?.title.orEmpty()
+        val bookAuthor = _book.value?.author.orEmpty()
+        viewModelScope.launchIO {
+            withContext(Dispatchers.Main) {
+                android.widget.Toast.makeText(
+                    getApplication(),
+                    getApplication<Application>().getString(com.wxn.reader.R.string.tts_exporting_audiobook),
+                    android.widget.Toast.LENGTH_SHORT,
+                ).show()
+            }
+            val paragraphTexts = runCatching {
+                val map = HashMap<Int, String>()
+                val factory = pageController.pageFactory
+                val cached = pageController.getCachedChapter(chapterIndex)
+                if (cached != null) {
+                    for (page in cached.pages) {
+                        for (line in page.textLines) {
+                            val pIdx = line.paragraphIndex
+                            if (!map.containsKey(pIdx)) {
+                                val rt = factory?.getReaderText(chapterIndex, pIdx)
+                                val txt = when (rt) {
+                                    is com.wxn.base.bean.ReaderText.Chapter -> rt.title
+                                    is com.wxn.base.bean.ReaderText.Text -> rt.line
+                                    else -> ""
+                                }
+                                if (txt.isNotBlank()) map[pIdx] = txt
+                            }
+                        }
+                    }
+                }
+                map
+            }.getOrDefault(emptyMap())
+            val result = AudiobookExporter.exportChapter(
+                context = getApplication(),
+                offlineRepo = offlineTtsRepository,
+                bookId = bookId,
+                chapterIndex = chapterIndex,
+                bookTitle = bookTitle,
+                bookAuthor = bookAuthor,
+                chapterTitle = chapterTitle,
+                paragraphTexts = paragraphTexts,
+            )
+            withContext(Dispatchers.Main) {
+                val app = getApplication<Application>()
+                val msg = result.fold(
+                    onSuccess = { exported ->
+                        app.getString(com.wxn.reader.R.string.tts_export_audiobook_success, exported.audioFileName)
+                    },
+                    onFailure = { err ->
+                        app.getString(com.wxn.reader.R.string.tts_export_audiobook_failed, err.message ?: "Unknown error")
+                    },
+                )
+                android.widget.Toast.makeText(app, msg, android.widget.Toast.LENGTH_LONG).show()
+            }
+        }
     }
 
     fun getOfflineChapterSizeBytes(chapterIndex: Int): Long {
@@ -4876,6 +4950,21 @@ class MainReadViewModel @Inject constructor(
             withContext(Dispatchers.Main) {
                 onCompleteed.invoke()
             }
+        }
+    }
+
+    fun setAutoScrollWithNarration(enabled: Boolean) {
+        viewModelScope.launchIO {
+            val prefs = _ttsPrefs.value ?: return@launchIO
+            ttsPreferencesUtil.updatePreferences(prefs.copy(autoScrollWithNarration = enabled))
+        }
+    }
+
+    fun setHighlightSyncOffsetSec(offsetSec: Float) {
+        val clamped = (kotlin.math.round(offsetSec * 10f) / 10f).coerceIn(-2.0f, 2.0f)
+        viewModelScope.launchIO {
+            val prefs = _ttsPrefs.value ?: return@launchIO
+            ttsPreferencesUtil.updatePreferences(prefs.copy(highlightSyncOffsetSec = clamped))
         }
     }
 

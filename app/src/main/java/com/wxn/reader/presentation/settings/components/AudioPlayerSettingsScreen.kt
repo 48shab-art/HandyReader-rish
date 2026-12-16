@@ -42,6 +42,8 @@ import androidx.compose.material.icons.outlined.Visibility
 import androidx.compose.material.icons.outlined.VisibilityOff
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.Download
+import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Stop
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -58,6 +60,7 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.SegmentedButton
 import androidx.compose.material3.SegmentedButtonDefaults
 import androidx.compose.material3.SingleChoiceSegmentedButtonRow
+import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
@@ -66,6 +69,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -408,6 +412,7 @@ fun AudioEnginesVoicesScreen(
                     }
 
                     AnimatedVisibility(visible = showAllGeminiVoices) {
+                        var geminiGenderFilter by remember { mutableStateOf("All") }
                         Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                             OutlinedTextField(
                                 value = voiceSearchQuery,
@@ -424,16 +429,32 @@ fun AudioEnginesVoicesScreen(
                                 shape = RoundedCornerShape(14.dp),
                                 modifier = Modifier.fillMaxWidth(),
                             )
-                            val filteredVoices = remember(voiceSearchQuery, allGeminiVoices) {
+                            Row(
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                modifier = Modifier.fillMaxWidth(),
+                            ) {
+                                listOf(
+                                    "All" to stringResource(R.string.tts_voice_filter_all),
+                                    "Female" to stringResource(R.string.tts_voice_filter_female),
+                                    "Male" to stringResource(R.string.tts_voice_filter_male),
+                                ).forEach { (key, label) ->
+                                    FilterChip(
+                                        selected = geminiGenderFilter == key,
+                                        onClick = { geminiGenderFilter = key },
+                                        label = { Text(label) },
+                                    )
+                                }
+                            }
+                            val filteredVoices = remember(voiceSearchQuery, geminiGenderFilter, allGeminiVoices) {
                                 val q = voiceSearchQuery.trim()
-                                if (q.isEmpty()) {
-                                    allGeminiVoices
-                                } else {
-                                    allGeminiVoices.filter {
-                                        it.displayName.contains(q, ignoreCase = true) ||
-                                            it.styleHint.contains(q, ignoreCase = true) ||
-                                            it.languageCode.contains(q, ignoreCase = true)
-                                    }
+                                allGeminiVoices.filter { voice ->
+                                    val matchesGender = geminiGenderFilter == "All" ||
+                                        voice.gender.equals(geminiGenderFilter, ignoreCase = true)
+                                    val matchesQuery = q.isEmpty() ||
+                                        voice.displayName.contains(q, ignoreCase = true) ||
+                                        voice.styleHint.contains(q, ignoreCase = true) ||
+                                        voice.languageCode.contains(q, ignoreCase = true)
+                                    matchesGender && matchesQuery
                                 }
                             }
                             if (regionalGeminiVoices.isNotEmpty()) {
@@ -991,6 +1012,78 @@ fun AudioPlayerHighlightsScreen(
                 }
             }
         }
+
+        item {
+            var syncOffsetPreview by remember(prefs.highlightSyncOffsetSec) {
+                mutableFloatStateOf(prefs.highlightSyncOffsetSec)
+            }
+            val displayOffset = kotlin.math.round(syncOffsetPreview * 10f) / 10f
+            val offsetLabel = when {
+                displayOffset > 0.05f -> "+${String.format(java.util.Locale.US, "%.1fs", displayOffset)}"
+                displayOffset < -0.05f -> String.format(java.util.Locale.US, "%.1fs", displayOffset)
+                else -> "0.0s"
+            }
+            AudioSettingsCard(title = stringResource(R.string.tts_auto_scroll_title)) {
+                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = stringResource(R.string.tts_auto_scroll_title),
+                                style = MaterialTheme.typography.bodyLarge,
+                                fontWeight = FontWeight.Medium,
+                            )
+                            Text(
+                                text = stringResource(R.string.tts_auto_scroll_desc),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                        Switch(
+                            checked = prefs.autoScrollWithNarration,
+                            onCheckedChange = { viewModel.updateAutoScrollWithNarration(it) },
+                        )
+                    }
+
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f))
+
+                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(
+                                text = stringResource(R.string.tts_sync_offset_title),
+                                style = MaterialTheme.typography.bodyLarge,
+                                fontWeight = FontWeight.Medium,
+                            )
+                            Text(
+                                text = offsetLabel,
+                                style = MaterialTheme.typography.labelLarge,
+                                color = MaterialTheme.colorScheme.primary,
+                                fontWeight = FontWeight.SemiBold,
+                            )
+                        }
+                        Text(
+                            text = stringResource(R.string.tts_sync_offset_desc),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                        Slider(
+                            value = syncOffsetPreview,
+                            onValueChange = { syncOffsetPreview = it },
+                            onValueChangeFinished = { viewModel.updateHighlightSyncOffsetSec(syncOffsetPreview) },
+                            valueRange = -2.0f..2.0f,
+                            steps = 39,
+                        )
+                    }
+                }
+            }
+        }
     }
 }
 
@@ -1204,6 +1297,18 @@ fun AudioOfflineManagerScreen(
                                 onDeleteChapter = { chIdx ->
                                     viewModel.deleteOfflineChapter(item.bookId, chIdx)
                                 },
+                                onExportChapter = { chIdx, chTitle ->
+                                    viewModel.exportOfflineChapterAudiobook(
+                                        bookId = item.bookId,
+                                        chapterIndex = chIdx,
+                                        bookTitle = item.book?.title.orEmpty(),
+                                        bookAuthor = item.book?.author.orEmpty(),
+                                        chapterTitle = chTitle,
+                                    )
+                                },
+                                onRebuildChapter = { chIdx ->
+                                    viewModel.rebuildOfflineChapter(item.bookId, chIdx)
+                                },
                                 onDeleteBook = {
                                     bookToDeleteOffline = item
                                 },
@@ -1287,6 +1392,8 @@ private fun OfflineAudioBookSection(
     item: DownloadedAudioBookItem,
     onOpenBook: (com.wxn.base.bean.Book) -> Unit,
     onDeleteChapter: (Int) -> Unit,
+    onExportChapter: (Int, String) -> Unit,
+    onRebuildChapter: (Int) -> Unit,
     onDeleteBook: () -> Unit,
 ) {
     var expanded by remember { mutableStateOf(false) }
@@ -1401,6 +1508,33 @@ private fun OfflineAudioBookSection(
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                            IconButton(
+                                onClick = {
+                                    val chTitle = ch.chapterTitle.ifBlank {
+                                        "Chapter ${ch.chapterIndex + 1}"
+                                    }
+                                    onExportChapter(ch.chapterIndex, chTitle)
+                                },
+                                modifier = Modifier.size(32.dp),
+                            ) {
+                                Icon(
+                                    Icons.Rounded.Download,
+                                    contentDescription = stringResource(R.string.tts_export_audiobook),
+                                    tint = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.size(18.dp),
+                                )
+                            }
+                            IconButton(
+                                onClick = { onRebuildChapter(ch.chapterIndex) },
+                                modifier = Modifier.size(32.dp),
+                            ) {
+                                Icon(
+                                    Icons.Rounded.Refresh,
+                                    contentDescription = stringResource(R.string.tts_rebuild_chapter),
+                                    tint = MaterialTheme.colorScheme.secondary,
+                                    modifier = Modifier.size(18.dp),
                                 )
                             }
                             IconButton(

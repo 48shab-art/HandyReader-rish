@@ -15,6 +15,7 @@ data class GeminiVoiceOption(
     val displayName: String,
     val styleHint: String,
     val languageCode: String = "en-US",
+    val gender: String = "Neutral",
 )
 
 data class EdgeVoiceOption(
@@ -48,36 +49,36 @@ object TtsVoiceCatalog {
     )
 
     val geminiVoices: List<GeminiVoiceOption> = listOf(
-        GeminiVoiceOption("Zephyr", "Zephyr", "Bright & clear"),
-        GeminiVoiceOption("Puck", "Puck", "Upbeat & expressive"),
-        GeminiVoiceOption("Charon", "Charon", "Calm & informative"),
-        GeminiVoiceOption("Kore", "Kore", "Warm & steady"),
-        GeminiVoiceOption("Fenrir", "Fenrir", "Deep & excitable"),
-        GeminiVoiceOption("Leda", "Leda", "Soft & youthful"),
-        GeminiVoiceOption("Orus", "Orus", "Firm & composed"),
-        GeminiVoiceOption("Aoede", "Aoede", "Breezy & natural"),
-        GeminiVoiceOption("Callirrhoe", "Callirrhoe", "Smooth & easy-going"),
-        GeminiVoiceOption("Autonoe", "Autonoe", "Bright & articulate"),
-        GeminiVoiceOption("Enceladus", "Enceladus", "Breathy & gentle"),
-        GeminiVoiceOption("Iapetus", "Iapetus", "Clear & grounded"),
-        GeminiVoiceOption("Umbriel", "Umbriel", "Relaxed & easy-going"),
-        GeminiVoiceOption("Algieba", "Algieba", "Smooth & resonant"),
-        GeminiVoiceOption("Despina", "Despina", "Smooth & warm"),
-        GeminiVoiceOption("Erinome", "Erinome", "Clear & crisp"),
-        GeminiVoiceOption("Algenib", "Algenib", "Gravelly & rich"),
-        GeminiVoiceOption("Rasalgethi", "Rasalgethi", "Informative & poised"),
-        GeminiVoiceOption("Laomedeia", "Laomedeia", "Upbeat & lively"),
-        GeminiVoiceOption("Achernar", "Achernar", "Soft & gentle"),
-        GeminiVoiceOption("Alnilam", "Alnilam", "Firm & steady"),
-        GeminiVoiceOption("Schedar", "Schedar", "Even & balanced"),
-        GeminiVoiceOption("Gacrux", "Gacrux", "Mature & authoritative"),
-        GeminiVoiceOption("Pulcherrima", "Pulcherrima", "Forward & engaging"),
-        GeminiVoiceOption("Achird", "Achird", "Friendly & approachable"),
-        GeminiVoiceOption("Zubenelgenubi", "Zubenelgenubi", "Casual & conversational"),
-        GeminiVoiceOption("Vindemiatrix", "Vindemiatrix", "Gentle & thoughtful"),
-        GeminiVoiceOption("Sadachbia", "Sadachbia", "Lively & bright"),
-        GeminiVoiceOption("Sadaltager", "Sadaltager", "Knowledgeable & calm"),
-        GeminiVoiceOption("Sulafat", "Sulafat", "Warm & narrative"),
+        GeminiVoiceOption("Zephyr", "Zephyr", "Bright & clear", gender = "Female"),
+        GeminiVoiceOption("Puck", "Puck", "Upbeat & expressive", gender = "Male"),
+        GeminiVoiceOption("Charon", "Charon", "Calm & informative", gender = "Male"),
+        GeminiVoiceOption("Kore", "Kore", "Warm & steady", gender = "Female"),
+        GeminiVoiceOption("Fenrir", "Fenrir", "Deep & excitable", gender = "Male"),
+        GeminiVoiceOption("Leda", "Leda", "Soft & youthful", gender = "Female"),
+        GeminiVoiceOption("Orus", "Orus", "Firm & composed", gender = "Male"),
+        GeminiVoiceOption("Aoede", "Aoede", "Breezy & natural", gender = "Female"),
+        GeminiVoiceOption("Callirrhoe", "Callirrhoe", "Smooth & easy-going", gender = "Female"),
+        GeminiVoiceOption("Autonoe", "Autonoe", "Bright & articulate", gender = "Female"),
+        GeminiVoiceOption("Enceladus", "Enceladus", "Breathy & gentle", gender = "Male"),
+        GeminiVoiceOption("Iapetus", "Iapetus", "Clear & grounded", gender = "Male"),
+        GeminiVoiceOption("Umbriel", "Umbriel", "Relaxed & easy-going", gender = "Male"),
+        GeminiVoiceOption("Algieba", "Algieba", "Smooth & resonant", gender = "Male"),
+        GeminiVoiceOption("Despina", "Despina", "Smooth & warm", gender = "Female"),
+        GeminiVoiceOption("Erinome", "Erinome", "Clear & crisp", gender = "Female"),
+        GeminiVoiceOption("Algenib", "Algenib", "Gravelly & rich", gender = "Male"),
+        GeminiVoiceOption("Rasalgethi", "Rasalgethi", "Informative & poised", gender = "Male"),
+        GeminiVoiceOption("Laomedeia", "Laomedeia", "Upbeat & lively", gender = "Female"),
+        GeminiVoiceOption("Achernar", "Achernar", "Soft & gentle", gender = "Female"),
+        GeminiVoiceOption("Alnilam", "Alnilam", "Firm & steady", gender = "Male"),
+        GeminiVoiceOption("Schedar", "Schedar", "Even & balanced", gender = "Male"),
+        GeminiVoiceOption("Gacrux", "Gacrux", "Mature & authoritative", gender = "Female"),
+        GeminiVoiceOption("Pulcherrima", "Pulcherrima", "Forward & engaging", gender = "Female"),
+        GeminiVoiceOption("Achird", "Achird", "Friendly & approachable", gender = "Male"),
+        GeminiVoiceOption("Zubenelgenubi", "Zubenelgenubi", "Casual & conversational", gender = "Male"),
+        GeminiVoiceOption("Vindemiatrix", "Vindemiatrix", "Gentle & thoughtful", gender = "Female"),
+        GeminiVoiceOption("Sadachbia", "Sadachbia", "Lively & bright", gender = "Male"),
+        GeminiVoiceOption("Sadaltager", "Sadaltager", "Knowledgeable & calm", gender = "Male"),
+        GeminiVoiceOption("Sulafat", "Sulafat", "Warm & narrative", gender = "Female"),
     )
 
     private val _regionalGeminiVoices = MutableStateFlow<List<GeminiVoiceOption>>(emptyList())
@@ -231,6 +232,17 @@ object TtsVoiceCatalog {
             "Sulafat" -> "I'm Sulafat. Page after page glows warmly when a story is told with heart."
             else -> "Hello, I'm ${voice.displayName}, ready to narrate your next chapter."
         }
+    }
+
+    fun isMultilingualEdgeVoice(voiceShortName: String): Boolean {
+        return voiceShortName.contains("MultilingualNeural", ignoreCase = true)
+    }
+
+    fun isNonMultilingualEnglishEdgeVoice(voiceShortName: String): Boolean {
+        val opt = findEdgeVoice(voiceShortName)
+        val isEnglish = opt.locale.startsWith("en-", ignoreCase = true) ||
+            voiceShortName.startsWith("en-", ignoreCase = true)
+        return isEnglish && !isMultilingualEdgeVoice(voiceShortName)
     }
 
     fun sampleLineForEdgeVoice(voice: EdgeVoiceOption): String {

@@ -788,6 +788,7 @@ class TtsPlaybackService : MediaSessionService() {
                             devanagariHinglishAudio = config.devanagariHinglishAudio,
                             customPronunciationsJson = config.customPronunciationsJson,
                             audioPoolMaxMb = config.audioPoolMaxMb,
+                            highlightSyncOffsetMs = config.highlightSyncOffsetMs,
                         )
                     } else null
 

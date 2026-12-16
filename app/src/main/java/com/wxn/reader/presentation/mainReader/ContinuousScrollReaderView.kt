@@ -45,6 +45,7 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -509,6 +510,14 @@ fun ContinuousScrollContent(
 ) {
     val book by viewModel.book.collectAsStateWithLifecycle()
     val mergedPages by pageProvider.mergedPages.collectAsStateWithLifecycle()
+    val ttsState by viewModel.ttsState.collectAsStateWithLifecycle()
+    val ttsPrefs by viewModel.ttsPrefs.collectAsStateWithLifecycle()
+    val autoScrollEnabled = ttsPrefs?.autoScrollWithNarration ?: true
+    val isTtsPlaying = ttsState.ttsPlayerStatus == TtsPlaybackStatus.PLAYING
+
+    var autoScrollPausedByUser by remember { mutableStateOf(false) }
+    var isProgrammaticAutoScroll by remember { mutableStateOf(false) }
+    var lastManualScrollTimeMs by remember { mutableLongStateOf(0L) }
 
     // 当前可见的章节索引
     var currentVisibleChapter by remember { mutableIntStateOf(-1) }
@@ -582,14 +591,112 @@ fun ContinuousScrollContent(
                 && target.globalIndex >= 0
                 && target.globalIndex < pageProvider.getPageCount()
             ) {
-                Logger.d("ContinuousScrollContent: scrollToItem → ${target.globalIndex}")
+                val skipBecauseUserPausedTts = isTtsPlaying && (!autoScrollEnabled || autoScrollPausedByUser)
+                Logger.d("ContinuousScrollContent: scrollToItem → ${target.globalIndex} (skip=$skipBecauseUserPausedTts)")
                 try {
-                    lazyListState.scrollToItem(target.globalIndex)
-                    pageProvider.currentScrollGlobalIndex = target.globalIndex
+                    if (!skipBecauseUserPausedTts) {
+                        if (isTtsPlaying) {
+                            isProgrammaticAutoScroll = true
+                        }
+                        lazyListState.scrollToItem(target.globalIndex)
+                        pageProvider.currentScrollGlobalIndex = target.globalIndex
+                    }
                 } finally {
+                    isProgrammaticAutoScroll = false
                     pageProvider.clearPendingJump() //滚动完成后清除，恢复观察者正常工作
                 }
             }
+        }
+    }
+
+    // Pause auto-scroll temporarily if the user manually scrolls/drags so it never fights touch gestures
+    LaunchedEffect(lazyListState) {
+        snapshotFlow { lazyListState.isScrollInProgress }
+            .collect { inProgress ->
+                if (inProgress && !isProgrammaticAutoScroll && isTtsPlaying) {
+                    autoScrollPausedByUser = true
+                    lastManualScrollTimeMs = System.currentTimeMillis()
+                }
+            }
+    }
+
+    // Resume auto-scroll after 10s of no manual scroll, or immediately when TTS starts/resumes or toggle turns ON
+    LaunchedEffect(autoScrollPausedByUser, lastManualScrollTimeMs) {
+        if (autoScrollPausedByUser) {
+            delay(10_000L)
+            autoScrollPausedByUser = false
+        }
+    }
+    LaunchedEffect(isTtsPlaying, autoScrollEnabled) {
+        if (isTtsPlaying && autoScrollEnabled) {
+            autoScrollPausedByUser = false
+        }
+    }
+
+    // Smooth auto-scroll to keep the currently highlighted paragraph centered in the upper-middle viewport
+    LaunchedEffect(
+        ttsState.currentLocator,
+        isTtsPlaying,
+        autoScrollEnabled,
+        autoScrollPausedByUser,
+        mergedPages.size,
+    ) {
+        if (!isTtsPlaying || !autoScrollEnabled || autoScrollPausedByUser) return@LaunchedEffect
+        val locator = ttsState.currentLocator ?: return@LaunchedEffect
+        if (mergedPages.isEmpty()) return@LaunchedEffect
+
+        var targetItemIndex = -1
+        var targetLineTop = 0f
+        for (i in mergedPages.indices) {
+            val page = mergedPages[i]
+            if (page.chapterIndex != locator.chapterIndex) continue
+            val matchingLine = page.page.textLines.firstOrNull { line ->
+                line.paragraphIndex == locator.startParagraphIndex &&
+                    locator.startTextOffset >= line.charStartOffset &&
+                    locator.startTextOffset < line.charEndOffset
+            } ?: page.page.textLines.firstOrNull { line ->
+                line.paragraphIndex == locator.startParagraphIndex
+            }
+            if (matchingLine != null) {
+                targetItemIndex = i
+                targetLineTop = matchingLine.lineTop
+                break
+            }
+        }
+        if (targetItemIndex < 0) return@LaunchedEffect
+
+        val layoutInfo = lazyListState.layoutInfo
+        val viewportHeight = (layoutInfo.viewportEndOffset - layoutInfo.viewportStartOffset).coerceAtLeast(1)
+        val desiredViewportY = (viewportHeight * 0.30f).toInt()
+
+        val visibleItem = layoutInfo.visibleItemsInfo.firstOrNull { it.index == targetItemIndex }
+        if (visibleItem != null) {
+            val lineScreenY = visibleItem.offset + targetLineTop.toInt()
+            val minComfortY = (viewportHeight * 0.14f).toInt()
+            val maxComfortY = (viewportHeight * 0.48f).toInt()
+            if (lineScreenY in minComfortY..maxComfortY) {
+                return@LaunchedEffect
+            }
+        }
+
+        val rawScrollOffset = targetLineTop.toInt() - desiredViewportY
+        val (finalIndex, finalOffset) = if (rawScrollOffset >= 0) {
+            targetItemIndex to rawScrollOffset
+        } else if (targetItemIndex > 0) {
+            val prevHeight = layoutInfo.visibleItemsInfo
+                .firstOrNull { it.index == targetItemIndex - 1 }?.size
+                ?: mergedPages[targetItemIndex - 1].page.height.toInt().takeIf { it > 0 }
+                ?: viewportHeight
+            (targetItemIndex - 1) to (prevHeight + rawScrollOffset).coerceAtLeast(0)
+        } else {
+            0 to 0
+        }
+
+        isProgrammaticAutoScroll = true
+        try {
+            lazyListState.animateScrollToItem(index = finalIndex, scrollOffset = finalOffset)
+        } finally {
+            isProgrammaticAutoScroll = false
         }
     }
 

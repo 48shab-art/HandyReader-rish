@@ -298,8 +298,10 @@ class OfflineTtsDownloadWorker @AssistedInject constructor(
                 if (f.exists() && f.length() > 44L) 0L else ch.text.length.toLong()
             }
             var remainingChars = totalRemainingCharsInit
-            val bypassDevanagari = mode == OfflineTtsMode.OFFLINE_NEURAL_AI &&
-                TtsTextPreprocessor.isSingleLanguageEnglishSherpaModel(sherpaModelLocale, sherpaModelName)
+            val bypassDevanagari = (mode == OfflineTtsMode.OFFLINE_NEURAL_AI &&
+                TtsTextPreprocessor.isSingleLanguageEnglishSherpaModel(sherpaModelLocale, sherpaModelName)) ||
+                (mode == OfflineTtsMode.FAST_EDGE &&
+                    TtsVoiceCatalog.isNonMultilingualEnglishEdgeVoice(edgeVoice))
 
             for (chunk in chunks) {
                 if (isStopped) {
@@ -339,7 +341,7 @@ class OfflineTtsDownloadWorker @AssistedInject constructor(
                     val chunkStartWallMs = System.currentTimeMillis()
                     val synthesized = when (mode) {
                         OfflineTtsMode.HIGH_QUALITY_GEMINI -> {
-                            synthesizeGeminiChunkWithDualVoice(
+                            val geminiAudio = synthesizeGeminiChunkWithDualVoice(
                                 text = payloadText,
                                 apiKeys = geminiApiKeys,
                                 model = geminiModel,
@@ -351,7 +353,18 @@ class OfflineTtsDownloadWorker @AssistedInject constructor(
                                 chapterTitle = displayChapterTitle,
                                 completedSoFar = completedCount,
                                 totalChunks = chunks.size,
-                            ) to emptyList()
+                            )
+                            val refinedBoundaries = runCatching {
+                                GeminiTimingAligner.alignBoundaries(
+                                    chunk = chunk,
+                                    audio = geminiAudio,
+                                    context = applicationContext,
+                                    devanagariHinglishAudio = devanagariHinglish && !bypassDevanagari,
+                                    customPronunciationsJson = customPronunciations,
+                                    geminiApiKeys = geminiApiKeys,
+                                )
+                            }.getOrDefault(emptyList())
+                            geminiAudio to refinedBoundaries
                         }
                         OfflineTtsMode.FAST_EDGE -> {
                             synthesizeEdgeChunkWithDualVoice(

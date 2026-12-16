@@ -43,6 +43,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.CheckCircle
+import androidx.compose.material3.Switch
 import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Download
@@ -468,6 +469,8 @@ fun TtsPlayer(
                                 onFallbackPolicyChange = { policy -> viewModel.updateTtsFallbackPolicy(policy) },
                                 onPlayerButtonStyleChange = { style -> viewModel.updatePlayerButtonStyle(style) },
                                 onHighlightStyleChange = { style -> viewModel.updateTtsHighlightStyle(style) },
+                                onAutoScrollChange = { enabled -> viewModel.setAutoScrollWithNarration(enabled) },
+                                onHighlightSyncOffsetChange = { offset -> viewModel.setHighlightSyncOffsetSec(offset) },
                                 onSpeedChange = onSpeedChange,
                                 onPitchChange = onPitchChange,
                                 onPlayTimeChange = onPlayTimeChange,
@@ -990,6 +993,8 @@ private fun TtsSettingsCardContent(
     onFallbackPolicyChange: (TtsFallbackPolicy) -> Unit,
     onPlayerButtonStyleChange: (PlayerButtonStyle) -> Unit,
     onHighlightStyleChange: (TtsHighlightStyle) -> Unit,
+    onAutoScrollChange: (Boolean) -> Unit,
+    onHighlightSyncOffsetChange: (Float) -> Unit,
     onSpeedChange: (Float) -> Unit,
     onPitchChange: (Float) -> Unit,
     onPlayTimeChange: (Float) -> Unit,
@@ -1498,6 +1503,66 @@ private fun TtsSettingsCardContent(
                     }
                 }
             }
+
+            // Auto-Scroll with Narration toggle
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = stringResource(R.string.tts_auto_scroll_title),
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.onSurface,
+                    )
+                    Text(
+                        text = stringResource(R.string.tts_auto_scroll_desc),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                Switch(
+                    checked = ttsPrefs?.autoScrollWithNarration ?: true,
+                    onCheckedChange = onAutoScrollChange,
+                )
+            }
+
+            // Highlight Sync Offset slider (-2.0s to +2.0s)
+            val savedOffset = ttsPrefs?.highlightSyncOffsetSec ?: 0.0f
+            var syncOffsetPreview by remember(savedOffset) { mutableFloatStateOf(savedOffset) }
+            val displayOffset = round(syncOffsetPreview * 10f) / 10f
+            val offsetLabel = when {
+                displayOffset > 0.05f -> "+${String.format(java.util.Locale.US, "%.1fs", displayOffset)}"
+                displayOffset < -0.05f -> String.format(java.util.Locale.US, "%.1fs", displayOffset)
+                else -> "0.0s"
+            }
+            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        text = stringResource(R.string.tts_sync_offset_title),
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    Text(
+                        text = offsetLabel,
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.primary,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                }
+                Slider(
+                    value = syncOffsetPreview,
+                    onValueChange = { syncOffsetPreview = it },
+                    onValueChangeFinished = { onHighlightSyncOffsetChange(syncOffsetPreview) },
+                    valueRange = -2.0f..2.0f,
+                    steps = 39,
+                )
+            }
         }
     }
 }
@@ -1685,6 +1750,7 @@ private fun VoicePickerCardContent(
 ) {
     val maxPickerHeight = (LocalConfiguration.current.screenHeightDp * 0.62f).dp.coerceIn(280.dp, 480.dp)
     var edgeFilter by remember { mutableStateOf("All") }
+    var geminiGenderFilter by remember { mutableStateOf("All") }
 
     Column(
         modifier = Modifier
@@ -1726,7 +1792,31 @@ private fun VoicePickerCardContent(
             Spacer(modifier = Modifier.size(36.dp))
         }
 
-        if (activeEngine == TTSEngineType.EDGE_TTS) {
+        if (activeEngine == TTSEngineType.GEMINI) {
+            Spacer(modifier = Modifier.height(8.dp))
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                listOf(
+                    "All" to stringResource(R.string.tts_voice_filter_all),
+                    "Female" to stringResource(R.string.tts_voice_filter_female),
+                    "Male" to stringResource(R.string.tts_voice_filter_male),
+                ).forEach { (key, label) ->
+                    FilterChip(
+                        selected = geminiGenderFilter == key,
+                        onClick = { geminiGenderFilter = key },
+                        label = {
+                            Text(
+                                text = label,
+                                style = MaterialTheme.typography.labelSmall,
+                                maxLines = 1,
+                            )
+                        },
+                    )
+                }
+            }
+        } else if (activeEngine == TTSEngineType.EDGE_TTS) {
             Spacer(modifier = Modifier.height(8.dp))
             Row(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -1790,13 +1880,22 @@ private fun VoicePickerCardContent(
             verticalArrangement = Arrangement.spacedBy(6.dp),
         ) {
             if (activeEngine == TTSEngineType.GEMINI) {
-                items(geminiVoices, key = { it.id }) { voice ->
+                val filteredGemini = if (geminiGenderFilter == "All") {
+                    geminiVoices
+                } else {
+                    geminiVoices.filter { it.gender.equals(geminiGenderFilter, ignoreCase = true) }
+                }
+                items(filteredGemini, key = { it.id }) { voice ->
                     val isSelected = selectedGeminiVoice == voice.id
                     val previewKey = "gemini:${voice.id}"
-                    val subtitle = if (voice.languageCode != "en-US") {
-                        "${voice.languageCode} · ${voice.styleHint}"
-                    } else {
-                        voice.styleHint
+                    val subtitle = buildString {
+                        if (voice.gender != "Neutral") {
+                            append(voice.gender).append(" · ")
+                        }
+                        if (voice.languageCode != "en-US") {
+                            append(voice.languageCode).append(" · ")
+                        }
+                        append(voice.styleHint)
                     }
                     VoiceOptionRow(
                         title = voice.displayName,

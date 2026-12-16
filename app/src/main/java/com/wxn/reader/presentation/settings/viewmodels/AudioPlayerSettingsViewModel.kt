@@ -21,8 +21,11 @@ import com.wxn.reader.util.tts.TtsChunkCache
 import com.wxn.reader.util.tts.TtsTextPreprocessor
 import com.wxn.reader.util.tts.TtsVoiceCatalog
 import com.wxn.reader.util.tts.TtsVoicePreviewPlayer
+import com.wxn.reader.R
+import com.wxn.reader.util.tts.offline.AudiobookExporter
 import com.wxn.reader.util.tts.offline.OfflineDownloadedBookSummary
 import com.wxn.reader.util.tts.offline.OfflineTtsDownloadManager
+import com.wxn.reader.util.tts.offline.OfflineTtsRepository
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.SharingStarted
@@ -31,6 +34,7 @@ import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.firstOrNull
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import javax.inject.Inject
 
 data class DownloadedAudioBookItem(
@@ -44,6 +48,7 @@ class AudioPlayerSettingsViewModel @Inject constructor(
     private val ttsPreferencesUtil: TtsPreferencesUtil,
     private val geminiCredentialStore: GeminiTtsCredentialStore,
     private val offlineDownloadManager: OfflineTtsDownloadManager,
+    private val offlineTtsRepository: OfflineTtsRepository,
     private val chunkCache: TtsChunkCache,
     private val booksRepository: BooksRepository,
     private val voicePreviewPlayer: TtsVoicePreviewPlayer,
@@ -190,6 +195,15 @@ class AudioPlayerSettingsViewModel @Inject constructor(
         updatePrefs { it.copy(devanagariHinglishAudio = enabled) }
     }
 
+    fun updateAutoScrollWithNarration(enabled: Boolean) {
+        updatePrefs { it.copy(autoScrollWithNarration = enabled) }
+    }
+
+    fun updateHighlightSyncOffsetSec(offsetSec: Float) {
+        val clamped = (kotlin.math.round(offsetSec * 10f) / 10f).coerceIn(-2.0f, 2.0f)
+        updatePrefs { it.copy(highlightSyncOffsetSec = clamped) }
+    }
+
     fun addPronunciationRule(bookSpelling: String, spokenSpelling: String) {
         val book = bookSpelling.trim()
         val spoken = spokenSpelling.trim()
@@ -213,6 +227,60 @@ class AudioPlayerSettingsViewModel @Inject constructor(
     fun deleteOfflineChapter(bookId: Long, chapterIndex: Int) {
         viewModelScope.launch(Dispatchers.IO) {
             offlineDownloadManager.deleteChapter(bookId, chapterIndex)
+        }
+    }
+
+    fun rebuildOfflineChapter(bookId: Long, chapterIndex: Int) {
+        viewModelScope.launch(Dispatchers.IO) {
+            val engineType = ttsPreferencesUtil.ttsPreferencesFlow.firstOrNull()?.ttsEngineType
+                ?: TTSEngineType.EDGE_TTS
+            offlineDownloadManager.rebuildChapter(bookId, chapterIndex, engineType)
+            withContext(Dispatchers.Main) {
+                android.widget.Toast.makeText(
+                    getApplication(),
+                    getApplication<Application>().getString(R.string.tts_rebuild_chapter_started),
+                    android.widget.Toast.LENGTH_SHORT,
+                ).show()
+            }
+        }
+    }
+
+    fun exportOfflineChapterAudiobook(
+        bookId: Long,
+        chapterIndex: Int,
+        bookTitle: String,
+        bookAuthor: String,
+        chapterTitle: String,
+    ) {
+        viewModelScope.launch(Dispatchers.IO) {
+            withContext(Dispatchers.Main) {
+                android.widget.Toast.makeText(
+                    getApplication(),
+                    getApplication<Application>().getString(R.string.tts_exporting_audiobook),
+                    android.widget.Toast.LENGTH_SHORT,
+                ).show()
+            }
+            val result = AudiobookExporter.exportChapter(
+                context = getApplication(),
+                offlineRepo = offlineTtsRepository,
+                bookId = bookId,
+                chapterIndex = chapterIndex,
+                bookTitle = bookTitle,
+                bookAuthor = bookAuthor,
+                chapterTitle = chapterTitle,
+            )
+            withContext(Dispatchers.Main) {
+                val app = getApplication<Application>()
+                val msg = result.fold(
+                    onSuccess = { exported ->
+                        app.getString(R.string.tts_export_audiobook_success, exported.audioFileName)
+                    },
+                    onFailure = { err ->
+                        app.getString(R.string.tts_export_audiobook_failed, err.message ?: "Unknown error")
+                    },
+                )
+                android.widget.Toast.makeText(app, msg, android.widget.Toast.LENGTH_LONG).show()
+            }
         }
     }
 

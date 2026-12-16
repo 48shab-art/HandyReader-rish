@@ -3,6 +3,7 @@ package com.wxn.reader.util.tts.offline
 import android.content.Context
 import androidx.work.ExistingWorkPolicy
 import androidx.work.WorkManager
+import com.wxn.base.bean.TTSEngineType
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.flow.Flow
 import javax.inject.Inject
@@ -82,6 +83,22 @@ class OfflineTtsDownloadManager @Inject constructor(
     fun deleteChapter(bookId: Long, chapterIndex: Int) {
         cancelChapterDownload(bookId, chapterIndex)
         repository.deleteChapter(bookId, chapterIndex)
+    }
+
+    fun rebuildChapter(
+        bookId: Long,
+        chapterIndex: Int,
+        engineType: TTSEngineType,
+    ) {
+        if (bookId <= 0L || chapterIndex < 0) return
+        deleteChapter(bookId, chapterIndex)
+        val mode = when (engineType) {
+            TTSEngineType.GEMINI -> OfflineTtsMode.HIGH_QUALITY_GEMINI
+            TTSEngineType.OFFLINE_NEURAL_AI -> OfflineTtsMode.OFFLINE_NEURAL_AI
+            TTSEngineType.EDGE_TTS,
+            TTSEngineType.SYSTEM -> OfflineTtsMode.FAST_EDGE
+        }
+        downloadChapter(bookId, chapterIndex, mode)
     }
 
     fun deleteBook(bookId: Long) {

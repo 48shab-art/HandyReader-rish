@@ -1200,4 +1200,19 @@
     <string name="tts_pronunciation_book_hint">Book spelling</string>
     <string name="tts_pronunciation_spoken_hint">Spoken spelling</string>
     <string name="tts_pronunciation_add">Add Rule</string>
+    <string name="tts_auto_scroll_title">Auto-Scroll with Narration</string>
+    <string name="tts_auto_scroll_desc">Smoothly keep the highlighted paragraph centered while listening; pauses when you scroll manually</string>
+    <string name="tts_sync_offset_title">Highlight Sync Offset</string>
+    <string name="tts_sync_offset_desc">Fine-tune highlight timing (-2.0s earlier to +2.0s later)</string>
+    <string name="tts_voice_filter_all">All</string>
+    <string name="tts_voice_filter_female">Female</string>
+    <string name="tts_voice_filter_male">Male</string>
+    <string name="tts_export_audiobook">Export Audiobook</string>
+    <string name="tts_export_audiobook_desc">Save audio &amp; synced .lrc to Downloads/HandyReader/Audiobooks/</string>
+    <string name="tts_exporting_audiobook">Exporting audiobook…</string>
+    <string name="tts_export_audiobook_success">Exported to Downloads/HandyReader/Audiobooks/%1$s</string>
+    <string name="tts_export_audiobook_failed">Audiobook export failed: %1$s</string>
+    <string name="tts_rebuild_chapter">Rebuild Chapter</string>
+    <string name="tts_rebuild_chapter_desc">Wipe and re-render audio with current engine &amp; voice</string>
+    <string name="tts_rebuild_chapter_started">Rebuilding chapter audio…</string>
 </resources>

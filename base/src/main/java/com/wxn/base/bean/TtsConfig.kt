@@ -55,5 +55,6 @@ data class TtsConfig(
     val devanagariHinglishAudio: Boolean = false,
     val customPronunciationsJson: String = "",
     val audioPoolMaxMb: Int = 500,
+    val highlightSyncOffsetMs: Long = 0L,
 ) : Parcelable
 

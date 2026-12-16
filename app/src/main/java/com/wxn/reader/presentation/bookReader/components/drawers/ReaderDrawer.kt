@@ -36,6 +36,7 @@ import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -446,14 +447,37 @@ fun ChaptersPager(
     pendingDeleteChapter?.let { (targetChapter, sizeBytes) ->
         AlertDialog(
             onDismissRequest = { pendingDeleteChapter = null },
-            title = { Text(stringResource(R.string.tts_delete_offline_audio)) },
+            title = { Text(targetChapter.chapterName.ifBlank { stringResource(R.string.tts_delete_offline_audio) }) },
             text = {
-                Text(
-                    stringResource(
-                        R.string.tts_delete_offline_audio_desc,
-                        formatOfflineBytesCompact(sizeBytes),
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text(
+                        stringResource(
+                            R.string.tts_delete_offline_audio_desc,
+                            formatOfflineBytesCompact(sizeBytes),
+                        )
                     )
-                )
+                    FilledTonalButton(
+                        onClick = {
+                            viewModel.exportOfflineChapterAudiobook(
+                                targetChapter.chapterIndex,
+                                targetChapter.chapterName,
+                            )
+                            pendingDeleteChapter = null
+                        },
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Text(stringResource(R.string.tts_export_audiobook))
+                    }
+                    FilledTonalButton(
+                        onClick = {
+                            viewModel.rebuildOfflineChapter(targetChapter.chapterIndex)
+                            pendingDeleteChapter = null
+                        },
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Text(stringResource(R.string.tts_rebuild_chapter))
+                    }
+                }
             },
             confirmButton = {
                 TextButton(
