@@ -48,6 +48,7 @@ import com.wxn.reader.domain.repository.TTSModelsRepository
 import com.wxn.reader.domain.use_case.chapters.BookHelper
 import com.wxn.reader.util.tts.EdgeBoundary
 import com.wxn.reader.util.tts.EdgeTtsClient
+import com.wxn.reader.util.tts.GeminiTimingAligner
 import com.wxn.reader.util.tts.GeminiTtsClient
 import com.wxn.reader.util.tts.GeminiTtsCredentialStore
 import com.wxn.reader.util.tts.HinglishDialogueRouter
