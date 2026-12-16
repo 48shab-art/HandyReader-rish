@@ -11,8 +11,12 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.core.splashscreen.SplashScreen.Companion.installSplashScreen
+import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.WindowInsetsControllerCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.lifecycleScope
+import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import com.wxn.base.ui.BaseActivity
 import com.wxn.base.util.Logger
@@ -85,6 +89,22 @@ class MainActivity : BaseActivity() {
             val screen by viewModel.startDestination.collectAsStateWithLifecycle()
 
             val navController = rememberNavController()
+            val navBackStackEntry by navController.currentBackStackEntryAsState()
+            val currentRoute = navBackStackEntry?.destination?.route
+
+            // Ensure status bar is always visible on Home, Library, Mine, and all settings/sub-pages
+            LaunchedEffect(currentRoute) {
+                val isReaderRoute = currentRoute?.startsWith(Screens.MainReaderScreen.route) == true ||
+                    currentRoute?.startsWith(Screens.PdfReaderScreen.route) == true ||
+                    currentRoute?.startsWith(Screens.BookReaderScreen.route) == true
+                if (!isReaderRoute) {
+                    val controller = WindowCompat.getInsetsController(window, window.decorView)
+                    controller.systemBarsBehavior =
+                        WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+                    controller.show(WindowInsetsCompat.Type.statusBars())
+                    controller.show(WindowInsetsCompat.Type.navigationBars())
+                }
+            }
 
             LaunchedEffect(Unit) {
                 launch {

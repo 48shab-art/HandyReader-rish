@@ -50,6 +50,7 @@ class AudioPlayerSettingsViewModel @Inject constructor(
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), null)
 
     val geminiApiKey: StateFlow<String> = geminiCredentialStore.apiKeyFlow
+    val geminiApiKeys: StateFlow<List<String>> = geminiCredentialStore.apiKeysFlow
 
     val regionalGeminiVoices: StateFlow<List<GeminiVoiceOption>> = TtsVoiceCatalog.regionalGeminiVoicesFlow
     val playingPreviewVoiceId: StateFlow<String?> = voicePreviewPlayer.playingVoiceId
@@ -86,6 +87,18 @@ class AudioPlayerSettingsViewModel @Inject constructor(
     fun saveGeminiApiKey(key: String) {
         geminiCredentialStore.saveApiKey(key)
         refreshGeminiVoices(force = true)
+    }
+
+    fun addGeminiApiKey(key: String): Boolean {
+        val added = geminiCredentialStore.addApiKey(key)
+        if (added) {
+            refreshGeminiVoices(force = true)
+        }
+        return added
+    }
+
+    fun removeGeminiApiKey(key: String) {
+        geminiCredentialStore.removeApiKey(key)
     }
 
     fun refreshGeminiVoices(force: Boolean = false) {

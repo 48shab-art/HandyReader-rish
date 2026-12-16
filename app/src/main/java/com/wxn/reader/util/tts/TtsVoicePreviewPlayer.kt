@@ -32,8 +32,12 @@ class TtsVoicePreviewPlayer @Inject constructor(
 ) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val previewDir: File by lazy {
-        File(context.cacheDir, "tts_voice_previews").apply { mkdirs() }
+        // Store permanently in filesDir so Android cache trimming doesn't force re-synthesis and burn Gemini quota
+        File(context.filesDir, "tts_voice_previews").apply { mkdirs() }
     }
+
+    @Volatile
+    private var lastPreviewTapMs: Long = 0L
 
     private val _playingVoiceId = MutableStateFlow<String?>(null)
     val playingVoiceId: StateFlow<String?> = _playingVoiceId.asStateFlow()
@@ -72,6 +76,9 @@ class TtsVoicePreviewPlayer @Inject constructor(
             stop()
             return
         }
+        val now = System.currentTimeMillis()
+        if (now - lastPreviewTapMs < PREVIEW_DEBOUNCE_MS) return
+        lastPreviewTapMs = now
         stop()
         _previewError.value = null
         _loadingVoiceId.value = previewKey
@@ -85,20 +92,21 @@ class TtsVoicePreviewPlayer @Inject constructor(
                 } else {
                     null
                 } ?: run {
-                    val apiKey = geminiCredentialStore.getApiKey()
-                    if (apiKey.isBlank()) {
+                    val apiKeys = geminiCredentialStore.getApiKeys()
+                    if (apiKeys.isEmpty()) {
                         throw TtsSynthesisException(
                             userMessage = "Add a Gemini API key to preview Gemini voices.",
                             isApiKeyIssue = true,
                         )
                     }
                     val clipText = TtsVoiceCatalog.sampleLineForGeminiVoice(voice)
-                    val synthesized = GeminiTtsClient.synthesize(
+                    val synthesized = GeminiTtsClient.synthesizeWithRotation(
                         text = clipText,
-                        apiKey = apiKey,
+                        apiKeys = apiKeys,
                         model = model,
                         voice = voice.id,
                         stylePrompt = stylePrompt.trim(),
+                        alternateModel = true,
                     )
                     TtsChunkCache.writeWavFile(cacheFile, synthesized)
                     synthesized
@@ -128,6 +136,9 @@ class TtsVoicePreviewPlayer @Inject constructor(
             stop()
             return
         }
+        val now = System.currentTimeMillis()
+        if (now - lastPreviewTapMs < PREVIEW_DEBOUNCE_MS) return
+        lastPreviewTapMs = now
         stop()
         _previewError.value = null
         _loadingVoiceId.value = previewKey
@@ -250,4 +261,8 @@ class TtsVoicePreviewPlayer @Inject constructor(
             .digest(input.toByteArray(Charsets.UTF_8))
             .take(4)
             .joinToString("") { "%02x".format(it) }
+
+    companion object {
+        private const val PREVIEW_DEBOUNCE_MS = 1200L
+    }
 }

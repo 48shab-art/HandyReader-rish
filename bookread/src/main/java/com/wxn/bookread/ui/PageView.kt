@@ -520,6 +520,10 @@ class PageView : FrameLayout, IDataSource, PageCallback {
     }
 
     private var lastActionDown : Long = 0L
+    private var lastTtsTapTimeMs: Long = 0L
+    private var lastTtsTapChapter: Int = -1
+    private var lastTtsTapParagraph: Int = -1
+    private val ttsDoubleTapTimeoutMs: Long = 320L
     override fun detachAllViewsFromParent() {
         super.detachAllViewsFromParent()
         Logger.d("PageView::detachAllViewsFromParent")
@@ -704,10 +708,24 @@ class PageView : FrameLayout, IDataSource, PageCallback {
             return true
         }
 
-        // Tap-to-jump during active TTS playback: clicking any non-image text paragraph jumps TTS there
+        // Double-tap-to-jump during active TTS playback: single-tap in the center cleanly opens/closes Reader menus
         if (curPage != null && clickLine != null && !clickLine.isImage && !clickLine.isLine) {
-            if (dataProvider?.onTapParagraphForTts(curPage.chapterIndex, clickLine.paragraphIndex) == true) {
-                return true
+            val nowMs = System.currentTimeMillis()
+            val isDoubleTapSameParagraph =
+                (nowMs - lastTtsTapTimeMs) <= ttsDoubleTapTimeoutMs &&
+                    lastTtsTapChapter == curPage.chapterIndex &&
+                    lastTtsTapParagraph == clickLine.paragraphIndex
+            if (isDoubleTapSameParagraph) {
+                lastTtsTapTimeMs = 0L
+                lastTtsTapChapter = -1
+                lastTtsTapParagraph = -1
+                if (dataProvider?.onTapParagraphForTts(curPage.chapterIndex, clickLine.paragraphIndex) == true) {
+                    return true
+                }
+            } else {
+                lastTtsTapTimeMs = nowMs
+                lastTtsTapChapter = curPage.chapterIndex
+                lastTtsTapParagraph = clickLine.paragraphIndex
             }
         }
 

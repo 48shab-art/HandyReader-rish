@@ -1065,6 +1065,30 @@ private fun handleAnnotationTap(
     return false
 }
 
+private object TtsDoubleTapTracker {
+    private const val DOUBLE_TAP_TIMEOUT_MS = 320L
+    var lastTapTimeMs: Long = 0L
+    var lastChapterIndex: Int = -1
+    var lastParagraphIndex: Int = -1
+
+    fun registerAndCheckDoubleTap(chapterIndex: Int, paragraphIndex: Int): Boolean {
+        val now = System.currentTimeMillis()
+        val isDoubleTap = (now - lastTapTimeMs) <= DOUBLE_TAP_TIMEOUT_MS &&
+            lastChapterIndex == chapterIndex &&
+            lastParagraphIndex == paragraphIndex
+        if (isDoubleTap) {
+            lastTapTimeMs = 0L
+            lastChapterIndex = -1
+            lastParagraphIndex = -1
+            return true
+        }
+        lastTapTimeMs = now
+        lastChapterIndex = chapterIndex
+        lastParagraphIndex = paragraphIndex
+        return false
+    }
+}
+
 /****
  * 页面上的点击操作，已经排除了 长按，以及文本选择模式
  */
@@ -1087,11 +1111,14 @@ private fun handleTap(
         return
     }
 
+    // Double-tap paragraph to jump during active TTS playback; single-tap cleanly opens/closes Reader menus
     if (pageProvider.pageController.getSpeakBookStatus().speakingStatus != TtsPlaybackStatus.IDLE) {
         val hit = findTappedLineHit(offset, lazyListState, mergedPages)
         if (hit != null && !hit.line.isImage && !hit.line.isLine) {
-            if (viewModel.onReaderParagraphTappedForTts(hit.pageItem.page.chapterIndex, hit.line.paragraphIndex)) {
-                return
+            if (TtsDoubleTapTracker.registerAndCheckDoubleTap(hit.pageItem.page.chapterIndex, hit.line.paragraphIndex)) {
+                if (viewModel.onReaderParagraphTappedForTts(hit.pageItem.page.chapterIndex, hit.line.paragraphIndex)) {
+                    return
+                }
             }
         }
     }

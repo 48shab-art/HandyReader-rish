@@ -135,12 +135,21 @@ class OfflineTtsDownloadWorker @AssistedInject constructor(
                 )
             }
 
-            val chunks = TtsChunker.buildChunks(sentences)
+            val chunks = if (mode == OfflineTtsMode.HIGH_QUALITY_GEMINI) {
+                TtsChunker.buildChunks(
+                    sentences = sentences,
+                    targetMinChars = TtsChunker.GEMINI_TARGET_MIN_CHUNK_CHARS,
+                    targetMaxChars = TtsChunker.GEMINI_TARGET_MAX_CHUNK_CHARS,
+                )
+            } else {
+                TtsChunker.buildChunks(sentences)
+            }
             if (chunks.isEmpty()) {
                 return failWith(bookId, chapterIndex, notifId, displayChapterTitle, "Chapter has no speakable text.", clearTmp = true, tmpDir = tmpDir)
             }
 
-            val geminiApiKey = geminiTtsCredentialStore.getApiKey()
+            val geminiApiKeys = geminiTtsCredentialStore.getApiKeys()
+            val geminiApiKey = geminiApiKeys.firstOrNull().orEmpty()
             val geminiModel = ttsPrefs?.geminiModel ?: TtsPreferences.DEFAULT_GEMINI_MODEL
             val geminiVoice = ttsPrefs?.geminiVoice ?: TtsPreferences.DEFAULT_GEMINI_VOICE
             val geminiStyle = ttsPrefs?.geminiStylePrompt.orEmpty()
@@ -149,7 +158,7 @@ class OfflineTtsDownloadWorker @AssistedInject constructor(
             val dualVoiceEnabled = ttsPrefs?.dualVoiceHindiDialogue ?: false
             val hindiDialogueVoice = ttsPrefs?.hindiDialogueVoice ?: TtsPreferences.DEFAULT_HINDI_VOICE
 
-            if (mode == OfflineTtsMode.HIGH_QUALITY_GEMINI && geminiApiKey.isBlank()) {
+            if (mode == OfflineTtsMode.HIGH_QUALITY_GEMINI && geminiApiKeys.isEmpty()) {
                 return failWith(
                     bookId = bookId,
                     chapterIndex = chapterIndex,
@@ -242,7 +251,7 @@ class OfflineTtsDownloadWorker @AssistedInject constructor(
                         OfflineTtsMode.HIGH_QUALITY_GEMINI -> {
                             synthesizeGeminiChunkWithDualVoice(
                                 text = chunk.text,
-                                apiKey = geminiApiKey,
+                                apiKeys = geminiApiKeys,
                                 model = geminiModel,
                                 voice = geminiVoice,
                                 stylePrompt = geminiStyle,
@@ -261,7 +270,7 @@ class OfflineTtsDownloadWorker @AssistedInject constructor(
                                 edgeLocale = edgeVoiceOpt.locale,
                                 dualVoiceEnabled = dualVoiceEnabled,
                                 hindiDialogueVoice = hindiDialogueVoice,
-                                geminiApiKey = geminiApiKey,
+                                geminiApiKeys = geminiApiKeys,
                                 geminiModel = geminiModel,
                                 geminiStyle = geminiStyle,
                             )
@@ -326,6 +335,28 @@ class OfflineTtsDownloadWorker @AssistedInject constructor(
                 chapterCursorMs = chunkEndMs
                 val completed = chunk.chunkIndex + 1
                 val progress = completed.toFloat() / chunks.size.toFloat()
+
+                // Incrementally persist manifest.json after every completed chunk so progress never resets to 0%
+                val partialManifest = OfflineChapterManifest(
+                    bookId = bookId,
+                    chapterIndex = chapterIndex,
+                    chapterTitle = chapter.chapterName,
+                    mode = mode,
+                    engine = if (mode == OfflineTtsMode.HIGH_QUALITY_GEMINI) TTSEngineType.GEMINI.name else TTSEngineType.EDGE_TTS.name,
+                    model = if (mode == OfflineTtsMode.HIGH_QUALITY_GEMINI) geminiModel else "",
+                    voice = if (mode == OfflineTtsMode.HIGH_QUALITY_GEMINI) geminiVoice else edgeVoice,
+                    sampleRate = detectedSampleRate,
+                    channelCount = detectedChannels,
+                    totalDurationMs = chapterCursorMs,
+                    totalBytes = totalBytes,
+                    createdAtMs = System.currentTimeMillis(),
+                    chunks = manifestChunks.toList(),
+                    paragraphMappings = paragraphMappings.sortedWith(compareBy({ it.chunkIndex }, { it.paragraphIndex })),
+                )
+                runCatching {
+                    File(tmpDir, "manifest.json").writeText(partialManifest.toJsonString(), Charsets.UTF_8)
+                }
+
                 offlineRepo.updateState(
                     bookId,
                     chapterIndex,
@@ -390,7 +421,8 @@ class OfflineTtsDownloadWorker @AssistedInject constructor(
             postCompletionNotification(notifId, displayChapterTitle, savedSizeBytes)
             return Result.success()
         } catch (ce: CancellationException) {
-            tmpDir.deleteRecursively()
+            // Preserve completed chunk_*.wav and incremental manifest.json on worker stop/preemption
+            // so retries resume instead of resetting to 0%.
             runCatching { notificationManager.cancel(notifId) }
             if (!offlineRepo.isChapterDownloaded(bookId, chapterIndex)) {
                 offlineRepo.updateState(bookId, chapterIndex, OfflineChapterDownloadState.NotDownloaded)
@@ -412,7 +444,7 @@ class OfflineTtsDownloadWorker @AssistedInject constructor(
 
     private suspend fun synthesizeGeminiChunkWithDualVoice(
         text: String,
-        apiKey: String,
+        apiKeys: List<String>,
         model: String,
         voice: String,
         stylePrompt: String,
@@ -426,7 +458,7 @@ class OfflineTtsDownloadWorker @AssistedInject constructor(
         if (!dualVoiceEnabled) {
             return synthesizeGeminiWithRetry(
                 text = text,
-                apiKey = apiKey,
+                apiKeys = apiKeys,
                 model = model,
                 voice = voice,
                 stylePrompt = stylePrompt,
@@ -440,7 +472,7 @@ class OfflineTtsDownloadWorker @AssistedInject constructor(
         if (spans.none { it.isHindiDialogue }) {
             return synthesizeGeminiWithRetry(
                 text = text,
-                apiKey = apiKey,
+                apiKeys = apiKeys,
                 model = model,
                 voice = voice,
                 stylePrompt = stylePrompt,
@@ -458,7 +490,7 @@ class OfflineTtsDownloadWorker @AssistedInject constructor(
                     pcms.add(
                         synthesizeGeminiWithRetry(
                             text = span.text,
-                            apiKey = apiKey,
+                            apiKeys = apiKeys,
                             model = model,
                             voice = hindiDialogueVoice,
                             stylePrompt = stylePrompt,
@@ -477,7 +509,7 @@ class OfflineTtsDownloadWorker @AssistedInject constructor(
                 pcms.add(
                     synthesizeGeminiWithRetry(
                         text = span.text,
-                        apiKey = apiKey,
+                        apiKeys = apiKeys,
                         model = model,
                         voice = voice,
                         stylePrompt = stylePrompt,
@@ -498,7 +530,7 @@ class OfflineTtsDownloadWorker @AssistedInject constructor(
         edgeLocale: String,
         dualVoiceEnabled: Boolean,
         hindiDialogueVoice: String,
-        geminiApiKey: String,
+        geminiApiKeys: List<String>,
         geminiModel: String,
         geminiStyle: String,
     ): Pair<PcmAudio, List<EdgeBoundary>> {
@@ -515,14 +547,15 @@ class OfflineTtsDownloadWorker @AssistedInject constructor(
         for (span in spans) {
             if (span.isHindiDialogue) {
                 val hindiIsEdge = TtsVoiceCatalog.isEdgeVoiceId(hindiDialogueVoice)
-                if (!hindiIsEdge && geminiApiKey.isNotBlank()) {
+                if (!hindiIsEdge && geminiApiKeys.isNotEmpty()) {
                     pcms.add(
-                        GeminiTtsClient.synthesize(
+                        GeminiTtsClient.synthesizeWithRotation(
                             text = span.text,
-                            apiKey = geminiApiKey,
+                            apiKeys = geminiApiKeys,
                             model = geminiModel,
                             voice = hindiDialogueVoice,
                             stylePrompt = geminiStyle,
+                            alternateModel = true,
                         )
                     )
                 } else {
@@ -539,7 +572,7 @@ class OfflineTtsDownloadWorker @AssistedInject constructor(
 
     private suspend fun synthesizeGeminiWithRetry(
         text: String,
-        apiKey: String,
+        apiKeys: List<String>,
         model: String,
         voice: String,
         stylePrompt: String,
@@ -552,16 +585,26 @@ class OfflineTtsDownloadWorker @AssistedInject constructor(
         for (attempt in 0 until MAX_GEMINI_RETRIES) {
             if (isStopped) throw CancellationException("Offline TTS download cancelled")
             try {
-                return GeminiTtsClient.synthesize(
+                return GeminiTtsClient.synthesizeWithRotation(
                     text = text,
-                    apiKey = apiKey,
+                    apiKeys = apiKeys,
                     model = model,
                     voice = voice,
                     stylePrompt = stylePrompt,
+                    alternateModel = true,
+                    onStatus = { status ->
+                        postProgressNotification(
+                            notifId = notifId,
+                            chapterTitle = "$chapterTitle · $status",
+                            completed = completedSoFar,
+                            total = totalChunks,
+                            indeterminate = false,
+                        )
+                    },
                 )
             } catch (e: TtsSynthesisException) {
                 lastError = e
-                if (e.isApiKeyIssue || attempt >= MAX_GEMINI_RETRIES - 1) {
+                if (e.isApiKeyIssue || e.isDailyQuotaExhausted || attempt >= MAX_GEMINI_RETRIES - 1) {
                     throw e
                 }
                 val is429 = e.httpStatusCode == 429
@@ -569,21 +612,32 @@ class OfflineTtsDownloadWorker @AssistedInject constructor(
                     throw e
                 }
                 if (is429) {
-                    // Adaptively slow down subsequent chunk requests when hitting 429 rate limits
                     adaptiveGeminiPaceMs = (adaptiveGeminiPaceMs * 3L / 2L).coerceIn(GEMINI_INITIAL_PACE_MS, GEMINI_MAX_PACE_MS)
                 }
-                val backoffMs = (e.retryAfterMs ?: (5000L * (1 shl minOf(attempt, 4))))
-                    .coerceIn(3000L, 60_000L)
-                val waitSec = (backoffMs / 1000L).coerceAtLeast(1L)
-                Logger.w("OfflineTtsDownloadWorker Gemini retry #${attempt + 1} in ${backoffMs}ms (http=${e.httpStatusCode})")
-                postProgressNotification(
-                    notifId = notifId,
-                    chapterTitle = "$chapterTitle · Cooldown ${waitSec}s",
-                    completed = completedSoFar,
-                    total = totalChunks,
-                    indeterminate = false,
-                )
-                delay(backoffMs)
+                // Respect Retry-After header or use adaptive 25-65s cooldown on HTTP 429
+                val fallbackWaitMs = if (is429) {
+                    (25_000L + attempt * 15_000L).coerceAtMost(65_000L)
+                } else {
+                    (5_000L * (attempt + 1)).coerceAtMost(30_000L)
+                }
+                val backoffMs = (e.retryAfterMs ?: fallbackWaitMs).coerceIn(5_000L, 65_000L)
+                Logger.w("OfflineTtsDownloadWorker Gemini retry #${attempt + 1} in ${backoffMs}ms (http=${e.httpStatusCode}): ${e.userMessage}")
+
+                var remainingMs = backoffMs
+                while (remainingMs > 0L) {
+                    if (isStopped) throw CancellationException("Offline TTS download cancelled")
+                    val waitSec = ((remainingMs + 999L) / 1000L).coerceAtLeast(1L)
+                    postProgressNotification(
+                        notifId = notifId,
+                        chapterTitle = "$chapterTitle · Cooldown: retrying in ${waitSec}s",
+                        completed = completedSoFar,
+                        total = totalChunks,
+                        indeterminate = false,
+                    )
+                    val step = minOf(5_000L, remainingMs)
+                    delay(step)
+                    remainingMs -= step
+                }
             }
         }
         throw lastError ?: TtsSynthesisException("Gemini synthesis failed.")

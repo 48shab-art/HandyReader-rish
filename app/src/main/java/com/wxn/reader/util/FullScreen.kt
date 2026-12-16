@@ -33,8 +33,10 @@ object FullScreenManager {
         activeCount--
         if (activeCount <= 0) {
             activeCount = 0
-            // 仅在最后请求为 show 时才恢复，避免隐藏态下 cleanup 误 show 造成闪烁。
-            if (lastShowSystemBars) {
+            if (activeReadPageCount <= 0) {
+                windowInsetsController.show(WindowInsetsCompat.Type.statusBars())
+                windowInsetsController.show(WindowInsetsCompat.Type.navigationBars())
+            } else if (lastShowSystemBars) {
                 windowInsetsController.show(WindowInsetsCompat.Type.systemBars())
             }
         }
@@ -81,9 +83,11 @@ fun SetFullScreen(context: Context, showSystemBars: Boolean) {
         windowInsetsController.isAppearanceLightNavigationBars = isLightBars
 
         if (showSystemBars) {
-            windowInsetsController.show(WindowInsetsCompat.Type.systemBars())
+            windowInsetsController.show(WindowInsetsCompat.Type.statusBars())
+            windowInsetsController.show(WindowInsetsCompat.Type.navigationBars())
         } else {
-            windowInsetsController.hide(WindowInsetsCompat.Type.systemBars())
+            windowInsetsController.hide(WindowInsetsCompat.Type.statusBars())
+            windowInsetsController.hide(WindowInsetsCompat.Type.navigationBars())
         }
     }
 }

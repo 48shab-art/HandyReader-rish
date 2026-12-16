@@ -149,6 +149,7 @@ fun AudioEnginesVoicesScreen(
     val navController = LocalNavController.current
     val ttsPrefs by viewModel.ttsPreferences.collectAsStateWithLifecycle()
     val savedApiKey by viewModel.geminiApiKey.collectAsStateWithLifecycle()
+    val savedApiKeys by viewModel.geminiApiKeys.collectAsStateWithLifecycle()
     val regionalGeminiVoices by viewModel.regionalGeminiVoices.collectAsStateWithLifecycle()
     val playingPreviewId by viewModel.playingPreviewVoiceId.collectAsStateWithLifecycle()
     val loadingPreviewId by viewModel.loadingPreviewVoiceId.collectAsStateWithLifecycle()
@@ -160,13 +161,8 @@ fun AudioEnginesVoicesScreen(
         }
     }
 
-    var apiKeyDraft by remember { mutableStateOf(savedApiKey) }
+    var apiKeyDraft by remember { mutableStateOf("") }
     var showApiKey by remember { mutableStateOf(false) }
-    LaunchedEffect(savedApiKey) {
-        if (savedApiKey != apiKeyDraft && apiKeyDraft.isBlank()) {
-            apiKeyDraft = savedApiKey
-        }
-    }
 
     var stylePromptDraft by remember { mutableStateOf(ttsPrefs?.geminiStylePrompt.orEmpty()) }
     LaunchedEffect(ttsPrefs?.geminiStylePrompt) {
@@ -267,27 +263,94 @@ fun AudioEnginesVoicesScreen(
                         }
                     }
 
-                    OutlinedTextField(
-                        value = apiKeyDraft,
-                        onValueChange = {
-                            apiKeyDraft = it
-                            viewModel.saveGeminiApiKey(it)
-                        },
-                        label = { Text(stringResource(R.string.tts_gemini_api_key_label)) },
-                        placeholder = { Text(stringResource(R.string.tts_gemini_api_key_placeholder)) },
-                        singleLine = true,
-                        visualTransformation = if (showApiKey) VisualTransformation.None else PasswordVisualTransformation(),
-                        trailingIcon = {
-                            IconButton(onClick = { showApiKey = !showApiKey }) {
-                                Icon(
-                                    imageVector = if (showApiKey) Icons.Outlined.VisibilityOff else Icons.Outlined.Visibility,
-                                    contentDescription = null,
-                                )
+                    // Multi-key pool (up to 5 Gemini API keys with automatic rotation on HTTP 429)
+                    if (savedApiKeys.isNotEmpty()) {
+                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Text(
+                                text = "Saved API keys (${savedApiKeys.size}/${com.wxn.reader.util.tts.GeminiTtsCredentialStore.MAX_KEYS}) · auto-rotates on 429",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                            savedApiKeys.forEachIndexed { idx, storedKey ->
+                                Surface(
+                                    shape = RoundedCornerShape(12.dp),
+                                    color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                                    modifier = Modifier.fillMaxWidth(),
+                                ) {
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(horizontal = 12.dp, vertical = 6.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                    ) {
+                                        Text(
+                                            text = "Key ${idx + 1}: ${com.wxn.reader.util.tts.GeminiTtsCredentialStore.maskKey(storedKey)}",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            fontWeight = FontWeight.Medium,
+                                            modifier = Modifier.weight(1f),
+                                        )
+                                        IconButton(
+                                            onClick = { viewModel.removeGeminiApiKey(storedKey) },
+                                            modifier = Modifier.size(28.dp),
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Outlined.DeleteOutline,
+                                                contentDescription = "Remove key",
+                                                modifier = Modifier.size(16.dp),
+                                            )
+                                        }
+                                    }
+                                }
                             }
-                        },
-                        shape = RoundedCornerShape(16.dp),
+                        }
+                    }
+
+                    Row(
                         modifier = Modifier.fillMaxWidth(),
-                    )
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        OutlinedTextField(
+                            value = apiKeyDraft,
+                            onValueChange = { apiKeyDraft = it },
+                            label = {
+                                Text(
+                                    if (savedApiKeys.isEmpty()) {
+                                        stringResource(R.string.tts_gemini_api_key_label)
+                                    } else {
+                                        "Add backup Gemini API key"
+                                    }
+                                )
+                            },
+                            placeholder = { Text(stringResource(R.string.tts_gemini_api_key_placeholder)) },
+                            singleLine = true,
+                            visualTransformation = if (showApiKey) VisualTransformation.None else PasswordVisualTransformation(),
+                            trailingIcon = {
+                                IconButton(onClick = { showApiKey = !showApiKey }) {
+                                    Icon(
+                                        imageVector = if (showApiKey) Icons.Outlined.VisibilityOff else Icons.Outlined.Visibility,
+                                        contentDescription = null,
+                                    )
+                                }
+                            },
+                            shape = RoundedCornerShape(16.dp),
+                            modifier = Modifier.weight(1f),
+                        )
+                        FilledTonalButton(
+                            onClick = {
+                                val trimmed = apiKeyDraft.trim()
+                                if (trimmed.isNotEmpty() && viewModel.addGeminiApiKey(trimmed)) {
+                                    apiKeyDraft = ""
+                                }
+                            },
+                            enabled = apiKeyDraft.trim().isNotEmpty() &&
+                                savedApiKeys.size < com.wxn.reader.util.tts.GeminiTtsCredentialStore.MAX_KEYS &&
+                                !savedApiKeys.contains(apiKeyDraft.trim()),
+                        ) {
+                            Text("Add")
+                        }
+                    }
 
                     Text(
                         text = stringResource(R.string.tts_gemini_model_label),

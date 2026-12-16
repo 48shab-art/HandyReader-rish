@@ -784,6 +784,7 @@ class TtsPlaybackService : MediaSessionService() {
                             fallbackPolicy = config.fallbackPolicy,
                             dualVoiceHindiDialogue = config.dualVoiceHindiDialogue,
                             hindiDialogueVoice = config.hindiDialogueVoice,
+                            geminiApiKeys = config.geminiApiKeys,
                         )
                     } else null
 

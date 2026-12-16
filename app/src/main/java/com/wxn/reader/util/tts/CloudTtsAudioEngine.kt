@@ -31,9 +31,10 @@ import kotlin.math.roundToInt
 /**
  * Unified cloud & offline-cached TTS playback engine for Gemini 3.8 TTS and Microsoft Edge TTS.
  *
- * - Batches paragraphs into ~1,200-1,800 char chunks (~1.5-2 min).
+ * - Batches paragraphs into ~1,200-1,800 char chunks (~1.5-2 min) for Edge TTS or ~4,500-5,500
+ *   char chunks (~4.5-6 min) for Gemini 3.8 TTS so chapters need only 2-3 API calls.
  * - Checks OfflineTtsRepository, in-memory lookahead cache, and TtsChunkCache disk cache before network synthesis.
- * - Pre-fetches the next 1-2 chunks and persists them to disk by (bookId, chapterIndex, chunkIndex, engine, voice).
+ * - Uses lazy 1-chunk prefetch triggered only after the active chunk passes ~70% playback.
  * - Supports exact resume (chunkIndex, paragraphIndex, currentPositionMs) across pauses and errors.
  * - Drives live paragraph highlighting via Edge sentence boundaries or proportional char timing for Gemini.
  * - Enforces 3-way fallback policy: STRICT_LOCK, AUTO_SWITCH_EDGE, OFFLINE_SYSTEM_ONLY.
@@ -56,7 +57,15 @@ class CloudTtsAudioEngine(
         val fallbackPolicy: TtsFallbackPolicy = TtsFallbackPolicy.AUTO_SWITCH_EDGE,
         val dualVoiceHindiDialogue: Boolean = false,
         val hindiDialogueVoice: String = "hi-IN-SwaraNeural",
-    )
+        val geminiApiKeys: List<String> = emptyList(),
+    ) {
+        fun resolvedGeminiApiKeys(): List<String> {
+            val pool = geminiApiKeys.map { it.trim() }.filter { it.isNotEmpty() }.distinct()
+            if (pool.isNotEmpty()) return pool
+            val single = geminiApiKey.trim()
+            return if (single.isNotEmpty()) listOf(single) else emptyList()
+        }
+    }
 
     interface Listener {
         fun onCheckTimer(): Boolean
@@ -144,6 +153,9 @@ class CloudTtsAudioEngine(
     @Volatile
     private var edgeFallbackChunksRemaining: Int = 0
 
+    @Volatile
+    private var lazyPrefetchedForChunk: Int = -1
+
     private var lastResumePersistMs: Long = 0L
     private var playJob: Job? = null
     private var waitingChapterDeferred: CompletableDeferred<Boolean>? = null
@@ -178,7 +190,16 @@ class CloudTtsAudioEngine(
         resumeChunkIndex: Int? = null,
         resumePositionMs: Long = 0L,
     ) {
-        val newChunks = TtsChunker.buildChunks(sentences)
+        val isGemini = currentConfig?.engineType == TTSEngineType.GEMINI
+        val newChunks = if (isGemini) {
+            TtsChunker.buildChunks(
+                sentences = sentences,
+                targetMinChars = TtsChunker.GEMINI_TARGET_MIN_CHUNK_CHARS,
+                targetMaxChars = TtsChunker.GEMINI_TARGET_MAX_CHUNK_CHARS,
+            )
+        } else {
+            TtsChunker.buildChunks(sentences)
+        }
         val targetChunkIdx = if (resumeChunkIndex != null && resumeChunkIndex in newChunks.indices) {
             resumeChunkIndex
         } else {
@@ -187,6 +208,7 @@ class CloudTtsAudioEngine(
 
         clearPrefetchCache()
         observedChunkDurationsMs.clear()
+        lazyPrefetchedForChunk = -1
         chunks = newChunks
         currentChunkIndex = targetChunkIdx
         pendingResumeOffsetMs = if (resumeChunkIndex != null && resumeChunkIndex in newChunks.indices) {
@@ -203,9 +225,7 @@ class CloudTtsAudioEngine(
         waitingChapterDeferred?.complete(newChunks.isNotEmpty())
         waitingChapterDeferred = null
 
-        if (isPlayingFlag && newChunks.isNotEmpty()) {
-            triggerLookaheadPrefetch(targetChunkIdx)
-        }
+        // Eager prefetch on Play is disabled; next chunk is lazily prefetched at ~70% playback.
         emitProgressSnapshot(forcePersist = false)
     }
 
@@ -228,7 +248,7 @@ class CloudTtsAudioEngine(
             }
         }
         if (config.engineType == TTSEngineType.GEMINI &&
-            config.geminiApiKey.isBlank() &&
+            config.resolvedGeminiApiKeys().isEmpty() &&
             !isCurrentChapterDownloadedOffline()
         ) {
             isPlayingFlag = false
@@ -551,8 +571,8 @@ class CloudTtsAudioEngine(
             }
 
             val currentDeferred = getOrStartPrefetch(idx, isPrefetch = false)
-            triggerLookaheadPrefetch(idx)
-            evictCacheOutsideWindow(minIdx = idx, maxIdx = idx + 3)
+            lazyPrefetchedForChunk = -1
+            evictCacheOutsideWindow(minIdx = idx, maxIdx = idx + 1)
 
             val synthesizedResult = try {
                 currentDeferred.await()
@@ -716,6 +736,15 @@ class CloudTtsAudioEngine(
             val playedMs = ((totalPlayedFrames * 1000L) / audio.sampleRate).coerceIn(0L, chunkDurationMs)
             currentChunkPositionMs = playedMs
 
+            // Lazy 1-chunk prefetch only after the active chunk passes ~70% playback
+            if (chunkDurationMs > 0L &&
+                playedMs >= (chunkDurationMs * LAZY_PREFETCH_THRESHOLD).toLong() &&
+                lazyPrefetchedForChunk != chunk.chunkIndex
+            ) {
+                lazyPrefetchedForChunk = chunk.chunkIndex
+                triggerLazyNextChunkPrefetch(chunk.chunkIndex)
+            }
+
             val activeSeg = timings.lastOrNull { playedMs >= it.startMs } ?: timings.firstOrNull()
             if (activeSeg != null) {
                 currentSentenceIndex = activeSeg.sentenceIndex
@@ -788,17 +817,14 @@ class CloudTtsAudioEngine(
         return scope.isActive && isPlayingFlag
     }
 
-    private fun triggerLookaheadPrefetch(currentIdx: Int) {
+    private fun triggerLazyNextChunkPrefetch(currentIdx: Int) {
         val cfg = currentConfig ?: return
         if (cfg.fallbackPolicy == TtsFallbackPolicy.OFFLINE_SYSTEM_ONLY) return
         val inCooldown = cfg.engineType == TTSEngineType.GEMINI && geminiCooldownUntilMs > System.currentTimeMillis()
         if (inCooldown) return
-        val lookaheadCount = 2
-        for (offset in 1..lookaheadCount) {
-            val nextIdx = currentIdx + offset
-            if (nextIdx in chunks.indices) {
-                getOrStartPrefetch(nextIdx, isPrefetch = true)
-            }
+        val nextIdx = currentIdx + 1
+        if (nextIdx in chunks.indices) {
+            getOrStartPrefetch(nextIdx, isPrefetch = true)
         }
     }
 
@@ -904,24 +930,35 @@ class CloudTtsAudioEngine(
             val waitMs = geminiCooldownUntilMs - System.currentTimeMillis()
             if (waitMs > 0L) {
                 if (isPrefetch && config.fallbackPolicy == TtsFallbackPolicy.STRICT_LOCK) {
+                    val waitSec = ((waitMs + 999L) / 1000L).coerceAtLeast(1L)
                     throw TtsSynthesisException(
-                        userMessage = "Gemini fetcher cooling down after 429.",
+                        userMessage = "Cooldown: retrying in ${waitSec}s",
                         httpStatusCode = 429,
                     )
                 }
-                delay(waitMs)
+                var remainingMs = waitMs
+                while (remainingMs > 0L && scope.isActive && isPlayingFlag) {
+                    val sec = ((remainingMs + 999L) / 1000L).coerceAtLeast(1L)
+                    listener?.onNonBlockingNotice("Cooldown: retrying in ${sec}s")
+                    val step = minOf(1000L, remainingMs)
+                    delay(step)
+                    remainingMs -= step
+                }
             }
 
             try {
+                val keys = config.resolvedGeminiApiKeys()
                 val audio = if (config.dualVoiceHindiDialogue) {
                     synthesizeDualVoiceGeminiChunk(chunk.text, config)
                 } else {
-                    GeminiTtsClient.synthesize(
+                    GeminiTtsClient.synthesizeWithRotation(
                         text = chunk.text,
-                        apiKey = config.geminiApiKey,
+                        apiKeys = keys,
                         model = config.geminiModel,
                         voice = config.geminiVoice,
                         stylePrompt = config.geminiStylePrompt,
+                        alternateModel = true,
+                        onStatus = { status -> listener?.onNonBlockingNotice(status) },
                     )
                 }
                 consecutive429Count = 0
@@ -948,17 +985,26 @@ class CloudTtsAudioEngine(
                     throw e
                 }
 
+                if (e.isDailyQuotaExhausted) {
+                    listener?.onNonBlockingNotice("Daily quota reached")
+                    if (config.fallbackPolicy == TtsFallbackPolicy.AUTO_SWITCH_EDGE && !isPrefetch) {
+                        edgeFallbackChunksRemaining = 1
+                        return synthesizeEdgeAndCache(chunk, config)
+                    }
+                    throw e
+                }
+
                 consecutive429Count++
                 val backoffMs = e.retryAfterMs
-                    ?: (2000L * (1 shl minOf(consecutive429Count - 1, 4))).coerceAtMost(30_000L)
+                    ?: (25_000L * minOf(consecutive429Count, 2)).coerceAtMost(65_000L)
                 geminiCooldownUntilMs = System.currentTimeMillis() + backoffMs
 
                 when (config.fallbackPolicy) {
                     TtsFallbackPolicy.STRICT_LOCK -> {
-                        val backoffSec = (backoffMs / 1000L).coerceAtLeast(1L)
-                        listener?.onNonBlockingNotice("Gemini rate limit (429) — fetcher paused for ${backoffSec}s")
+                        val backoffSec = ((backoffMs + 999L) / 1000L).coerceAtLeast(1L)
+                        listener?.onNonBlockingNotice("Cooldown: retrying in ${backoffSec}s")
                         if (!isPrefetch && attempt < maxAttempts - 1) {
-                            Logger.w("Gemini 429 under STRICT_LOCK; pausing fetcher ${backoffMs}ms (attempt ${attempt + 1}/$maxAttempts)")
+                            Logger.w("Gemini 429 under STRICT_LOCK; cooling down ${backoffMs}ms (attempt ${attempt + 1}/$maxAttempts)")
                             continue
                         }
                         throw e
@@ -969,7 +1015,7 @@ class CloudTtsAudioEngine(
                         }
                         // Silent 2-chunk Edge fallback (this chunk + next chunk), then auto-recover to Gemini
                         edgeFallbackChunksRemaining = 1
-                        listener?.onNonBlockingNotice("Gemini rate limit (429) — using Edge TTS for 1-2 chunks")
+                        listener?.onNonBlockingNotice("Cooldown: retrying in ${((backoffMs + 999L) / 1000L).coerceAtLeast(1L)}s · using Edge TTS meanwhile")
                         return synthesizeEdgeAndCache(chunk, config)
                     }
                     TtsFallbackPolicy.OFFLINE_SYSTEM_ONLY -> throw e
@@ -1085,14 +1131,17 @@ class CloudTtsAudioEngine(
         text: String,
         config: Config,
     ): PcmAudio {
+        val keys = config.resolvedGeminiApiKeys()
         val spans = HinglishDialogueRouter.splitForDualVoice(text)
         if (spans.none { it.isHindiDialogue }) {
-            return GeminiTtsClient.synthesize(
+            return GeminiTtsClient.synthesizeWithRotation(
                 text = text,
-                apiKey = config.geminiApiKey,
+                apiKeys = keys,
                 model = config.geminiModel,
                 voice = config.geminiVoice,
                 stylePrompt = config.geminiStylePrompt,
+                alternateModel = true,
+                onStatus = { status -> listener?.onNonBlockingNotice(status) },
             )
         }
         val pcms = ArrayList<PcmAudio>(spans.size)
@@ -1101,12 +1150,14 @@ class CloudTtsAudioEngine(
                 pcms.add(synthesizeHindiSpanAudio(span.text, config))
             } else {
                 pcms.add(
-                    GeminiTtsClient.synthesize(
+                    GeminiTtsClient.synthesizeWithRotation(
                         text = span.text,
-                        apiKey = config.geminiApiKey,
+                        apiKeys = keys,
                         model = config.geminiModel,
                         voice = config.geminiVoice,
                         stylePrompt = config.geminiStylePrompt,
+                        alternateModel = true,
+                        onStatus = { status -> listener?.onNonBlockingNotice(status) },
                     )
                 )
             }
@@ -1153,13 +1204,16 @@ class CloudTtsAudioEngine(
     ): PcmAudio {
         val targetVoice = config.hindiDialogueVoice.ifBlank { "hi-IN-SwaraNeural" }
         val isEdge = TtsVoiceCatalog.isEdgeVoiceId(targetVoice)
-        if (!isEdge && config.geminiApiKey.isNotBlank()) {
-            return GeminiTtsClient.synthesize(
+        val keys = config.resolvedGeminiApiKeys()
+        if (!isEdge && keys.isNotEmpty()) {
+            return GeminiTtsClient.synthesizeWithRotation(
                 text = text,
-                apiKey = config.geminiApiKey,
+                apiKeys = keys,
                 model = config.geminiModel,
                 voice = targetVoice,
                 stylePrompt = config.geminiStylePrompt,
+                alternateModel = true,
+                onStatus = { status -> listener?.onNonBlockingNotice(status) },
             )
         }
         val edgeOption = TtsVoiceCatalog.edgeVoices.find { it.shortName == targetVoice }
@@ -1429,5 +1483,6 @@ class CloudTtsAudioEngine(
 
     companion object {
         private const val DEFAULT_MS_PER_CHAR = 66.7
+        private const val LAZY_PREFETCH_THRESHOLD = 0.70f
     }
 }

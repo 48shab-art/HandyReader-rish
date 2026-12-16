@@ -4513,6 +4513,7 @@ class MainReadViewModel @Inject constructor(
             fallbackPolicy = ttsPref?.fallbackPolicy ?: TtsFallbackPolicy.AUTO_SWITCH_EDGE,
             dualVoiceHindiDialogue = ttsPref?.dualVoiceHindiDialogue ?: false,
             hindiDialogueVoice = ttsPref?.hindiDialogueVoice ?: TtsPreferences.DEFAULT_HINDI_VOICE,
+            geminiApiKeys = geminiTtsCredentialStore.getApiKeys(),
         )
     }
 

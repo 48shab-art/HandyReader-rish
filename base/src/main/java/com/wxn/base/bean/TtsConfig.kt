@@ -51,5 +51,6 @@ data class TtsConfig(
     val fallbackPolicy: TtsFallbackPolicy = TtsFallbackPolicy.AUTO_SWITCH_EDGE,
     val dualVoiceHindiDialogue: Boolean = false,
     val hindiDialogueVoice: String = "hi-IN-SwaraNeural",
+    val geminiApiKeys: List<String> = emptyList(),
 ) : Parcelable
 

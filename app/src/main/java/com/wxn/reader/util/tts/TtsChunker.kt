@@ -32,13 +32,17 @@ data class SegmentTiming(
 
 /**
  * Deterministic paragraph-batching chunker shared by streaming playback and offline chapter
- * downloading. Batches whole paragraphs into ~1,200-1,800 character chunks (~1.5-2 min) while
- * tracking exact segment offsets for live paragraph highlighting and tap-to-jump sync.
+ * downloading. Batches whole paragraphs into ~1,200-1,800 character chunks (~1.5-2 min) for Edge
+ * TTS and ~4,500-5,500 character chunks (~4.5-6 min) for Gemini 3.8 TTS while tracking exact
+ * segment offsets for live paragraph highlighting and tap-to-jump sync.
  */
 object TtsChunker {
 
     const val TARGET_MIN_CHUNK_CHARS = 1200
     const val TARGET_MAX_CHUNK_CHARS = 1800
+
+    const val GEMINI_TARGET_MIN_CHUNK_CHARS = 4500
+    const val GEMINI_TARGET_MAX_CHUNK_CHARS = 5500
 
     private data class IndexedSentence(
         val index: Int,
@@ -53,8 +57,14 @@ object TtsChunker {
         val totalCharCount: Int,
     )
 
-    fun buildChunks(sentences: List<SpeakSentence>): List<SpeakChunk> {
+    fun buildChunks(
+        sentences: List<SpeakSentence>,
+        targetMinChars: Int = TARGET_MIN_CHUNK_CHARS,
+        targetMaxChars: Int = TARGET_MAX_CHUNK_CHARS,
+    ): List<SpeakChunk> {
         if (sentences.isEmpty()) return emptyList()
+        val minChunkChars = targetMinChars.coerceAtLeast(200)
+        val maxChunkChars = targetMaxChars.coerceAtLeast(minChunkChars)
 
         val paragraphBlocks = ArrayList<ParagraphBlock>()
         var currentItems = ArrayList<IndexedSentence>()
@@ -189,26 +199,26 @@ object TtsChunker {
         }
 
         for (block in paragraphBlocks) {
-            if (block.totalCharCount > TARGET_MAX_CHUNK_CHARS) {
-                // Flush what we have if it already meets the target minimum or cannot fit part of the long paragraph
-                if (pendingChars >= TARGET_MIN_CHUNK_CHARS || pendingChars > 0) {
+            if (block.totalCharCount > maxChunkChars) {
+                // Flush what we have if it already has content so paragraphs remain clean boundaries
+                if (pendingChars >= minChunkChars || pendingChars > 0) {
                     flushChunk()
                 }
                 for (item in block.items) {
                     val addLen = item.trimmedText.length + if (pendingSentences.isEmpty()) 0 else 1
-                    if (pendingSentences.isNotEmpty() && pendingChars + addLen > TARGET_MAX_CHUNK_CHARS) {
+                    if (pendingSentences.isNotEmpty() && pendingChars + addLen > maxChunkChars) {
                         flushChunk()
                     }
                     pendingSentences.add(item)
                     pendingChars += if (pendingSentences.size == 1) item.trimmedText.length else (1 + item.trimmedText.length)
                 }
-                if (pendingChars >= TARGET_MIN_CHUNK_CHARS) {
+                if (pendingChars >= minChunkChars) {
                     flushChunk()
                 }
             } else {
                 val separator = if (pendingSentences.isEmpty()) 0 else 1
                 val projected = pendingChars + separator + block.totalCharCount
-                if (pendingSentences.isNotEmpty() && projected > TARGET_MAX_CHUNK_CHARS) {
+                if (pendingSentences.isNotEmpty() && projected > maxChunkChars) {
                     flushChunk()
                 }
                 for (item in block.items) {
@@ -216,7 +226,7 @@ object TtsChunker {
                     pendingSentences.add(item)
                     pendingChars += itemSep + item.trimmedText.length
                 }
-                if (pendingChars >= TARGET_MIN_CHUNK_CHARS) {
+                if (pendingChars >= minChunkChars) {
                     flushChunk()
                 }
             }
