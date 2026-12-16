@@ -766,7 +766,7 @@ class TtsNavigator(
             val isEnglishSherpa = activeEngineTypeCode == TTSEngineType.OFFLINE_NEURAL_AI.engineCode &&
                 TtsTextPreprocessor.isSingleLanguageEnglishSherpaModel(
                     lastEngineConfig?.language?.toLanguageTag(),
-                    lastEngineConfig?.engineModel,
+                    lastEngineConfig?.modelConfig?.engineModel,
                 )
             if (!isEnglishSherpa) {
                 val keys = GeminiTtsCredentialStore(context).getApiKeys()

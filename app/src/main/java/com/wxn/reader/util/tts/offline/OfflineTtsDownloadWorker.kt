@@ -1031,6 +1031,11 @@ class OfflineTtsDownloadWorker @AssistedInject constructor(
         runCatching { notificationManager.notify(notifId, notif) }
     }
 
+    private fun sha256Short(raw: String): String {
+        val bytes = MessageDigest.getInstance("SHA-256").digest(raw.trim().toByteArray(Charsets.UTF_8))
+        return bytes.take(6).joinToString("") { "%02x".format(it) }
+    }
+
     private fun buildResumeSignature(
         mode: OfflineTtsMode,
         model: String,
