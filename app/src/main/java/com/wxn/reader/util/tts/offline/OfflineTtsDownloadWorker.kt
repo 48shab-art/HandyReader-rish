@@ -41,8 +41,10 @@ import com.wxn.bookread.data.model.preference.TtsPreferences
 import com.wxn.bookread.data.source.local.TtsPreferencesUtil
 import com.wxn.reader.R
 import com.wxn.reader.data.source.local.AppPreferencesUtil
+import com.wxn.reader.domain.model.TTSModelData
 import com.wxn.reader.domain.repository.BooksRepository
 import com.wxn.reader.domain.repository.ChaptersRepository
+import com.wxn.reader.domain.repository.TTSModelsRepository
 import com.wxn.reader.domain.use_case.chapters.BookHelper
 import com.wxn.reader.util.tts.EdgeBoundary
 import com.wxn.reader.util.tts.EdgeTtsClient
@@ -55,7 +57,6 @@ import com.wxn.reader.util.tts.TtsChunker
 import com.wxn.reader.util.tts.TtsSynthesisException
 import com.wxn.reader.util.tts.TtsTextPreprocessor
 import com.wxn.reader.util.tts.TtsVoiceCatalog
-import com.wxn.reader.util.tts.repository.TTSModelsRepository
 import dagger.assisted.Assisted
 import dagger.assisted.AssistedInject
 import kotlinx.coroutines.CancellationException
@@ -591,7 +592,7 @@ class OfflineTtsDownloadWorker @AssistedInject constructor(
         }
     }
 
-    private fun createOfflineSherpaTts(modelData: com.wxn.reader.util.tts.data.TTSModelData): OfflineTts? {
+    private fun createOfflineSherpaTts(modelData: TTSModelData): OfflineTts? {
         return runCatching {
             val modelDirName = "${modelData.type}-${modelData.locale}-${modelData.name}"
             var engineModelDir = File(PathUtil.getDownloadDir(applicationContext, DownloadFileType.TTS_MODEL), modelDirName)
