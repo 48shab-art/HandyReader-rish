@@ -1189,4 +1189,15 @@
     <string name="tts_download_notif_progress">Chunk %1$d of %2$d (%3$d%%)</string>
     <string name="tts_download_notif_done">Offline chapter ready (%1$s)</string>
     <string name="tts_download_notif_failed">Download failed: %1$s</string>
+    <string name="tts_download_offline_neural">Offline Neural (On-Device)</string>
+    <string name="tts_download_offline_neural_desc">Local sherpa-onnx CPU render · zero network or API usage</string>
+    <string name="audio_pool_limit_label">Auto-Cache Pool Limit</string>
+    <string name="audio_pool_limit_desc">Max storage for unpinned live-cached chapters; downloaded chapters stay pinned</string>
+    <string name="tts_devanagari_hinglish_title">Devanagari Hinglish Audio</string>
+    <string name="tts_devanagari_hinglish_desc">Convert Romanized Hindi words to Devanagari in TTS payload only (keeps screen text untouched; bypassed on English-only sherpa-onnx)</string>
+    <string name="tts_custom_pronunciation_title">Custom Pronunciation List</string>
+    <string name="tts_custom_pronunciation_desc">Replace Book Spelling with Spoken Spelling before all TTS engines</string>
+    <string name="tts_pronunciation_book_hint">Book spelling</string>
+    <string name="tts_pronunciation_spoken_hint">Spoken spelling</string>
+    <string name="tts_pronunciation_add">Add Rule</string>
 </resources>

@@ -97,6 +97,7 @@ import com.wxn.reader.presentation.sharedComponents.BookCover
 import com.wxn.reader.presentation.sharedComponents.ExpressiveSubPageScaffold
 import com.wxn.reader.util.tts.EdgeVoiceOption
 import com.wxn.reader.util.tts.GeminiVoiceOption
+import com.wxn.reader.util.tts.TtsTextPreprocessor
 import com.wxn.reader.util.tts.TtsVoiceCatalog
 import com.wxn.reader.util.tts.offline.OfflineTtsMode
 
@@ -693,6 +694,119 @@ fun AudioEnginesVoicesScreen(
                 }
             }
         }
+
+        // Devanagari Hinglish Audio pre-pass & Custom Pronunciation List
+        item {
+            var bookSpellingInput by remember { mutableStateOf("") }
+            var spokenSpellingInput by remember { mutableStateOf("") }
+            val pronunciationRules = remember(prefs.customPronunciationsJson) {
+                TtsTextPreprocessor.parsePronunciations(prefs.customPronunciationsJson)
+            }
+            AudioSettingsCard(title = stringResource(R.string.tts_custom_pronunciation_title)) {
+                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = stringResource(R.string.tts_devanagari_hinglish_title),
+                                style = MaterialTheme.typography.bodyLarge,
+                                fontWeight = FontWeight.Medium,
+                            )
+                            Text(
+                                text = stringResource(R.string.tts_devanagari_hinglish_desc),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                        Switch(
+                            checked = prefs.devanagariHinglishAudio,
+                            onCheckedChange = { viewModel.updateDevanagariHinglishAudio(it) },
+                        )
+                    }
+
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f))
+
+                    Text(
+                        text = stringResource(R.string.tts_custom_pronunciation_desc),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        OutlinedTextField(
+                            value = bookSpellingInput,
+                            onValueChange = { bookSpellingInput = it },
+                            placeholder = { Text(stringResource(R.string.tts_pronunciation_book_hint)) },
+                            singleLine = true,
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier.weight(1f),
+                        )
+                        OutlinedTextField(
+                            value = spokenSpellingInput,
+                            onValueChange = { spokenSpellingInput = it },
+                            placeholder = { Text(stringResource(R.string.tts_pronunciation_spoken_hint)) },
+                            singleLine = true,
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier.weight(1f),
+                        )
+                    }
+                    Button(
+                        onClick = {
+                            viewModel.addPronunciationRule(bookSpellingInput, spokenSpellingInput)
+                            bookSpellingInput = ""
+                            spokenSpellingInput = ""
+                        },
+                        enabled = bookSpellingInput.isNotBlank() && spokenSpellingInput.isNotBlank(),
+                        shape = RoundedCornerShape(12.dp),
+                    ) {
+                        Icon(Icons.Rounded.Add, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text(stringResource(R.string.tts_pronunciation_add))
+                    }
+                    if (pronunciationRules.isNotEmpty()) {
+                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            pronunciationRules.forEach { rule ->
+                                Surface(
+                                    shape = RoundedCornerShape(12.dp),
+                                    color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                                    modifier = Modifier.fillMaxWidth(),
+                                ) {
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(horizontal = 12.dp, vertical = 8.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                    ) {
+                                        Text(
+                                            text = "${rule.bookSpelling}  →  ${rule.spokenSpelling}",
+                                            style = MaterialTheme.typography.bodyMedium,
+                                            modifier = Modifier.weight(1f),
+                                        )
+                                        IconButton(
+                                            onClick = { viewModel.removePronunciationRule(rule) },
+                                            modifier = Modifier.size(28.dp),
+                                        ) {
+                                            Icon(
+                                                Icons.Outlined.DeleteOutline,
+                                                contentDescription = null,
+                                                modifier = Modifier.size(18.dp),
+                                                tint = MaterialTheme.colorScheme.error,
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
     }
 }
 
@@ -838,6 +952,39 @@ fun AudioPlayerHighlightsScreen(
                                     )
                                 }
                             }
+                        }
+                    }
+                }
+            }
+        }
+
+        item {
+            val poolLimitOptions = remember {
+                listOf(
+                    250 to "250 MB",
+                    500 to "500 MB",
+                    1024 to "1 GB",
+                    2048 to "2 GB",
+                    0 to "Unlimited",
+                )
+            }
+            AudioSettingsCard(title = stringResource(R.string.audio_pool_limit_label)) {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        text = stringResource(R.string.audio_pool_limit_desc),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        poolLimitOptions.forEach { (limitMb, label) ->
+                            FilterChip(
+                                selected = prefs.audioPoolMaxMb == limitMb,
+                                onClick = { viewModel.updateAudioPoolMaxMb(limitMb) },
+                                label = { Text(label) },
+                            )
                         }
                     }
                 }
@@ -1221,10 +1368,10 @@ private fun OfflineAudioBookSection(
                 verticalArrangement = Arrangement.spacedBy(6.dp),
             ) {
                 item.summary.chapters.forEach { ch ->
-                    val modeLabel = if (ch.mode == OfflineTtsMode.HIGH_QUALITY_GEMINI) {
-                        stringResource(R.string.tts_engine_gemini)
-                    } else {
-                        stringResource(R.string.tts_engine_edge)
+                    val modeLabel = when (ch.mode) {
+                        OfflineTtsMode.HIGH_QUALITY_GEMINI -> stringResource(R.string.tts_engine_gemini)
+                        OfflineTtsMode.OFFLINE_NEURAL_AI -> stringResource(R.string.tts_download_offline_neural)
+                        OfflineTtsMode.FAST_EDGE -> stringResource(R.string.tts_engine_edge)
                     }
                     Surface(
                         shape = RoundedCornerShape(12.dp),

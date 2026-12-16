@@ -16,9 +16,11 @@ import org.json.JSONObject
 import java.io.IOException
 import java.time.ZonedDateTime
 import java.time.format.DateTimeFormatter
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.delay
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
 
@@ -42,9 +44,14 @@ object GeminiTtsClient {
 
     private val jsonMediaType = "application/json; charset=utf-8".toMediaType()
     private val keyCursor = java.util.concurrent.atomic.AtomicInteger(0)
+    private val lastKeyRequestAtMs = ConcurrentHashMap<String, Long>()
+    private val keyCooldownUntilMs = ConcurrentHashMap<String, Long>()
 
     const val MODEL_FLASH = "gemini-3.8-flash-tts"
     const val MODEL_FLASH_LITE = "gemini-3.8-flash-lite-tts"
+    const val MIN_KEY_SPACING_MS = 22_000L
+    const val MAX_RETRIES_PER_CHUNK = 2
+    private const val DEFAULT_429_COOLDOWN_MS = 25_000L
 
     private val client: OkHttpClient by lazy {
         OkHttpClient.Builder()
@@ -88,22 +95,56 @@ object GeminiTtsClient {
         val startIdx = (keyCursor.getAndIncrement() and 0x7FFFFFFF) % cleanedKeys.size
         val orderedKeys = List(cleanedKeys.size) { i -> cleanedKeys[(startIdx + i) % cleanedKeys.size] }
 
+        val now = System.currentTimeMillis()
+        val availableKeys = orderedKeys.filter { (keyCooldownUntilMs[it] ?: 0L) <= now }
+        if (availableKeys.isEmpty()) {
+            val minWaitMs = orderedKeys.minOf { ((keyCooldownUntilMs[it] ?: now) - now).coerceAtLeast(1_000L) }
+            val waitSec = ((minWaitMs + 999L) / 1000L).coerceAtLeast(1L)
+            throw TtsSynthesisException(
+                userMessage = "Gemini rate limit (429) — all keys cooling down (${waitSec}s).",
+                httpStatusCode = 429,
+                retryAfterMs = minWaitMs,
+            )
+        }
+
+        // Prefer keys that have already cleared the 22s minimum spacing window
+        val readyNow = availableKeys.filter {
+            (now - (lastKeyRequestAtMs[it] ?: 0L)) >= MIN_KEY_SPACING_MS
+        }
+        val coolingSpacing = availableKeys.filterNot { it in readyNow }
+        val prioritizedKeys = readyNow + coolingSpacing
+
         var lastError: TtsSynthesisException? = null
         var saw429 = false
         var all429Daily = true
-        var attemptCount = 0
+        var retriesUsed = 0
 
         for (candidateModel in models) {
-            for (candidateKey in orderedKeys) {
-                attemptCount++
+            for (candidateKey in prioritizedKeys) {
+                val curNow = System.currentTimeMillis()
+                val cooldownUntil = keyCooldownUntilMs[candidateKey] ?: 0L
+                if (cooldownUntil > curNow) continue
+
+                val lastReq = lastKeyRequestAtMs[candidateKey] ?: 0L
+                val elapsed = curNow - lastReq
+                if (lastReq > 0L && elapsed < MIN_KEY_SPACING_MS) {
+                    val waitMs = MIN_KEY_SPACING_MS - elapsed
+                    val waitSec = ((waitMs + 999L) / 1000L).coerceAtLeast(1L)
+                    onStatus?.invoke("Gemini spacing (${waitSec}s)…")
+                    delay(waitMs)
+                }
+
+                lastKeyRequestAtMs[candidateKey] = System.currentTimeMillis()
                 try {
-                    return synthesize(
+                    val audio = synthesize(
                         text = text,
                         apiKey = candidateKey,
                         model = candidateModel,
                         voice = voice,
                         stylePrompt = stylePrompt,
                     )
+                    keyCooldownUntilMs.remove(candidateKey)
+                    return audio
                 } catch (ce: CancellationException) {
                     throw ce
                 } catch (e: TtsSynthesisException) {
@@ -118,14 +159,19 @@ object GeminiTtsClient {
                         if (!e.isDailyQuotaExhausted) {
                             all429Daily = false
                         }
+                        val cooldownMs = (e.retryAfterMs ?: DEFAULT_429_COOLDOWN_MS)
+                            .coerceAtLeast(MIN_KEY_SPACING_MS)
+                        keyCooldownUntilMs[candidateKey] = System.currentTimeMillis() + cooldownMs
                     }
-                    val totalCandidates = models.size * orderedKeys.size
-                    if (attemptCount < totalCandidates) {
-                        val masked = GeminiTtsCredentialStore.maskKey(candidateKey)
-                        val reason = if (is429) "HTTP 429" else "HTTP ${e.httpStatusCode ?: "key"}"
-                        Logger.w("GeminiTtsClient rotating from $candidateModel/$masked ($reason)")
-                        onStatus?.invoke("Rotating key/model after $reason…")
+                    retriesUsed++
+                    if (retriesUsed > MAX_RETRIES_PER_CHUNK) {
+                        Logger.w("GeminiTtsClient reached max $MAX_RETRIES_PER_CHUNK retries on chunk; stopping cleanly.")
+                        throw lastError
                     }
+                    val masked = GeminiTtsCredentialStore.maskKey(candidateKey)
+                    val reason = if (is429) "HTTP 429" else "HTTP ${e.httpStatusCode ?: "key"}"
+                    Logger.w("GeminiTtsClient rotating from $candidateModel/$masked ($reason, retry $retriesUsed/$MAX_RETRIES_PER_CHUNK)")
+                    onStatus?.invoke("Rotating key/model after $reason…")
                 }
             }
         }

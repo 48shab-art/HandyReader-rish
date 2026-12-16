@@ -52,5 +52,8 @@ data class TtsConfig(
     val dualVoiceHindiDialogue: Boolean = false,
     val hindiDialogueVoice: String = "hi-IN-SwaraNeural",
     val geminiApiKeys: List<String> = emptyList(),
+    val devanagariHinglishAudio: Boolean = false,
+    val customPronunciationsJson: String = "",
+    val audioPoolMaxMb: Int = 500,
 ) : Parcelable
 

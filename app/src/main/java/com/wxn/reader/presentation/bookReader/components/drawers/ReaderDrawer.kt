@@ -539,13 +539,31 @@ fun ChapterItem(
                     )
                 } else if (downloadState is OfflineChapterDownloadState.Downloading) {
                     Text(
-                        text = stringResource(
-                            R.string.tts_downloading_chapter_pct,
-                            (downloadState.progress * 100f).toInt().coerceIn(0, 100),
-                        ),
+                        text = buildString {
+                            append(
+                                stringResource(
+                                    R.string.tts_downloading_chapter_pct,
+                                    (downloadState.progress * 100f).toInt().coerceIn(0, 100),
+                                )
+                            )
+                            downloadState.etaSeconds?.let { eta ->
+                                if (eta > 0L) {
+                                    val mins = eta / 60L
+                                    val secs = eta % 60L
+                                    append(if (mins > 0L) " · ~${mins}m ${secs}s" else " · ~${secs}s")
+                                }
+                            }
+                        },
                         maxLines = 1,
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.primary,
+                    )
+                } else if (downloadState is OfflineChapterDownloadState.Partial) {
+                    Text(
+                        text = "${(downloadState.progress * 100f).toInt().coerceIn(1, 99)}% cached",
+                        maxLines = 1,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.72f),
                     )
                 }
             }
@@ -585,6 +603,23 @@ fun ChapterItem(
                             tint = MaterialTheme.colorScheme.error,
                             modifier = Modifier.size(19.dp),
                         )
+                    }
+                    is OfflineChapterDownloadState.Partial -> {
+                        Box(contentAlignment = Alignment.Center) {
+                            CircularProgressIndicator(
+                                progress = { downloadState.progress.coerceIn(0.05f, 0.99f) },
+                                modifier = Modifier.size(24.dp),
+                                strokeWidth = 1.8.dp,
+                                color = MaterialTheme.colorScheme.primary.copy(alpha = 0.55f),
+                                trackColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
+                            )
+                            Icon(
+                                imageVector = Icons.Rounded.Download,
+                                contentDescription = stringResource(R.string.tts_download_chapter),
+                                tint = MaterialTheme.colorScheme.primary.copy(alpha = 0.85f),
+                                modifier = Modifier.size(14.dp),
+                            )
+                        }
                     }
                     is OfflineChapterDownloadState.NotDownloaded -> {
                         Icon(

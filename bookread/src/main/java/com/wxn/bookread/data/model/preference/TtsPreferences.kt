@@ -31,11 +31,15 @@ data class TtsPreferences constructor(
     val nowPlayingSheetDefaultMode: NowPlayingSheetDefaultMode = NowPlayingSheetDefaultMode.COVER,
     val nowPlayingLastSheetMode: String = "COVER",
     val autoGenerateEditorialCovers: Boolean = true,
+    val audioPoolMaxMb: Int = DEFAULT_AUDIO_POOL_MAX_MB,
+    val devanagariHinglishAudio: Boolean = false,
+    val customPronunciationsJson: String = "",
 ) {
     companion object {
         const val DEFAULT_GEMINI_MODEL = "gemini-3.8-flash-tts"
         const val DEFAULT_GEMINI_VOICE = "Kore"
         const val DEFAULT_EDGE_VOICE = "en-US-AriaNeural"
         const val DEFAULT_HINDI_VOICE = "hi-IN-SwaraNeural"
+        const val DEFAULT_AUDIO_POOL_MAX_MB = 500
     }
 }

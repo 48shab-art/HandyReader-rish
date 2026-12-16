@@ -5,7 +5,8 @@ import org.json.JSONObject
 
 enum class OfflineTtsMode {
     HIGH_QUALITY_GEMINI,
-    FAST_EDGE;
+    FAST_EDGE,
+    OFFLINE_NEURAL_AI;
 
     companion object {
         fun fromString(value: String?): OfflineTtsMode {
@@ -16,11 +17,18 @@ enum class OfflineTtsMode {
 
 sealed class OfflineChapterDownloadState {
     data object NotDownloaded : OfflineChapterDownloadState()
+    data class Partial(
+        val cachedChunks: Int,
+        val totalChunks: Int,
+        val progress: Float,
+        val sizeBytes: Long,
+    ) : OfflineChapterDownloadState()
     data object Queued : OfflineChapterDownloadState()
     data class Downloading(
         val completedChunks: Int,
         val totalChunks: Int,
         val progress: Float,
+        val etaSeconds: Long? = null,
     ) : OfflineChapterDownloadState()
 
     data class Downloaded(
@@ -35,6 +43,19 @@ sealed class OfflineChapterDownloadState {
     ) : OfflineChapterDownloadState()
 }
 
+data class ManifestWordTiming(
+    val offsetMs: Long,
+    val durationMs: Long,
+    val text: String,
+)
+
+data class ManifestSentenceTiming(
+    val sentenceIndex: Int,
+    val paragraphIndex: Int,
+    val startMs: Long,
+    val endMs: Long,
+)
+
 data class ManifestChunk(
     val chunkIndex: Int,
     val fileName: String,
@@ -46,6 +67,8 @@ data class ManifestChunk(
     val firstParagraphIndex: Int,
     val lastParagraphIndex: Int,
     val textLength: Int,
+    val wordTimings: List<ManifestWordTiming> = emptyList(),
+    val sentenceTimings: List<ManifestSentenceTiming> = emptyList(),
 )
 
 data class ManifestParagraphMapping(
@@ -74,6 +97,8 @@ data class OfflineChapterManifest(
     val createdAtMs: Long,
     val chunks: List<ManifestChunk>,
     val paragraphMappings: List<ManifestParagraphMapping>,
+    val pinned: Boolean = true,
+    val totalChunksInChapter: Int = chunks.size,
 ) {
     fun toJsonString(): String {
         val chunkArray = JSONArray()
@@ -90,6 +115,33 @@ data class OfflineChapterManifest(
                     put("firstParagraphIndex", c.firstParagraphIndex)
                     put("lastParagraphIndex", c.lastParagraphIndex)
                     put("textLength", c.textLength)
+                    if (c.wordTimings.isNotEmpty()) {
+                        val wtArr = JSONArray()
+                        for (wt in c.wordTimings) {
+                            wtArr.put(
+                                JSONObject().apply {
+                                    put("offsetMs", wt.offsetMs)
+                                    put("durationMs", wt.durationMs)
+                                    put("text", wt.text)
+                                }
+                            )
+                        }
+                        put("wordTimings", wtArr)
+                    }
+                    if (c.sentenceTimings.isNotEmpty()) {
+                        val stArr = JSONArray()
+                        for (st in c.sentenceTimings) {
+                            stArr.put(
+                                JSONObject().apply {
+                                    put("sentenceIndex", st.sentenceIndex)
+                                    put("paragraphIndex", st.paragraphIndex)
+                                    put("startMs", st.startMs)
+                                    put("endMs", st.endMs)
+                                }
+                            )
+                        }
+                        put("sentenceTimings", stArr)
+                    }
                 }
             )
         }
@@ -111,7 +163,7 @@ data class OfflineChapterManifest(
         }
 
         return JSONObject().apply {
-            put("version", 1)
+            put("version", 2)
             put("bookId", bookId)
             put("chapterIndex", chapterIndex)
             put("chapterTitle", chapterTitle)
@@ -124,6 +176,8 @@ data class OfflineChapterManifest(
             put("totalDurationMs", totalDurationMs)
             put("totalBytes", totalBytes)
             put("createdAtMs", createdAtMs)
+            put("pinned", pinned)
+            put("totalChunksInChapter", totalChunksInChapter)
             put("chunks", chunkArray)
             put("paragraphMappings", paraArray)
         }.toString(2)
@@ -137,6 +191,33 @@ data class OfflineChapterManifest(
                 val chunks = ArrayList<ManifestChunk>(chunksArr.length())
                 for (i in 0 until chunksArr.length()) {
                     val obj = chunksArr.optJSONObject(i) ?: continue
+                    val wtArr = obj.optJSONArray("wordTimings")
+                    val wordTimings = if (wtArr != null) {
+                        List(wtArr.length()) { j ->
+                            val wObj = wtArr.optJSONObject(j)
+                            ManifestWordTiming(
+                                offsetMs = wObj?.optLong("offsetMs", 0L) ?: 0L,
+                                durationMs = wObj?.optLong("durationMs", 0L) ?: 0L,
+                                text = wObj?.optString("text", "").orEmpty(),
+                            )
+                        }
+                    } else {
+                        emptyList()
+                    }
+                    val stArr = obj.optJSONArray("sentenceTimings")
+                    val sentenceTimings = if (stArr != null) {
+                        List(stArr.length()) { j ->
+                            val sObj = stArr.optJSONObject(j)
+                            ManifestSentenceTiming(
+                                sentenceIndex = sObj?.optInt("sentenceIndex", 0) ?: 0,
+                                paragraphIndex = sObj?.optInt("paragraphIndex", 0) ?: 0,
+                                startMs = sObj?.optLong("startMs", 0L) ?: 0L,
+                                endMs = sObj?.optLong("endMs", 0L) ?: 0L,
+                            )
+                        }
+                    } else {
+                        emptyList()
+                    }
                     chunks.add(
                         ManifestChunk(
                             chunkIndex = obj.getInt("chunkIndex"),
@@ -149,6 +230,8 @@ data class OfflineChapterManifest(
                             firstParagraphIndex = obj.getInt("firstParagraphIndex"),
                             lastParagraphIndex = obj.getInt("lastParagraphIndex"),
                             textLength = obj.optInt("textLength", 0),
+                            wordTimings = wordTimings,
+                            sentenceTimings = sentenceTimings,
                         )
                     )
                 }
@@ -186,6 +269,8 @@ data class OfflineChapterManifest(
                     createdAtMs = root.optLong("createdAtMs", 0L),
                     chunks = chunks,
                     paragraphMappings = paras,
+                    pinned = root.optBoolean("pinned", true),
+                    totalChunksInChapter = root.optInt("totalChunksInChapter", chunks.size),
                 )
             }.getOrNull()
         }

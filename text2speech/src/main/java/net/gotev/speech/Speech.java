@@ -148,6 +148,12 @@ public class Speech {
         }
     }
 
+    public void prebuffer(final List<SpeakSentence> sentences) {
+        if (textToSpeechEngine != null && sentences != null && !sentences.isEmpty()) {
+            textToSpeechEngine.prebuffer(sentences);
+        }
+    }
+
     /**
      * Stops text to speech.
      */

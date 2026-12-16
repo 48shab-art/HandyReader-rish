@@ -26,6 +26,7 @@ data class EdgeBoundary(
     val offsetMs: Long,
     val durationMs: Long,
     val text: String,
+    val isWord: Boolean = false,
 )
 
 data class EdgeSynthesisResult(
@@ -285,6 +286,7 @@ object EdgeTtsClient {
                             offsetMs = offsetTicks / 10_000L,
                             durationMs = (durationTicks / 10_000L).coerceAtLeast(0L),
                             text = boundaryText,
+                            isWord = (type == "WordBoundary"),
                         )
                     )
                 }
@@ -298,7 +300,7 @@ object EdgeTtsClient {
             append("X-Timestamp:").append(ts).append("\r\n")
             append("Content-Type:application/json; charset=utf-8\r\n")
             append("Path:speech.config\r\n\r\n")
-            append("""{"context":{"synthesis":{"audio":{"metadataoptions":{"sentenceBoundaryEnabled":"true","wordBoundaryEnabled":"false"},"outputFormat":"audio-24khz-48kbitrate-mono-mp3"}}}}""")
+            append("""{"context":{"synthesis":{"audio":{"metadataoptions":{"sentenceBoundaryEnabled":"true","wordBoundaryEnabled":"true"},"outputFormat":"audio-24khz-48kbitrate-mono-mp3"}}}}""")
         }
     }
 

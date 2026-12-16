@@ -270,15 +270,16 @@ object TtsChunker {
         val segments = chunk.segments
         if (segments.isEmpty()) return emptyList()
         val safeTotalMs = totalDurationMs.coerceAtLeast(1L)
+        val sentenceBoundaries = boundaries.filter { !it.isWord }.ifEmpty { boundaries }
 
         // Direct 1:1 Edge SentenceBoundary mapping when boundary count matches segments
-        if (boundaries.isNotEmpty() && boundaries.size == segments.size) {
+        if (sentenceBoundaries.isNotEmpty() && sentenceBoundaries.size == segments.size) {
             val result = ArrayList<SegmentTiming>(segments.size)
             for (i in segments.indices) {
                 val seg = segments[i]
-                val start = boundaries[i].offsetMs.coerceIn(0L, safeTotalMs)
-                val nextStart = if (i + 1 < boundaries.size) {
-                    boundaries[i + 1].offsetMs.coerceIn(start, safeTotalMs)
+                val start = sentenceBoundaries[i].offsetMs.coerceIn(0L, safeTotalMs)
+                val nextStart = if (i + 1 < sentenceBoundaries.size) {
+                    sentenceBoundaries[i + 1].offsetMs.coerceIn(start, safeTotalMs)
                 } else {
                     safeTotalMs
                 }
@@ -296,14 +297,14 @@ object TtsChunker {
         }
 
         // Cumulative normalized boundary alignment when Edge returned a different number of boundaries
-        if (boundaries.size >= 2) {
-            val totalBoundaryChars = boundaries.sumOf { it.text.trim().length.coerceAtLeast(1) }.toDouble()
+        if (sentenceBoundaries.size >= 2) {
+            val totalBoundaryChars = sentenceBoundaries.sumOf { it.text.trim().length.coerceAtLeast(1) }.toDouble()
             val chunkChars = chunk.text.length.coerceAtLeast(1).toDouble()
-            val boundaryFractions = DoubleArray(boundaries.size)
+            val boundaryFractions = DoubleArray(sentenceBoundaries.size)
             var runningChars = 0.0
-            for (i in boundaries.indices) {
+            for (i in sentenceBoundaries.indices) {
                 boundaryFractions[i] = runningChars / totalBoundaryChars
-                runningChars += boundaries[i].text.trim().length.coerceAtLeast(1)
+                runningChars += sentenceBoundaries[i].text.trim().length.coerceAtLeast(1)
             }
 
             val result = ArrayList<SegmentTiming>(segments.size)
@@ -311,10 +312,10 @@ object TtsChunker {
             for (i in segments.indices) {
                 val seg = segments[i]
                 val segFrac = seg.charStartInChunk.toDouble() / chunkChars
-                while (bCursor + 1 < boundaries.size && boundaryFractions[bCursor + 1] <= segFrac + 0.01) {
+                while (bCursor + 1 < sentenceBoundaries.size && boundaryFractions[bCursor + 1] <= segFrac + 0.01) {
                     bCursor++
                 }
-                val start = boundaries[bCursor].offsetMs.coerceIn(0L, safeTotalMs)
+                val start = sentenceBoundaries[bCursor].offsetMs.coerceIn(0L, safeTotalMs)
                 val prevStart = result.lastOrNull()?.startMs ?: 0L
                 val clampedStart = maxOf(start, prevStart)
                 result.add(

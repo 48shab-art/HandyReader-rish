@@ -785,6 +785,9 @@ class TtsPlaybackService : MediaSessionService() {
                             dualVoiceHindiDialogue = config.dualVoiceHindiDialogue,
                             hindiDialogueVoice = config.hindiDialogueVoice,
                             geminiApiKeys = config.geminiApiKeys,
+                            devanagariHinglishAudio = config.devanagariHinglishAudio,
+                            customPronunciationsJson = config.customPronunciationsJson,
+                            audioPoolMaxMb = config.audioPoolMaxMb,
                         )
                     } else null
 

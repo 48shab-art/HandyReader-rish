@@ -24,8 +24,11 @@ import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import java.security.MessageDigest
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicLong
 import kotlin.math.roundToInt
 
 /**
@@ -58,6 +61,9 @@ class CloudTtsAudioEngine(
         val dualVoiceHindiDialogue: Boolean = false,
         val hindiDialogueVoice: String = "hi-IN-SwaraNeural",
         val geminiApiKeys: List<String> = emptyList(),
+        val devanagariHinglishAudio: Boolean = false,
+        val customPronunciationsJson: String = "",
+        val audioPoolMaxMb: Int = 500,
     ) {
         fun resolvedGeminiApiKeys(): List<String> {
             val pool = geminiApiKeys.map { it.trim() }.filter { it.isNotEmpty() }.distinct()
@@ -103,6 +109,8 @@ class CloudTtsAudioEngine(
     private val prefetchCache = ConcurrentHashMap<Int, Deferred<Result<SynthesizedChunk>>>()
     private val observedChunkDurationsMs = ConcurrentHashMap<Int, Long>()
     private val trackLock = Any()
+    private val playbackMutex = Mutex()
+    private val playbackGenerationId = AtomicLong(0L)
 
     @Volatile
     private var chunks: List<SpeakChunk> = emptyList()
@@ -260,45 +268,69 @@ class CloudTtsAudioEngine(
             return
         }
 
-        val prevJob = playJob
+        val genId = playbackGenerationId.incrementAndGet()
         isPlayingFlag = true
-        playJob = scope.launch(exceptionHandler) {
-            try {
-                prevJob?.cancelAndJoin()
-            } catch (_: CancellationException) {
-            } catch (t: Throwable) {
-                Logger.w("CloudTtsAudioEngine: previous playJob join error: ${t.message}")
-            }
-            if (!scope.isActive || !isPlayingFlag) return@launch
-            try {
-                runPlaybackLoop()
-            } catch (ce: CancellationException) {
-                throw ce
-            } catch (t: Throwable) {
-                Logger.e("CloudTtsAudioEngine runPlaybackLoop uncaught error: ${t.message}", t)
-                pendingResumeOffsetMs = currentChunkPositionMs
-                persistResumeState()
-                isPlayingFlag = false
-                pauseAndFlushTrack()
-                listener?.onError("Audio playback error: ${t.message ?: "Unknown error"}", false, false)
+        val prevJob = playJob
+        prevJob?.cancel()
+        scope.launch(exceptionHandler) {
+            playbackMutex.withLock {
+                if (playbackGenerationId.get() != genId || !isPlayingFlag || !scope.isActive) {
+                    return@withLock
+                }
+                try {
+                    prevJob?.cancelAndJoin()
+                } catch (_: CancellationException) {
+                } catch (t: Throwable) {
+                    Logger.w("CloudTtsAudioEngine: previous playJob join error: ${t.message}")
+                }
+                if (playbackGenerationId.get() != genId || !isPlayingFlag || !scope.isActive) {
+                    return@withLock
+                }
+                playJob = scope.launch(exceptionHandler) {
+                    try {
+                        runPlaybackLoop(genId)
+                    } catch (ce: CancellationException) {
+                        throw ce
+                    } catch (t: Throwable) {
+                        if (playbackGenerationId.get() != genId) return@launch
+                        Logger.e("CloudTtsAudioEngine runPlaybackLoop uncaught error: ${t.message}", t)
+                        pendingResumeOffsetMs = currentChunkPositionMs
+                        persistResumeState()
+                        isPlayingFlag = false
+                        pauseAndFlushTrack()
+                        listener?.onError("Audio playback error: ${t.message ?: "Unknown error"}", false, false)
+                    }
+                }
             }
         }
     }
 
     fun pause() {
+        val genId = playbackGenerationId.incrementAndGet()
         pendingResumeOffsetMs = currentChunkPositionMs
         persistResumeState()
         isPlayingFlag = false
-        playJob?.cancel()
+        val prevJob = playJob
         playJob = null
+        prevJob?.cancel()
         pauseAndFlushTrack()
+        scope.launch(exceptionHandler) {
+            playbackMutex.withLock {
+                if (playbackGenerationId.get() == genId) {
+                    runCatching { prevJob?.cancelAndJoin() }
+                    pauseAndFlushTrack()
+                }
+            }
+        }
     }
 
     fun stop() {
+        val genId = playbackGenerationId.incrementAndGet()
         persistResumeState()
         isPlayingFlag = false
-        playJob?.cancel()
+        val prevJob = playJob
         playJob = null
+        prevJob?.cancel()
         waitingChapterDeferred?.cancel()
         waitingChapterDeferred = null
         clearPrefetchCache()
@@ -309,6 +341,15 @@ class CloudTtsAudioEngine(
         pendingResumeOffsetMs = 0L
         edgeFallbackChunksRemaining = 0
         releaseTrack()
+        scope.launch(exceptionHandler) {
+            playbackMutex.withLock {
+                if (playbackGenerationId.get() == genId) {
+                    runCatching { prevJob?.cancelAndJoin() }
+                    clearPrefetchCache()
+                    releaseTrack()
+                }
+            }
+        }
     }
 
     fun shutdown() {
@@ -518,10 +559,14 @@ class CloudTtsAudioEngine(
     ) {
         val list = chunks
         if (targetChunkIndex !in list.indices) return
+        val genId = playbackGenerationId.incrementAndGet()
         val wasPlaying = isPlayingFlag
-        playJob?.cancel()
+        val prevJob = playJob
         playJob = null
-        pauseAndFlushTrack()
+        prevJob?.cancel()
+        clearPrefetchCache()
+        releaseTrack()
+
         currentChunkIndex = targetChunkIndex
         pendingResumeOffsetMs = targetOffsetMs.coerceAtLeast(0L)
         currentChunkPositionMs = pendingResumeOffsetMs
@@ -535,12 +580,40 @@ class CloudTtsAudioEngine(
         emitProgressSnapshot(forcePersist = true)
 
         if (wasPlaying) {
-            play()
+            isPlayingFlag = true
+            scope.launch(exceptionHandler) {
+                playbackMutex.withLock {
+                    if (playbackGenerationId.get() != genId || !isPlayingFlag || !scope.isActive) {
+                        return@withLock
+                    }
+                    runCatching { prevJob?.cancelAndJoin() }
+                    clearPrefetchCache()
+                    releaseTrack()
+                    if (playbackGenerationId.get() != genId || !isPlayingFlag || !scope.isActive) {
+                        return@withLock
+                    }
+                    playJob = scope.launch(exceptionHandler) {
+                        try {
+                            runPlaybackLoop(genId)
+                        } catch (ce: CancellationException) {
+                            throw ce
+                        } catch (t: Throwable) {
+                            if (playbackGenerationId.get() != genId) return@launch
+                            Logger.e("CloudTtsAudioEngine runPlaybackLoop uncaught error: ${t.message}", t)
+                            pendingResumeOffsetMs = currentChunkPositionMs
+                            persistResumeState()
+                            isPlayingFlag = false
+                            releaseTrack()
+                            listener?.onError("Audio playback error: ${t.message ?: "Unknown error"}", false, false)
+                        }
+                    }
+                }
+            }
         }
     }
 
-    private suspend fun runPlaybackLoop() {
-        while (scope.isActive && isPlayingFlag) {
+    private suspend fun runPlaybackLoop(genId: Long) {
+        while (scope.isActive && isPlayingFlag && playbackGenerationId.get() == genId) {
             val list = chunks
             val idx = currentChunkIndex
             if (list.isEmpty() || idx !in list.indices) {
@@ -611,7 +684,7 @@ class CloudTtsAudioEngine(
                 }
             }
 
-            if (!scope.isActive || !isPlayingFlag) return
+            if (!scope.isActive || !isPlayingFlag || playbackGenerationId.get() != genId) return
 
             listener?.onActiveEngineChanged(synthesized.usedEngine)
 
@@ -631,13 +704,14 @@ class CloudTtsAudioEngine(
             pendingResumeOffsetMs = 0L
 
             val playedCleanly = streamPcmToTrack(
+                genId = genId,
                 chunk = chunk,
                 audio = synthesized.audio,
                 chunkDurationMs = chunkDurationMs,
                 startOffsetMs = startOffsetMs,
                 timings = timings,
             )
-            if (!playedCleanly || !scope.isActive || !isPlayingFlag) {
+            if (!playedCleanly || !scope.isActive || !isPlayingFlag || playbackGenerationId.get() != genId) {
                 return
             }
 
@@ -678,12 +752,14 @@ class CloudTtsAudioEngine(
     }
 
     private suspend fun streamPcmToTrack(
+        genId: Long,
         chunk: SpeakChunk,
         audio: PcmAudio,
         chunkDurationMs: Long,
         startOffsetMs: Long,
         timings: List<SegmentTiming>,
     ): Boolean {
+        if (playbackGenerationId.get() != genId) return false
         val speed = currentConfig?.speed ?: 1.0f
         val track = ensureAudioTrack(audio.sampleRate, audio.channelCount, speed) ?: run {
             listener?.onError("Unable to initialize audio output.", false, false)
@@ -720,6 +796,7 @@ class CloudTtsAudioEngine(
         var lastProgressEmitMs = 0L
 
         fun updateLiveProgress(forceEmit: Boolean) {
+            if (playbackGenerationId.get() != genId) return
             val head = try {
                 synchronized(trackLock) {
                     if (audioTrack === track && track.state == AudioTrack.STATE_INITIALIZED) {
@@ -770,7 +847,7 @@ class CloudTtsAudioEngine(
 
         var offset = startByteOffset
         val writeSliceBytes = 4096
-        while (offset < audio.pcmBytes.size && scope.isActive && isPlayingFlag) {
+        while (offset < audio.pcmBytes.size && scope.isActive && isPlayingFlag && playbackGenerationId.get() == genId) {
             val toWrite = minOf(writeSliceBytes, audio.pcmBytes.size - offset)
             val written = try {
                 track.write(audio.pcmBytes, offset, toWrite, AudioTrack.WRITE_BLOCKING)
@@ -778,6 +855,7 @@ class CloudTtsAudioEngine(
                 Logger.w("CloudTtsAudioEngine: AudioTrack write threw ${t.message}")
                 return false
             }
+            if (playbackGenerationId.get() != genId) return false
             if (written < 0) {
                 Logger.w("CloudTtsAudioEngine: AudioTrack write returned $written")
                 return false
@@ -791,14 +869,14 @@ class CloudTtsAudioEngine(
             updateLiveProgress(forceEmit = false)
         }
 
-        if (!scope.isActive || !isPlayingFlag) return false
+        if (!scope.isActive || !isPlayingFlag || playbackGenerationId.get() != genId) return false
 
         // Drain wait loop with 30ms lead margin for gapless transition to the prefetched next chunk
         val leadMarginFrames = (audio.sampleRate * 0.03f).roundToInt().toLong()
         val targetHead = (clipEndFrame - leadMarginFrames).coerceAtLeast(clipStartFrame)
         val estimatedRemainingMs = ((remainingFrames * 1000.0) / audio.sampleRate / speed.coerceAtLeast(0.25f)).toLong()
         val deadlineMs = System.currentTimeMillis() + estimatedRemainingMs + 3000L
-        while (scope.isActive && isPlayingFlag && System.currentTimeMillis() < deadlineMs) {
+        while (scope.isActive && isPlayingFlag && playbackGenerationId.get() == genId && System.currentTimeMillis() < deadlineMs) {
             val head = try {
                 synchronized(trackLock) {
                     if (audioTrack === track && track.state == AudioTrack.STATE_INITIALIZED) {
@@ -814,7 +892,7 @@ class CloudTtsAudioEngine(
             if (head >= targetHead) break
             delay(25L)
         }
-        return scope.isActive && isPlayingFlag
+        return scope.isActive && isPlayingFlag && playbackGenerationId.get() == genId
     }
 
     private fun triggerLazyNextChunkPrefetch(currentIdx: Int) {
@@ -920,7 +998,7 @@ class CloudTtsAudioEngine(
         }
 
         val maxAttempts = if (config.fallbackPolicy == TtsFallbackPolicy.STRICT_LOCK) {
-            if (isPrefetch) 1 else 4
+            if (isPrefetch) 1 else 3
         } else {
             1
         }
@@ -948,11 +1026,12 @@ class CloudTtsAudioEngine(
 
             try {
                 val keys = config.resolvedGeminiApiKeys()
+                val payloadText = prepareTtsPayloadText(chunk.text, config)
                 val audio = if (config.dualVoiceHindiDialogue) {
-                    synthesizeDualVoiceGeminiChunk(chunk.text, config)
+                    synthesizeDualVoiceGeminiChunk(payloadText, config)
                 } else {
                     GeminiTtsClient.synthesizeWithRotation(
-                        text = chunk.text,
+                        text = payloadText,
                         apiKeys = keys,
                         model = config.geminiModel,
                         voice = config.geminiVoice,
@@ -965,7 +1044,16 @@ class CloudTtsAudioEngine(
                 geminiCooldownUntilMs = 0L
                 if (config.bookId > 0L) {
                     val key = cacheKeyFor(config, chapterIndex, chunk.chunkIndex, TTSEngineType.GEMINI)
-                    runCatching { chunkCache?.put(key, audio) }
+                    val maxBytes = if (config.audioPoolMaxMb > 0) config.audioPoolMaxMb.toLong() * 1024L * 1024L else 0L
+                    runCatching {
+                        chunkCache?.put(
+                            key = key,
+                            audio = audio,
+                            chunk = chunk,
+                            totalChunksInChapter = chunks.size,
+                            maxUnpinnedBytes = maxBytes,
+                        )
+                    }
                 }
                 return SynthesizedChunk(audio, emptyList(), TTSEngineType.GEMINI)
             } catch (ce: CancellationException) {
@@ -1050,12 +1138,13 @@ class CloudTtsAudioEngine(
         }
 
         val voiceInfo = TtsVoiceCatalog.findEdgeVoice(config.edgeVoice)
+        val payloadText = prepareTtsPayloadText(chunk.text, config)
         val result = try {
             if (config.dualVoiceHindiDialogue) {
-                synthesizeDualVoiceEdgeChunk(chunk.text, config, voiceInfo)
+                synthesizeDualVoiceEdgeChunk(payloadText, config, voiceInfo)
             } else {
                 EdgeTtsClient.synthesizeWithBoundaries(
-                    text = chunk.text,
+                    text = payloadText,
                     voiceShortName = config.edgeVoice,
                     locale = voiceInfo.locale,
                 )
@@ -1072,9 +1161,31 @@ class CloudTtsAudioEngine(
             )
         }
         if (config.bookId > 0L) {
-            runCatching { chunkCache?.put(edgeKey, result.audio, result.boundaries) }
+            val maxBytes = if (config.audioPoolMaxMb > 0) config.audioPoolMaxMb.toLong() * 1024L * 1024L else 0L
+            runCatching {
+                chunkCache?.put(
+                    key = edgeKey,
+                    audio = result.audio,
+                    boundaries = result.boundaries,
+                    chunk = chunk,
+                    totalChunksInChapter = chunks.size,
+                    maxUnpinnedBytes = maxBytes,
+                )
+            }
         }
         return SynthesizedChunk(result.audio, result.boundaries, TTSEngineType.EDGE_TTS)
+    }
+
+    private suspend fun prepareTtsPayloadText(rawText: String, config: Config): String {
+        var text = TtsTextPreprocessor.applyCustomPronunciations(rawText, config.customPronunciationsJson)
+        if (config.devanagariHinglishAudio) {
+            val ctx = chunkCache?.context
+            val keys = config.resolvedGeminiApiKeys()
+            if (ctx != null && keys.isNotEmpty()) {
+                text = TtsTextPreprocessor.convertHinglishToDevanagariCached(ctx, text, keys)
+            }
+        }
+        return text
     }
 
     private fun hasLocalAudioForChunk(

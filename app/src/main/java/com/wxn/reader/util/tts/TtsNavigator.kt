@@ -39,6 +39,7 @@ import net.gotev.speech.TextToSpeechCallbackAdapter
 import net.gotev.speech.engine.PlayErrorCode
 import java.util.Locale
 import kotlin.math.round
+import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.atomic.AtomicReference
 import kotlin.coroutines.cancellation.CancellationException
 import kotlin.coroutines.resume
@@ -140,6 +141,8 @@ class TtsNavigator(
     // release it, leaving the engine process bound forever. Hold this across the check + creation.
     private val engineInitMutex = Mutex()
     private val cloudSwitchMutex = Mutex()
+    private val playbackMutex = Mutex()
+    private val playbackGenerationId = AtomicLong(0L)
 
     private val engineInitDeferredRef = AtomicReference(CompletableDeferred<Unit>())
 
@@ -359,16 +362,22 @@ class TtsNavigator(
             Logger.i("TtsNavigator:skipToPreviousUtterance:at start, pass")
             return false
         }
+        val genId = playbackGenerationId.incrementAndGet()
         val wasSpeaking = speech?.isSpeaking == true || playJob?.isActive == true
+        playJob?.cancel()
+        speech?.stopTextToSpeech()
         scope.launchIO {
-            withState {
-                speechSentenceIndex = targetIndex
-                playSentenceIndex = targetIndex
-                curSentences.getOrNull(targetIndex)?.let {
-                    callback?.onSpeakSentence(it.locator, targetIndex)
+            playbackMutex.withLock {
+                if (playbackGenerationId.get() != genId) return@withLock
+                withState {
+                    speechSentenceIndex = targetIndex
+                    playSentenceIndex = targetIndex
+                    curSentences.getOrNull(targetIndex)?.let {
+                        callback?.onSpeakSentence(it.locator, targetIndex)
+                    }
                 }
+                restartChannelLocked(needResume = wasSpeaking, genId = genId)
             }
-            restartChannel(needResume = wasSpeaking)
         }
         return true
     }
@@ -384,16 +393,22 @@ class TtsNavigator(
             Logger.w("TtsNavigator:skipToNextUtterance:at end, pass")
             return false
         }
+        val genId = playbackGenerationId.incrementAndGet()
         val wasSpeaking = speech?.isSpeaking == true || playJob?.isActive == true
+        playJob?.cancel()
+        speech?.stopTextToSpeech()
         scope.launchIO {
-            withState {
-                speechSentenceIndex = targetIndex
-                playSentenceIndex = targetIndex
-                curSentences.getOrNull(targetIndex)?.let {
-                    callback?.onSpeakSentence(it.locator, targetIndex)
+            playbackMutex.withLock {
+                if (playbackGenerationId.get() != genId) return@withLock
+                withState {
+                    speechSentenceIndex = targetIndex
+                    playSentenceIndex = targetIndex
+                    curSentences.getOrNull(targetIndex)?.let {
+                        callback?.onSpeakSentence(it.locator, targetIndex)
+                    }
                 }
+                restartChannelLocked(needResume = wasSpeaking, genId = genId)
             }
-            restartChannel(needResume = wasSpeaking)
         }
         return true
     }
@@ -406,16 +421,22 @@ class TtsNavigator(
         }
         if (curSentences.isEmpty()) return false
         val clamped = sentenceIndex.coerceIn(0, curSentences.lastIndex)
+        val genId = playbackGenerationId.incrementAndGet()
         val wasSpeaking = speech?.isSpeaking == true || playJob?.isActive == true
+        playJob?.cancel()
+        speech?.stopTextToSpeech()
         scope.launchIO {
-            withState {
-                speechSentenceIndex = clamped
-                playSentenceIndex = clamped
-                curSentences.getOrNull(clamped)?.let {
-                    callback?.onSpeakSentence(it.locator, clamped)
+            playbackMutex.withLock {
+                if (playbackGenerationId.get() != genId) return@withLock
+                withState {
+                    speechSentenceIndex = clamped
+                    playSentenceIndex = clamped
+                    curSentences.getOrNull(clamped)?.let {
+                        callback?.onSpeakSentence(it.locator, clamped)
+                    }
                 }
+                restartChannelLocked(needResume = wasSpeaking, genId = genId)
             }
-            restartChannel(needResume = wasSpeaking)
         }
         return true
     }
@@ -550,16 +571,19 @@ class TtsNavigator(
             }
             return
         }
+        val genId = playbackGenerationId.incrementAndGet()
         playJob?.cancel()
-        Logger.i("TtsNavigator:play:cancel old playJob")
+        Logger.i("TtsNavigator:play:cancel old playJob (genId=$genId)")
         playJob = scope.launchIO {
             Logger.i("TtsNavigator:play:into io coroutine and then wait for init")
+            if (playbackGenerationId.get() != genId) return@launchIO
             if (!ensureEngineInitialized()) {
                 Logger.e("TtsNavigator:play: engine initialization failed")
-                callback?.onFinished(STATUS_ERROR)
+                if (playbackGenerationId.get() == genId) callback?.onFinished(STATUS_ERROR)
                 return@launchIO
             }
             waitForInit()
+            if (playbackGenerationId.get() != genId) return@launchIO
             Logger.i("TtsNavigator:play: engine init is success, then continue")
 
             val (canPlay, sentences, startIndex) = withState {
@@ -572,7 +596,7 @@ class TtsNavigator(
             Logger.d("TtsNavigator::canPlay=$canPlay,sentences.size=${sentences.size},startIndex=$startIndex")
 
             if (!canPlay) {
-                callback?.onFinished(STATUS_ERROR)
+                if (playbackGenerationId.get() == genId) callback?.onFinished(STATUS_ERROR)
                 Logger.d("TtsNavigator:play:sentences is empty or playSentenceIndex overflow[$playSentenceIndex][${curSentences.size}]")
                 return@launchIO
             }
@@ -586,25 +610,37 @@ class TtsNavigator(
             for (sentence in sentenceChannel) {
                 Logger.d("TtsNavigator::play:get sentence[$sentence], isActive=$isActive")
                 // 检查是否被取消
-                if (!isActive) {
-                    callback?.onFinished(STATUS_NORMAL_FINISH)
+                if (!isActive || playbackGenerationId.get() != genId) {
+                    if (playbackGenerationId.get() == genId) callback?.onFinished(STATUS_NORMAL_FINISH)
                     break
                 }
 
                 if (callback?.onTimer() != true) {
                     Logger.d("TtsNavigator::play:onSpeakSentence return false, over the time limit.")
                     // 超过播放时长限制,正常退出
-                    callback?.onFinished(STATUS_TIMER_EXPIRED)
+                    if (playbackGenerationId.get() == genId) callback?.onFinished(STATUS_TIMER_EXPIRED)
                     break
+                }
+
+                // Pre-buffer 2-3 upcoming sentences on a background thread for local sherpa-onnx
+                if (speech?.engineType == 1) {
+                    val nextStart = (playSentenceIndex + 1).coerceAtLeast(0)
+                    if (nextStart < curSentences.size) {
+                        val upcoming = curSentences.subList(
+                            nextStart,
+                            minOf(nextStart + 3, curSentences.size),
+                        ).toList()
+                        speech?.prebuffer(upcoming)
+                    }
                 }
 
                 // 播放句子（挂起直到播放完成）
                 resetShutdownTimer()
-                val result = innerPlay(sentence)
+                val result = innerPlay(sentence, genId)
 
                 Logger.d("TtsNavigator::play:play result=[$result],check agian:isActive=$isActive")
-                if (!isActive) { // 播放过程中可能被取消（如暂停）
-                    callback?.onFinished(STATUS_NORMAL_FINISH)
+                if (!isActive || playbackGenerationId.get() != genId) { // 播放过程中可能被取消（如暂停）
+                    if (playbackGenerationId.get() == genId) callback?.onFinished(STATUS_NORMAL_FINISH)
                     break
                 }
 
@@ -718,46 +754,78 @@ class TtsNavigator(
         return chapterRequested
     }
 
-    private suspend fun innerPlay(text: SpeakSentence): Int {
+    private suspend fun innerPlay(text: SpeakSentence, genId: Long): Int {
         Logger.d("TtsNavigator::innerPlay:text[$text]")
+        if (playbackGenerationId.get() != genId) return 0
+        val prefs = ttsPreferencesUtil.ttsPreferencesFlow.firstOrNull()
+        var spokenText = TtsTextPreprocessor.applyCustomPronunciations(
+            text.sentence,
+            prefs?.customPronunciationsJson,
+        )
+        if (prefs?.devanagariHinglishAudio == true) {
+            val isEnglishSherpa = activeEngineTypeCode == TTSEngineType.OFFLINE_NEURAL_AI.engineCode &&
+                TtsTextPreprocessor.isSingleLanguageEnglishSherpaModel(
+                    lastEngineConfig?.language?.toLanguageTag(),
+                    lastEngineConfig?.engineModel,
+                )
+            if (!isEnglishSherpa) {
+                val keys = GeminiTtsCredentialStore(context).getApiKeys()
+                if (keys.isNotEmpty()) {
+                    spokenText = TtsTextPreprocessor.convertHinglishToDevanagariCached(context, spokenText, keys)
+                }
+            }
+        }
+        if (playbackGenerationId.get() != genId) return 0
+        val payloadSentence = if (spokenText == text.sentence) text else text.copy(sentence = spokenText)
         val start = System.currentTimeMillis()
         return suspendCancellableCoroutine { coroutination ->
             speech?.say(
-                text,
+                payloadSentence,
                 if (speech?.engineType == 0) {
                     object : TextToSpeechCallbackAdapter() {
                         override fun onStart(utteranceId: String?) {
+                            if (playbackGenerationId.get() != genId) return
                             Logger.d("TtsNavigator::innerPlay say callback onStart:$utteranceId")
                             whenSentenceStart(utteranceId)
                         }
 
                         override fun onCompleted(utteranceId: String?) {
+                            if (playbackGenerationId.get() != genId) {
+                                if (coroutination.isActive) coroutination.resume(0)
+                                return
+                            }
                             val duration = System.currentTimeMillis() - start
                             Logger.d("TtsNavigator::innerPlay say callback onCompleted duration[${duration}ms], $utteranceId")
                             whenSentencePlayEnd(utteranceId)
-                            coroutination.resume(1)
+                            if (coroutination.isActive) coroutination.resume(1)
                         }
 
                         override fun onError(utteranceId: String?, code: PlayErrorCode) {
                             val duration = System.currentTimeMillis() - start
                             Logger.d("TtsNavigator::innerPlay say callback onError duration[${duration}ms], code=$code, $utteranceId")
-                            coroutination.resume(0)
+                            if (coroutination.isActive) coroutination.resume(0)
                         }
                     }
                 } else {
                     object : TextToSpeechCallbackAdapter() {
                         override fun onPrepare(utteranceId: String?) {
+                            if (playbackGenerationId.get() != genId) {
+                                if (coroutination.isActive) coroutination.resume(0)
+                                return
+                            }
                             Logger.d("TtsNavigator::innerPlay say callback onPrepare:$utteranceId")
-                            coroutination.resume(1) //这个时候返回, 让外部继续执行,去将下一段文本转换成音频流
+                            if (coroutination.isActive) coroutination.resume(1) //这个时候返回, 让外部继续执行,去将下一段文本转换成音频流
                         }
 
                         override fun onStart(utteranceId: String?) {
                             super.onStart(utteranceId)
-                             whenSentenceStart(utteranceId)
+                            if (playbackGenerationId.get() != genId) return
+                            whenSentenceStart(utteranceId)
                         }
 
                         override fun onCompleted(utteranceId: String?) {
                             super.onCompleted(utteranceId)
+                            if (playbackGenerationId.get() != genId) return
                             whenSentencePlayEnd(utteranceId)
                         }
 
@@ -772,7 +840,7 @@ class TtsNavigator(
                                     }
                                 else -> -1
                             }
-                            coroutination.resume(errCode)
+                            if (coroutination.isActive) coroutination.resume(errCode)
                         }
                     }
                 }
@@ -816,11 +884,24 @@ class TtsNavigator(
     }
 
     private suspend fun restartChannel(needResume: Boolean = true, forceResume: Boolean = false) {
-        Logger.i("TtsNavigator::restartChannel::needResume=$needResume")
+        val genId = playbackGenerationId.incrementAndGet()
+        playbackMutex.withLock {
+            if (playbackGenerationId.get() != genId) return@withLock
+            restartChannelLocked(needResume, forceResume, genId)
+        }
+    }
+
+    private suspend fun restartChannelLocked(
+        needResume: Boolean = true,
+        forceResume: Boolean = false,
+        genId: Long = playbackGenerationId.get(),
+    ) {
+        Logger.i("TtsNavigator::restartChannel::needResume=$needResume, genId=$genId")
         val isPlaying = isPlaying()
         if (forceResume || (isPlaying && needResume)) {
             pauseAndWait()
         }
+        if (playbackGenerationId.get() != genId) return
         val (sentences, startIndex) = withState {
             playSentenceIndex = speechSentenceIndex
             Pair(curSentences.toList(), speechSentenceIndex)
@@ -834,7 +915,7 @@ class TtsNavigator(
                 sentenceChannel.trySend(it)
             }
         }
-        if (forceResume || (isPlaying && needResume)) {
+        if ((forceResume || (isPlaying && needResume)) && playbackGenerationId.get() == genId) {
             play()
         }
     }
@@ -1226,6 +1307,7 @@ class TtsNavigator(
 
     override fun pause() {
         Logger.i("TtsNavigator::pause")
+        playbackGenerationId.incrementAndGet()
         playJob?.cancel()
         playJob = null
         cloudEngine?.pause()
@@ -1268,6 +1350,7 @@ class TtsNavigator(
 
     override fun stop() {
         Logger.i("TtsNavigator::stop")
+        playbackGenerationId.incrementAndGet()
         playJob?.cancel()
         playJob = null
         cloudEngine?.stop()

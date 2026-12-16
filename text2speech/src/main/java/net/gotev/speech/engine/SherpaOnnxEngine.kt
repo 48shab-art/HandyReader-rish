@@ -20,16 +20,21 @@ import com.wxn.base.util.SherpaOnnxDeviceChecker
 import com.wxn.base.util.launchIO
 import com.wxn.base.util.numReplacer.NumberReplaceHelper
 import com.wxn.base.util.toLocale
+import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.TimeoutCancellationException
+import kotlinx.coroutines.async
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withTimeout
 import net.gotev.speech.OnShutdownListener
 import net.gotev.speech.TextToSpeechCallback
 import java.io.File
 import java.util.Locale
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicBoolean
 
 class SherpaOnnxEngine constructor(
@@ -46,6 +51,8 @@ class SherpaOnnxEngine constructor(
     private var currentGenerationJob: Job? = null
     private val isShuttingDown = AtomicBoolean(false)
     private val isInitialized = AtomicBoolean(false)  // 新增：初始化状态
+    private val ttsSynthMutex = Mutex()
+    private val prebufferCache = ConcurrentHashMap<String, Deferred<FloatArray?>>()
 
     private val audioTrackPlayer = AudioStreamPlayer()
 
@@ -84,18 +91,54 @@ class SherpaOnnxEngine constructor(
         generateAndPlay(sentence, ttsCallback)
     }
 
+    override fun prebuffer(sentences: List<SpeakSentence>) {
+        if (isShuttingDown.get() || tts == null || sentences.isEmpty()) return
+        val targets = sentences.take(3)
+        val keepIds = targets.mapTo(HashSet()) { it.locator.toUtteranceId() }
+        val staleKeys = prebufferCache.keys.filter { it !in keepIds }
+        for (k in staleKeys) {
+            prebufferCache.remove(k)?.cancel()
+        }
+        for (s in targets) {
+            val uid = s.locator.toUtteranceId()
+            if (prebufferCache.containsKey(uid)) continue
+            prebufferCache[uid] = scope.launchAsyncPrebuffer(s)
+        }
+    }
+
+    private fun kotlinx.coroutines.CoroutineScope.launchAsyncPrebuffer(sentence: SpeakSentence): Deferred<FloatArray?> {
+        return async(kotlinx.coroutines.Dispatchers.IO) {
+            if (isShuttingDown.get()) return@async null
+            val textStr = NumberReplaceHelper.replace(
+                BreakParagraphUtil.normalizeForTts(sentence.sentence),
+                config?.language?.toLocale() ?: Locale.getDefault(),
+            )
+            if (textStr.isBlank()) return@async null
+            synthesizeWithSplit(textStr)
+        }
+    }
+
     override fun stop() {
         Logger.i("SherpaOnnxEngine:stop")
         currentGenerationJob?.cancel()
+        clearPrebuffer()
         stopPlay()
     }
 
     override fun stopAndWait() {
         Logger.i("SherpaOnnxEngine:stop")
         currentGenerationJob?.cancel()
+        clearPrebuffer()
         stopPlay()
         runBlocking {
             waitForGenerateComplete()
+        }
+    }
+
+    private fun clearPrebuffer() {
+        val keys = prebufferCache.keys.toList()
+        for (k in keys) {
+            prebufferCache.remove(k)?.cancel()
         }
     }
 
@@ -444,25 +487,16 @@ class SherpaOnnxEngine constructor(
                 val silence = FloatArray(audioSampleRate) // 默认值全为 0.0f = 静音
                 audioTrackPlayer.onStreaming(utteranceId, silence)
             } else {
-                val audio = try {
-                    localTts.generateWithConfig(
-                        text = textStr,
-                        config = GenerationConfig(
-                            sid = sidInt,
-                            speed = speedFloat
-                        ))
-                } catch (ex: Exception) {
-                    Logger.e("SherpaOnnxEngine:generate::ex=$ex")
-                    ttsCallback?.onError(utteranceId, PlayErrorCode.PlayErrorAudioGenerateFail)
-                    null
+                val prebuffered = prebufferCache.remove(utteranceId)
+                val samplesArray = if (prebuffered != null) {
+                    runCatching { prebuffered.await() }.getOrNull() ?: synthesizeWithSplit(textStr)
+                } else {
+                    synthesizeWithSplit(textStr)
                 }
 
                 Logger.d("SherpaOnnxEngine::generateAndPlay[${engineModelConfig.engineModel}]:generate done. spend[${System.currentTimeMillis() - start}]")
 
-                val samplesArray = audio?.samples
                 val totalSamples = samplesArray?.size ?: 0
-                audioSampleRate = audio?.sampleRate ?: 0
-
                 val ok = samplesArray != null && samplesArray.isNotEmpty() && totalSamples > 0 && audioSampleRate > 0
                 if (!ok) { //音频生产成功
                     ttsCallback?.onError(utteranceId, PlayErrorCode.PlayErrorAudioGenerateFail)
@@ -480,10 +514,10 @@ class SherpaOnnxEngine constructor(
                         // 对音频尾部采样做 fade-out，消除末尾 click 噪声, 20ms
                         val fadeLen = (audioSampleRate * 0.02).toInt().coerceAtMost(totalSamples) // 20ms
                         for (i in 0 until fadeLen) {
-                            samplesArray[totalSamples - fadeLen + i] *= 1f - i.toFloat() / fadeLen
+                            samplesArray!![totalSamples - fadeLen + i] *= 1f - i.toFloat() / fadeLen
                         }
                     }
-                    audioTrackPlayer.onStreaming(utteranceId, samplesArray)
+                    audioTrackPlayer.onStreaming(utteranceId, samplesArray!!)
                 }
             }
             if (isShuttingDown.get() || !isActive) {
@@ -494,6 +528,85 @@ class SherpaOnnxEngine constructor(
             ttsCallback?.onPrepare(utteranceId)
         }
         return
+    }
+
+    private suspend fun synthesizeWithSplit(textStr: String): FloatArray? {
+        val localTts = tts ?: return null
+        val subChunks = splitForLowLatency(textStr)
+        val combined = ArrayList<FloatArray>(subChunks.size)
+        var totalLen = 0
+        for (sub in subChunks) {
+            if (isShuttingDown.get()) return null
+            val audio = ttsSynthMutex.withLock {
+                if (isShuttingDown.get()) return@withLock null
+                try {
+                    localTts.generateWithConfig(
+                        text = sub,
+                        config = GenerationConfig(
+                            sid = sidInt,
+                            speed = mTtsRate,
+                        ),
+                    )
+                } catch (ex: Exception) {
+                    Logger.e("SherpaOnnxEngine:generate::ex=$ex")
+                    null
+                }
+            } ?: return null
+            if (audio.sampleRate > 0) {
+                audioSampleRate = audio.sampleRate
+            }
+            if (audio.samples.isNotEmpty()) {
+                combined.add(audio.samples)
+                totalLen += audio.samples.size
+            }
+        }
+        if (totalLen <= 0) return null
+        if (combined.size == 1) return combined[0]
+        val merged = FloatArray(totalLen)
+        var offset = 0
+        for (part in combined) {
+            System.arraycopy(part, 0, merged, offset, part.size)
+            offset += part.size
+        }
+        return merged
+    }
+
+    private fun splitForLowLatency(text: String, maxChunkChars: Int = 110): List<String> {
+        val trimmed = text.trim()
+        if (trimmed.length <= maxChunkChars) return listOf(trimmed)
+        val sentences = trimmed.split(Regex("(?<=[.!?;:।—])\\s+"))
+        val out = mutableListOf<String>()
+        val buf = StringBuilder()
+        for (s in sentences) {
+            val part = s.trim()
+            if (part.isEmpty()) continue
+            if (part.length > maxChunkChars) {
+                if (buf.isNotEmpty()) {
+                    out.add(buf.toString().trim())
+                    buf.clear()
+                }
+                val clauses = part.split(Regex("(?<=,)\\s+"))
+                for (c in clauses) {
+                    val ct = c.trim()
+                    if (ct.isEmpty()) continue
+                    if (buf.length + ct.length + 1 > maxChunkChars && buf.isNotEmpty()) {
+                        out.add(buf.toString().trim())
+                        buf.clear()
+                    }
+                    if (buf.isNotEmpty()) buf.append(' ')
+                    buf.append(ct)
+                }
+            } else {
+                if (buf.length + part.length + 1 > maxChunkChars && buf.isNotEmpty()) {
+                    out.add(buf.toString().trim())
+                    buf.clear()
+                }
+                if (buf.isNotEmpty()) buf.append(' ')
+                buf.append(part)
+            }
+        }
+        if (buf.isNotEmpty()) out.add(buf.toString().trim())
+        return out.ifEmpty { listOf(trimmed) }
     }
 
     private var  audioSampleRate = 0

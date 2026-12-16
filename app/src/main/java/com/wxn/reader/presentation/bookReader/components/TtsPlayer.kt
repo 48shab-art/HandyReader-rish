@@ -1546,8 +1546,25 @@ private fun OfflineChapterQuickPill(
                         modifier = Modifier.size(14.dp),
                         strokeWidth = 2.dp,
                     )
+                    val etaSuffix = state.etaSeconds?.takeIf { it > 0L }?.let { eta ->
+                        val mins = eta / 60L
+                        val secs = eta % 60L
+                        if (mins > 0L) " · ~${mins}m ${secs}s" else " · ~${secs}s"
+                    }.orEmpty()
                     Text(
-                        text = stringResource(R.string.tts_downloading_chapter_pct, (state.progress * 100f).toInt().coerceIn(0, 100)),
+                        text = stringResource(R.string.tts_downloading_chapter_pct, (state.progress * 100f).toInt().coerceIn(0, 100)) + etaSuffix,
+                        style = MaterialTheme.typography.labelSmall,
+                        maxLines = 1,
+                    )
+                }
+                is OfflineChapterDownloadState.Partial -> {
+                    CircularProgressIndicator(
+                        progress = { state.progress.coerceIn(0.05f, 0.99f) },
+                        modifier = Modifier.size(14.dp),
+                        strokeWidth = 1.8.dp,
+                    )
+                    Text(
+                        text = "${(state.progress * 100f).toInt().coerceIn(1, 99)}% cached",
                         style = MaterialTheme.typography.labelSmall,
                         maxLines = 1,
                     )

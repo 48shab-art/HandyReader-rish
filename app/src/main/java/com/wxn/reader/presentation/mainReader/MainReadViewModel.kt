@@ -4514,6 +4514,9 @@ class MainReadViewModel @Inject constructor(
             dualVoiceHindiDialogue = ttsPref?.dualVoiceHindiDialogue ?: false,
             hindiDialogueVoice = ttsPref?.hindiDialogueVoice ?: TtsPreferences.DEFAULT_HINDI_VOICE,
             geminiApiKeys = geminiTtsCredentialStore.getApiKeys(),
+            devanagariHinglishAudio = ttsPref?.devanagariHinglishAudio ?: false,
+            customPronunciationsJson = ttsPref?.customPronunciationsJson.orEmpty(),
+            audioPoolMaxMb = ttsPref?.audioPoolMaxMb ?: TtsPreferences.DEFAULT_AUDIO_POOL_MAX_MB,
         )
     }
 

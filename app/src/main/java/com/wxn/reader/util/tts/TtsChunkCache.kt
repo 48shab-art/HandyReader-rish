@@ -1,11 +1,18 @@
 package com.wxn.reader.util.tts
 
 import android.content.Context
+import com.wxn.base.bean.TTSEngineType
 import com.wxn.base.util.Logger
+import com.wxn.reader.util.tts.offline.ManifestChunk
+import com.wxn.reader.util.tts.offline.ManifestSentenceTiming
+import com.wxn.reader.util.tts.offline.ManifestWordTiming
+import com.wxn.reader.util.tts.offline.OfflineChapterManifest
+import com.wxn.reader.util.tts.offline.OfflineTtsMode
 import dagger.hilt.android.qualifiers.ApplicationContext
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
+import java.util.Locale
 import javax.inject.Inject
 import javax.inject.Singleton
 
@@ -15,12 +22,13 @@ data class CachedChunkAudio(
 )
 
 /**
- * Lookahead disk cache for synthesized TTS chunks, keyed by
- * (bookId, chapterIndex, chunkIndex, engine, voice).
+ * ViTune-style unified audio pool cache under `filesDir/audio_pool/{bookId}/{chapterId}/{engine}_{voice}/`
+ * using deterministic paragraph-locked chunk slots (`seg_000.wav`, `seg_001.wav`, ...) and `manifest.json`.
+ * Unpinned live-cached chapters obey the configurable LRU storage limit; pinned chapters are preserved.
  */
 @Singleton
 class TtsChunkCache @Inject constructor(
-    @ApplicationContext private val context: Context,
+    @ApplicationContext val context: Context,
 ) {
 
     data class CacheKey(
@@ -31,11 +39,22 @@ class TtsChunkCache @Inject constructor(
         val voice: String,
     )
 
-    private val rootDir: File by lazy {
-        File(context.cacheDir, CACHE_DIR_NAME).apply { mkdirs() }
+    val rootDir: File by lazy {
+        File(context.filesDir, AUDIO_POOL_DIR_NAME).apply { mkdirs() }
     }
 
     private val ioLock = Any()
+
+    @Volatile
+    private var poolUpdateListener: (() -> Unit)? = null
+
+    fun setPoolUpdateListener(listener: (() -> Unit)?) {
+        poolUpdateListener = listener
+    }
+
+    fun poolDirFor(key: CacheKey): File {
+        return poolDirFor(rootDir, key.bookId, key.chapterIndex, key.engine, key.voice)
+    }
 
     fun get(key: CacheKey): CachedChunkAudio? {
         val wavFile = wavFileFor(key)
@@ -48,6 +67,7 @@ class TtsChunkCache @Inject constructor(
             val now = System.currentTimeMillis()
             wavFile.setLastModified(now)
             if (metaFile.exists()) metaFile.setLastModified(now)
+            poolDirFor(key).setLastModified(now)
             CachedChunkAudio(audio = audio, boundaries = boundaries)
         } catch (t: Throwable) {
             Logger.w("TtsChunkCache: failed reading chunk ${key.chunkIndex}: ${t.message}")
@@ -64,13 +84,17 @@ class TtsChunkCache @Inject constructor(
         key: CacheKey,
         audio: PcmAudio,
         boundaries: List<EdgeBoundary> = emptyList(),
+        chunk: SpeakChunk? = null,
+        totalChunksInChapter: Int = 0,
+        maxUnpinnedBytes: Long = DEFAULT_MAX_UNPINNED_BYTES,
     ) {
         if (audio.pcmBytes.isEmpty()) return
         synchronized(ioLock) {
             try {
+                val dir = poolDirFor(key)
+                dir.mkdirs()
                 val wavFile = wavFileFor(key)
-                wavFile.parentFile?.mkdirs()
-                val tmpWav = File(wavFile.parentFile, "${wavFile.name}.tmp")
+                val tmpWav = File(dir, "${wavFile.name}.tmp")
                 writeWavFile(tmpWav, audio)
                 if (wavFile.exists()) wavFile.delete()
                 if (!tmpWav.renameTo(wavFile)) {
@@ -80,7 +104,7 @@ class TtsChunkCache @Inject constructor(
 
                 val metaFile = metaFileFor(key)
                 if (boundaries.isNotEmpty()) {
-                    val tmpMeta = File(metaFile.parentFile, "${metaFile.name}.tmp")
+                    val tmpMeta = File(dir, "${metaFile.name}.tmp")
                     writeBoundaries(tmpMeta, boundaries)
                     if (metaFile.exists()) metaFile.delete()
                     if (!tmpMeta.renameTo(metaFile)) {
@@ -91,39 +115,145 @@ class TtsChunkCache @Inject constructor(
                     metaFile.delete()
                 }
 
-                trimToMaxSizeLocked(MAX_CACHE_BYTES)
+                updateManifestForLiveChunkLocked(
+                    dir = dir,
+                    key = key,
+                    audio = audio,
+                    wavFile = wavFile,
+                    boundaries = boundaries,
+                    chunk = chunk,
+                    totalChunksInChapter = totalChunksInChapter,
+                )
+
+                if (maxUnpinnedBytes > 0L) {
+                    trimUnpinnedToMaxSizeLocked(maxUnpinnedBytes)
+                }
             } catch (t: Throwable) {
                 Logger.w("TtsChunkCache: failed writing chunk ${key.chunkIndex}: ${t.message}")
             }
         }
+        poolUpdateListener?.invoke()
+    }
+
+    fun trimUnpinnedToMaxSize(maxBytes: Long) {
+        if (maxBytes <= 0L) return
+        synchronized(ioLock) {
+            trimUnpinnedToMaxSizeLocked(maxBytes)
+        }
+        poolUpdateListener?.invoke()
     }
 
     fun clearBook(bookId: Long) {
         synchronized(ioLock) {
-            File(rootDir, "book_$bookId").deleteRecursively()
+            File(rootDir, "$bookId").deleteRecursively()
         }
+        poolUpdateListener?.invoke()
     }
 
     private fun wavFileFor(key: CacheKey): File {
-        val dir = File(
-            File(File(rootDir, "book_${key.bookId}"), "ch_${key.chapterIndex}"),
-            "${sanitizeSegment(key.engine)}_${sanitizeSegment(key.voice)}",
-        )
-        return File(dir, "chunk_${key.chunkIndex}.wav")
+        return File(poolDirFor(key), slotFileName(key.chunkIndex))
     }
 
     private fun metaFileFor(key: CacheKey): File {
-        val dir = File(
-            File(File(rootDir, "book_${key.bookId}"), "ch_${key.chapterIndex}"),
-            "${sanitizeSegment(key.engine)}_${sanitizeSegment(key.voice)}",
-        )
-        return File(dir, "chunk_${key.chunkIndex}.meta.json")
+        return File(poolDirFor(key), slotMetaFileName(key.chunkIndex))
     }
 
-    private fun sanitizeSegment(raw: String): String {
-        return raw.ifBlank { "default" }
-            .replace(Regex("[^a-zA-Z0-9._-]"), "_")
-            .take(64)
+    private fun updateManifestForLiveChunkLocked(
+        dir: File,
+        key: CacheKey,
+        audio: PcmAudio,
+        wavFile: File,
+        boundaries: List<EdgeBoundary>,
+        chunk: SpeakChunk?,
+        totalChunksInChapter: Int,
+    ) {
+        val manifestFile = File(dir, MANIFEST_FILE_NAME)
+        val existing = if (manifestFile.exists()) {
+            runCatching { OfflineChapterManifest.fromJsonString(manifestFile.readText(Charsets.UTF_8)) }.getOrNull()
+        } else {
+            null
+        }
+        val safeRate = audio.sampleRate.coerceAtLeast(8000)
+        val safeChannels = audio.channelCount.coerceIn(1, 2)
+        val bytesPerFrame = 2 * safeChannels
+        val frames = (audio.pcmBytes.size / bytesPerFrame).toLong()
+        val durationMs = ((frames * 1000L) / safeRate).coerceAtLeast(1L)
+
+        val wordTimings = boundaries.filter { it.isWord }.map {
+            ManifestWordTiming(offsetMs = it.offsetMs, durationMs = it.durationMs, text = it.text)
+        }
+        val sentenceTimings = if (chunk != null) {
+            TtsChunker.computeSegmentTimings(chunk, durationMs, boundaries).map {
+                ManifestSentenceTiming(
+                    sentenceIndex = it.sentenceIndex,
+                    paragraphIndex = it.paragraphIndex,
+                    startMs = it.startMs,
+                    endMs = it.endMs,
+                )
+            }
+        } else {
+            emptyList()
+        }
+
+        val updatedChunks = (existing?.chunks.orEmpty().filter { it.chunkIndex != key.chunkIndex } + ManifestChunk(
+            chunkIndex = key.chunkIndex,
+            fileName = wavFile.name,
+            durationMs = durationMs,
+            startMsInChapter = 0L,
+            endMsInChapter = durationMs,
+            firstSentenceIndex = chunk?.firstSentenceIndex ?: 0,
+            lastSentenceIndex = chunk?.lastSentenceIndex ?: 0,
+            firstParagraphIndex = chunk?.firstParagraphIndex ?: 0,
+            lastParagraphIndex = chunk?.lastParagraphIndex ?: 0,
+            textLength = chunk?.text?.length ?: 0,
+            wordTimings = wordTimings,
+            sentenceTimings = sentenceTimings,
+        )).sortedBy { it.chunkIndex }
+
+        var cursorMs = 0L
+        val reindexedChunks = updatedChunks.map { mc ->
+            val start = cursorMs
+            val end = start + mc.durationMs
+            cursorMs = end
+            mc.copy(startMsInChapter = start, endMsInChapter = end)
+        }
+
+        val mode = existing?.mode ?: when (key.engine) {
+            TTSEngineType.GEMINI.name -> OfflineTtsMode.HIGH_QUALITY_GEMINI
+            TTSEngineType.OFFLINE_NEURAL_AI.name -> OfflineTtsMode.OFFLINE_NEURAL_AI
+            else -> OfflineTtsMode.FAST_EDGE
+        }
+        val resolvedTotalChunks = maxOf(
+            totalChunksInChapter,
+            existing?.totalChunksInChapter ?: 0,
+            reindexedChunks.size,
+        )
+        val dirBytes = dir.listFiles().orEmpty().filter { it.isFile }.sumOf { it.length() }
+        val updatedManifest = OfflineChapterManifest(
+            bookId = key.bookId,
+            chapterIndex = key.chapterIndex,
+            chapterTitle = existing?.chapterTitle.orEmpty(),
+            mode = mode,
+            engine = key.engine,
+            model = existing?.model.orEmpty(),
+            voice = key.voice,
+            sampleRate = safeRate,
+            channelCount = safeChannels,
+            totalDurationMs = cursorMs,
+            totalBytes = dirBytes,
+            createdAtMs = System.currentTimeMillis(),
+            chunks = reindexedChunks,
+            paragraphMappings = existing?.paragraphMappings.orEmpty(),
+            pinned = existing?.pinned ?: false,
+            totalChunksInChapter = resolvedTotalChunks,
+        )
+        val tmpManifest = File(dir, "$MANIFEST_FILE_NAME.tmp")
+        tmpManifest.writeText(updatedManifest.toJsonString(), Charsets.UTF_8)
+        if (manifestFile.exists()) manifestFile.delete()
+        if (!tmpManifest.renameTo(manifestFile)) {
+            tmpManifest.copyTo(manifestFile, overwrite = true)
+            tmpManifest.delete()
+        }
     }
 
     private fun writeBoundaries(file: File, boundaries: List<EdgeBoundary>) {
@@ -134,6 +264,7 @@ class TtsChunkCache @Inject constructor(
                     put("offsetMs", b.offsetMs)
                     put("durationMs", b.durationMs)
                     put("text", b.text)
+                    put("isWord", b.isWord)
                 }
             )
         }
@@ -154,6 +285,7 @@ class TtsChunkCache @Inject constructor(
                         offsetMs = obj.optLong("offsetMs", 0L),
                         durationMs = obj.optLong("durationMs", 0L),
                         text = obj.optString("text", ""),
+                        isWord = obj.optBoolean("isWord", false),
                     )
                 )
             }
@@ -161,24 +293,79 @@ class TtsChunkCache @Inject constructor(
         }.getOrDefault(emptyList())
     }
 
-    private fun trimToMaxSizeLocked(maxBytes: Long) {
-        val allFiles = rootDir.walkTopDown().filter { it.isFile && !it.name.endsWith(".tmp") }.toList()
-        var totalSize = allFiles.sumOf { it.length() }
-        if (totalSize <= maxBytes) return
+    private fun trimUnpinnedToMaxSizeLocked(maxBytes: Long) {
+        if (!rootDir.exists()) return
+        data class UnpinnedPoolEntry(
+            val dir: File,
+            val sizeBytes: Long,
+            val lastModified: Long,
+        )
+        val unpinnedDirs = mutableListOf<UnpinnedPoolEntry>()
+        var totalUnpinnedBytes = 0L
 
-        val sorted = allFiles.sortedBy { it.lastModified() }
-        for (f in sorted) {
-            if (totalSize <= (maxBytes * 0.8).toLong()) break
-            val len = f.length()
-            if (f.delete()) {
-                totalSize -= len
+        for (bookDir in rootDir.listFiles().orEmpty().filter { it.isDirectory }) {
+            for (chDir in bookDir.listFiles().orEmpty().filter { it.isDirectory }) {
+                for (voiceDir in chDir.listFiles().orEmpty().filter { it.isDirectory }) {
+                    val mf = File(voiceDir, MANIFEST_FILE_NAME)
+                    val isPinned = if (mf.exists()) {
+                        runCatching {
+                            OfflineChapterManifest.fromJsonString(mf.readText(Charsets.UTF_8))?.pinned
+                        }.getOrNull() == true
+                    } else {
+                        false
+                    }
+                    if (!isPinned) {
+                        val files = voiceDir.walkTopDown().filter { it.isFile && !it.name.endsWith(".tmp") }.toList()
+                        val bytes = files.sumOf { it.length() }
+                        val mtime = files.maxOfOrNull { it.lastModified() } ?: voiceDir.lastModified()
+                        totalUnpinnedBytes += bytes
+                        unpinnedDirs.add(UnpinnedPoolEntry(voiceDir, bytes, mtime))
+                    }
+                }
+            }
+        }
+
+        if (totalUnpinnedBytes <= maxBytes) return
+        val targetBytes = (maxBytes * 0.85).toLong()
+        for (entry in unpinnedDirs.sortedBy { it.lastModified }) {
+            if (totalUnpinnedBytes <= targetBytes) break
+            if (entry.dir.deleteRecursively()) {
+                totalUnpinnedBytes -= entry.sizeBytes
             }
         }
     }
 
     companion object {
-        private const val CACHE_DIR_NAME = "tts_audio_cache"
-        private const val MAX_CACHE_BYTES = 100L * 1024L * 1024L
+        const val AUDIO_POOL_DIR_NAME = "audio_pool"
+        const val MANIFEST_FILE_NAME = "manifest.json"
+        const val DEFAULT_MAX_UNPINNED_BYTES = 500L * 1024L * 1024L
+
+        fun sanitizeSegment(raw: String): String {
+            return raw.ifBlank { "default" }
+                .replace(Regex("[^a-zA-Z0-9._-]"), "_")
+                .take(64)
+        }
+
+        fun slotFileName(chunkIndex: Int): String {
+            return String.format(Locale.US, "seg_%03d.wav", chunkIndex.coerceAtLeast(0))
+        }
+
+        fun slotMetaFileName(chunkIndex: Int): String {
+            return String.format(Locale.US, "seg_%03d.meta.json", chunkIndex.coerceAtLeast(0))
+        }
+
+        fun poolDirFor(
+            rootDir: File,
+            bookId: Long,
+            chapterIndex: Int,
+            engine: String,
+            voice: String,
+        ): File {
+            return File(
+                File(File(rootDir, "$bookId"), "$chapterIndex"),
+                "${sanitizeSegment(engine)}_${sanitizeSegment(voice)}",
+            )
+        }
 
         fun writeWavFile(file: File, audio: PcmAudio) {
             val pcm = audio.pcmBytes
@@ -209,6 +396,17 @@ class TtsChunkCache @Inject constructor(
                 out.write(header)
                 out.write(pcm)
             }
+        }
+
+        fun writeFloatSamplesAsWav(file: File, samples: FloatArray, sampleRate: Int) {
+            val pcm = ByteArray(samples.size * 2)
+            for (i in samples.indices) {
+                val clamped = samples[i].coerceIn(-1f, 1f)
+                val s = (clamped * 32767f).toInt().toShort().toInt()
+                pcm[i * 2] = (s and 0xFF).toByte()
+                pcm[i * 2 + 1] = ((s ushr 8) and 0xFF).toByte()
+            }
+            writeWavFile(file, PcmAudio(pcmBytes = pcm, sampleRate = sampleRate, channelCount = 1))
         }
 
         fun readWavFile(file: File): PcmAudio? {

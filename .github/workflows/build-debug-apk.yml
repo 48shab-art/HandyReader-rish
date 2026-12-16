@@ -103,6 +103,18 @@ jobs:
           EOF
           cp app/google-services.json app/src/debug/google-services.json
 
+      - name: Restore Persistent Debug Keystore
+        env:
+          ANDROID_DEBUG_KEYSTORE_B64: ${{ secrets.ANDROID_DEBUG_KEYSTORE_B64 }}
+        run: |
+          if [ -n "$ANDROID_DEBUG_KEYSTORE_B64" ]; then
+            mkdir -p "$HOME/.android"
+            echo "$ANDROID_DEBUG_KEYSTORE_B64" | base64 -d > "$HOME/.android/debug.keystore"
+            echo "Restored persistent debug keystore to $HOME/.android/debug.keystore"
+          else
+            echo "ANDROID_DEBUG_KEYSTORE_B64 is empty; Gradle will generate an ephemeral debug keystore."
+          fi
+
       - name: Grant Execute Permission for Gradlew
         run: chmod +x gradlew
 

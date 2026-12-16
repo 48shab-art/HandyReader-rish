@@ -53,6 +53,9 @@ class TtsPreferencesUtil @Inject constructor(
         val NOW_PLAYING_SHEET_DEFAULT = stringPreferencesKey("now_playing_sheet_default")
         val NOW_PLAYING_LAST_MODE = stringPreferencesKey("now_playing_last_mode")
         val AUTO_GENERATE_EDITORIAL_COVERS = booleanPreferencesKey("auto_generate_editorial_covers")
+        val AUDIO_POOL_MAX_MB = intPreferencesKey("audio_pool_max_mb")
+        val DEVANAGARI_HINGLISH_AUDIO = booleanPreferencesKey("devanagari_hinglish_audio")
+        val CUSTOM_PRONUNCIATIONS_JSON = stringPreferencesKey("custom_pronunciations_json")
 
         val defaultPreferences = TtsPreferences(
             localeCode = "" , //"en",
@@ -77,6 +80,9 @@ class TtsPreferencesUtil @Inject constructor(
             nowPlayingSheetDefaultMode = NowPlayingSheetDefaultMode.COVER,
             nowPlayingLastSheetMode = "COVER",
             autoGenerateEditorialCovers = true,
+            audioPoolMaxMb = TtsPreferences.DEFAULT_AUDIO_POOL_MAX_MB,
+            devanagariHinglishAudio = false,
+            customPronunciationsJson = "",
         )
     }
 
@@ -125,6 +131,11 @@ class TtsPreferencesUtil @Inject constructor(
                 ?: defaultPreferences.nowPlayingLastSheetMode,
             autoGenerateEditorialCovers = preferences[AUTO_GENERATE_EDITORIAL_COVERS]
                 ?: defaultPreferences.autoGenerateEditorialCovers,
+            audioPoolMaxMb = (preferences[AUDIO_POOL_MAX_MB] ?: defaultPreferences.audioPoolMaxMb).coerceAtLeast(0),
+            devanagariHinglishAudio = preferences[DEVANAGARI_HINGLISH_AUDIO]
+                ?: defaultPreferences.devanagariHinglishAudio,
+            customPronunciationsJson = preferences[CUSTOM_PRONUNCIATIONS_JSON]
+                ?: defaultPreferences.customPronunciationsJson,
         )
     }
 
@@ -152,6 +163,9 @@ class TtsPreferencesUtil @Inject constructor(
             preferences[NOW_PLAYING_SHEET_DEFAULT] = newPreferences.nowPlayingSheetDefaultMode.name
             preferences[NOW_PLAYING_LAST_MODE] = newPreferences.nowPlayingLastSheetMode
             preferences[AUTO_GENERATE_EDITORIAL_COVERS] = newPreferences.autoGenerateEditorialCovers
+            preferences[AUDIO_POOL_MAX_MB] = newPreferences.audioPoolMaxMb
+            preferences[DEVANAGARI_HINGLISH_AUDIO] = newPreferences.devanagariHinglishAudio
+            preferences[CUSTOM_PRONUNCIATIONS_JSON] = newPreferences.customPronunciationsJson
         }
     }
 

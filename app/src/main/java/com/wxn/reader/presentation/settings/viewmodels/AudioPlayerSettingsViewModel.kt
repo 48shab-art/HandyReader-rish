@@ -16,6 +16,9 @@ import com.wxn.reader.domain.repository.BooksRepository
 import com.wxn.reader.util.tts.EdgeVoiceOption
 import com.wxn.reader.util.tts.GeminiTtsCredentialStore
 import com.wxn.reader.util.tts.GeminiVoiceOption
+import com.wxn.reader.util.tts.PronunciationRule
+import com.wxn.reader.util.tts.TtsChunkCache
+import com.wxn.reader.util.tts.TtsTextPreprocessor
 import com.wxn.reader.util.tts.TtsVoiceCatalog
 import com.wxn.reader.util.tts.TtsVoicePreviewPlayer
 import com.wxn.reader.util.tts.offline.OfflineDownloadedBookSummary
@@ -41,6 +44,7 @@ class AudioPlayerSettingsViewModel @Inject constructor(
     private val ttsPreferencesUtil: TtsPreferencesUtil,
     private val geminiCredentialStore: GeminiTtsCredentialStore,
     private val offlineDownloadManager: OfflineTtsDownloadManager,
+    private val chunkCache: TtsChunkCache,
     private val booksRepository: BooksRepository,
     private val voicePreviewPlayer: TtsVoicePreviewPlayer,
     application: Application,
@@ -170,6 +174,40 @@ class AudioPlayerSettingsViewModel @Inject constructor(
 
     fun updateAutoGenerateEditorialCovers(enabled: Boolean) {
         updatePrefs { it.copy(autoGenerateEditorialCovers = enabled) }
+    }
+
+    fun updateAudioPoolMaxMb(maxMb: Int) {
+        val safeMb = maxMb.coerceAtLeast(0)
+        updatePrefs { it.copy(audioPoolMaxMb = safeMb) }
+        if (safeMb > 0) {
+            viewModelScope.launch(Dispatchers.IO) {
+                chunkCache.trimUnpinnedToMaxSize(safeMb.toLong() * 1024L * 1024L)
+            }
+        }
+    }
+
+    fun updateDevanagariHinglishAudio(enabled: Boolean) {
+        updatePrefs { it.copy(devanagariHinglishAudio = enabled) }
+    }
+
+    fun addPronunciationRule(bookSpelling: String, spokenSpelling: String) {
+        val book = bookSpelling.trim()
+        val spoken = spokenSpelling.trim()
+        if (book.isEmpty() || spoken.isEmpty()) return
+        updatePrefs { prefs ->
+            val current = TtsTextPreprocessor.parsePronunciations(prefs.customPronunciationsJson)
+                .filterNot { it.bookSpelling.equals(book, ignoreCase = true) }
+            val updated = current + PronunciationRule(book, spoken)
+            prefs.copy(customPronunciationsJson = TtsTextPreprocessor.serializePronunciations(updated))
+        }
+    }
+
+    fun removePronunciationRule(rule: PronunciationRule) {
+        updatePrefs { prefs ->
+            val updated = TtsTextPreprocessor.parsePronunciations(prefs.customPronunciationsJson)
+                .filterNot { it.bookSpelling == rule.bookSpelling && it.spokenSpelling == rule.spokenSpelling }
+            prefs.copy(customPronunciationsJson = TtsTextPreprocessor.serializePronunciations(updated))
+        }
     }
 
     fun deleteOfflineChapter(bookId: Long, chapterIndex: Int) {

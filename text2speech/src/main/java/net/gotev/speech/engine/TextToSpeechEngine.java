@@ -22,6 +22,8 @@ public interface TextToSpeechEngine {
 
     void say(SpeakSentence message, TextToSpeechCallback callback);
 
+    default void prebuffer(List<SpeakSentence> sentences) {}
+
     void stop();
 
     void stopAndWait();

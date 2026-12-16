@@ -20,11 +20,21 @@ import androidx.work.OneTimeWorkRequest
 import androidx.work.OneTimeWorkRequestBuilder
 import androidx.work.WorkerParameters
 import androidx.work.workDataOf
+import com.k2fsa.sherpa.onnx.GenerationConfig
+import com.k2fsa.sherpa.onnx.OfflineTts
+import com.k2fsa.sherpa.onnx.getOfflineTtsConfig
+import com.wxn.base.bean.DownloadFileType
+import com.wxn.base.bean.MODEL_TYPE_KITTEN
+import com.wxn.base.bean.MODEL_TYPE_KOKORO
+import com.wxn.base.bean.MODEL_TYPE_MATCHA_ICEFALL
+import com.wxn.base.bean.MODEL_TYPE_VITS_PIPER
 import com.wxn.base.bean.ReaderText
 import com.wxn.base.bean.SpeakSentence
 import com.wxn.base.bean.TTSEngineType
 import com.wxn.base.util.BreakParagraphUtil
 import com.wxn.base.util.Logger
+import com.wxn.base.util.PathUtil
+import com.wxn.base.util.SherpaOnnxDeviceChecker
 import com.wxn.base.util.toLocale
 import com.wxn.bookparser.TextParser
 import com.wxn.bookread.data.model.preference.TtsPreferences
@@ -43,7 +53,9 @@ import com.wxn.reader.util.tts.PcmAudio
 import com.wxn.reader.util.tts.TtsChunkCache
 import com.wxn.reader.util.tts.TtsChunker
 import com.wxn.reader.util.tts.TtsSynthesisException
+import com.wxn.reader.util.tts.TtsTextPreprocessor
 import com.wxn.reader.util.tts.TtsVoiceCatalog
+import com.wxn.reader.util.tts.repository.TTSModelsRepository
 import dagger.assisted.Assisted
 import dagger.assisted.AssistedInject
 import kotlinx.coroutines.CancellationException
@@ -65,6 +77,7 @@ class OfflineTtsDownloadWorker @AssistedInject constructor(
     private val ttsPreferencesUtil: TtsPreferencesUtil,
     private val geminiTtsCredentialStore: GeminiTtsCredentialStore,
     private val offlineRepo: OfflineTtsRepository,
+    private val ttsModelsRepository: TTSModelsRepository,
 ) : CoroutineWorker(appContext, params) {
 
     private val notificationManager: NotificationManager by lazy {
@@ -85,11 +98,12 @@ class OfflineTtsDownloadWorker @AssistedInject constructor(
         val notifId = notifIdFor(bookId, chapterIndex)
         ensureDownloadNotificationChannel()
 
-        val tmpDir = offlineRepo.tempChapterDir(bookId, chapterIndex)
+        var poolDir = offlineRepo.chapterBaseDir(bookId, chapterIndex)
         var displayChapterTitle = applicationContext.getString(R.string.audio_offline_chapter_fallback, chapterIndex + 1)
+        var sherpaTts: OfflineTts? = null
         try {
             val book = booksRepository.getBookById(bookId)
-                ?: return failWith(bookId, chapterIndex, notifId, displayChapterTitle, "Book not found.", clearTmp = true, tmpDir = tmpDir)
+                ?: return failWith(bookId, chapterIndex, notifId, displayChapterTitle, "Book not found.", clearTmp = false, tmpDir = poolDir)
 
             var chapter = chaptersRepository.getChapter(bookId, chapterIndex).firstOrNull()
             if (chapter == null) {
@@ -97,7 +111,7 @@ class OfflineTtsDownloadWorker @AssistedInject constructor(
                     .firstOrNull { it.chapterIndex == chapterIndex }
             }
             if (chapter == null) {
-                return failWith(bookId, chapterIndex, notifId, displayChapterTitle, "Chapter $chapterIndex not found.", clearTmp = true, tmpDir = tmpDir)
+                return failWith(bookId, chapterIndex, notifId, displayChapterTitle, "Chapter $chapterIndex not found.", clearTmp = false, tmpDir = poolDir)
             }
             displayChapterTitle = chapter.chapterName.ifBlank { displayChapterTitle }
 
@@ -135,21 +149,24 @@ class OfflineTtsDownloadWorker @AssistedInject constructor(
                 )
             }
 
-            val chunks = if (mode == OfflineTtsMode.HIGH_QUALITY_GEMINI) {
-                TtsChunker.buildChunks(
+            val chunks = when (mode) {
+                OfflineTtsMode.HIGH_QUALITY_GEMINI -> TtsChunker.buildChunks(
                     sentences = sentences,
                     targetMinChars = TtsChunker.GEMINI_TARGET_MIN_CHUNK_CHARS,
                     targetMaxChars = TtsChunker.GEMINI_TARGET_MAX_CHUNK_CHARS,
                 )
-            } else {
-                TtsChunker.buildChunks(sentences)
+                OfflineTtsMode.OFFLINE_NEURAL_AI -> TtsChunker.buildChunks(
+                    sentences = sentences,
+                    targetMinChars = 160,
+                    targetMaxChars = 320,
+                )
+                OfflineTtsMode.FAST_EDGE -> TtsChunker.buildChunks(sentences)
             }
             if (chunks.isEmpty()) {
-                return failWith(bookId, chapterIndex, notifId, displayChapterTitle, "Chapter has no speakable text.", clearTmp = true, tmpDir = tmpDir)
+                return failWith(bookId, chapterIndex, notifId, displayChapterTitle, "Chapter has no speakable text.", clearTmp = false, tmpDir = poolDir)
             }
 
             val geminiApiKeys = geminiTtsCredentialStore.getApiKeys()
-            val geminiApiKey = geminiApiKeys.firstOrNull().orEmpty()
             val geminiModel = ttsPrefs?.geminiModel ?: TtsPreferences.DEFAULT_GEMINI_MODEL
             val geminiVoice = ttsPrefs?.geminiVoice ?: TtsPreferences.DEFAULT_GEMINI_VOICE
             val geminiStyle = ttsPrefs?.geminiStylePrompt.orEmpty()
@@ -157,6 +174,10 @@ class OfflineTtsDownloadWorker @AssistedInject constructor(
             val edgeVoiceOpt = TtsVoiceCatalog.findEdgeVoice(edgeVoice)
             val dualVoiceEnabled = ttsPrefs?.dualVoiceHindiDialogue ?: false
             val hindiDialogueVoice = ttsPrefs?.hindiDialogueVoice ?: TtsPreferences.DEFAULT_HINDI_VOICE
+            val devanagariHinglish = ttsPrefs?.devanagariHinglishAudio ?: false
+            val customPronunciations = TtsTextPreprocessor.parsePronunciations(ttsPrefs?.customPronunciationsJson)
+            val sherpaSpeakerId = ttsPrefs?.selectedSpeaker ?: 0
+            val sherpaSpeed = ttsPrefs?.speed ?: 1.0f
 
             if (mode == OfflineTtsMode.HIGH_QUALITY_GEMINI && geminiApiKeys.isEmpty()) {
                 return failWith(
@@ -166,32 +187,76 @@ class OfflineTtsDownloadWorker @AssistedInject constructor(
                     chapterTitle = displayChapterTitle,
                     message = "Gemini API key is missing. Add it in TTS Settings.",
                     clearTmp = false,
-                    tmpDir = tmpDir,
+                    tmpDir = poolDir,
                 )
             }
 
-            // Preserve already-downloaded incremental chunks on retry/resume when voice/mode match
-            val resumeSignature = buildResumeSignature(
-                mode = mode,
-                model = if (mode == OfflineTtsMode.HIGH_QUALITY_GEMINI) geminiModel else "",
-                voice = if (mode == OfflineTtsMode.HIGH_QUALITY_GEMINI) geminiVoice else edgeVoice,
-                style = geminiStyle,
-                totalChunks = chunks.size,
-                dualVoice = dualVoiceEnabled,
-                hindiVoice = hindiDialogueVoice,
-            )
-            val metaFile = File(tmpDir, RESUME_META_FILE)
-            val existingSig = if (metaFile.exists()) runCatching { metaFile.readText() }.getOrNull() else null
-            if (existingSig != resumeSignature) {
-                tmpDir.deleteRecursively()
-                tmpDir.mkdirs()
-                runCatching { metaFile.writeText(resumeSignature) }
-            } else {
-                tmpDir.mkdirs()
+            var sherpaModelName = ""
+            var sherpaModelLocale = ""
+            if (mode == OfflineTtsMode.OFFLINE_NEURAL_AI) {
+                if (!SherpaOnnxDeviceChecker.isDeviceSupported(applicationContext)) {
+                    return failWith(
+                        bookId = bookId,
+                        chapterIndex = chapterIndex,
+                        notifId = notifId,
+                        chapterTitle = displayChapterTitle,
+                        message = "On-device neural TTS is not supported on this device.",
+                        clearTmp = false,
+                        tmpDir = poolDir,
+                    )
+                }
+                val selectedName = ttsPrefs?.selectedTTSModel?.takeIf { it.isNotBlank() }
+                val modelData = selectedName?.let { ttsModelsRepository.getLocalModelByName(it) }
+                    ?: ttsModelsRepository.getDownloadedModels().firstOrNull()?.firstOrNull()
+                if (modelData == null) {
+                    return failWith(
+                        bookId = bookId,
+                        chapterIndex = chapterIndex,
+                        notifId = notifId,
+                        chapterTitle = displayChapterTitle,
+                        message = "No offline sherpa-onnx voice model installed. Download one in Engines & Voices.",
+                        clearTmp = false,
+                        tmpDir = poolDir,
+                    )
+                }
+                sherpaModelName = modelData.name
+                sherpaModelLocale = modelData.locale
+                sherpaTts = createOfflineSherpaTts(modelData)
+                if (sherpaTts == null) {
+                    return failWith(
+                        bookId = bookId,
+                        chapterIndex = chapterIndex,
+                        notifId = notifId,
+                        chapterTitle = displayChapterTitle,
+                        message = "Failed to initialize local sherpa-onnx model ($sherpaModelName).",
+                        clearTmp = false,
+                        tmpDir = poolDir,
+                    )
+                }
             }
 
+            val engineName = when (mode) {
+                OfflineTtsMode.HIGH_QUALITY_GEMINI -> TTSEngineType.GEMINI.name
+                OfflineTtsMode.FAST_EDGE -> TTSEngineType.EDGE_TTS.name
+                OfflineTtsMode.OFFLINE_NEURAL_AI -> TTSEngineType.OFFLINE_NEURAL_AI.name
+            }
+            val voiceKey = when (mode) {
+                OfflineTtsMode.HIGH_QUALITY_GEMINI -> {
+                    val styleTag = if (geminiStyle.isBlank()) "nostyle" else sha256Short(geminiStyle)
+                    val base = "${geminiModel}_${geminiVoice}_$styleTag"
+                    if (dualVoiceEnabled) "${base}_dv_${hindiDialogueVoice.replace(Regex("[^A-Za-z0-9._-]"), "_")}" else base
+                }
+                OfflineTtsMode.FAST_EDGE -> {
+                    if (dualVoiceEnabled) "${edgeVoice}_dv_${hindiDialogueVoice.replace(Regex("[^A-Za-z0-9._-]"), "_")}" else edgeVoice
+                }
+                OfflineTtsMode.OFFLINE_NEURAL_AI -> "${sherpaModelName}_spk$sherpaSpeakerId"
+            }
+
+            poolDir = offlineRepo.poolDir(bookId, chapterIndex, engineName, voiceKey).apply { mkdirs() }
+            val existingManifest = offlineRepo.loadManifestForPool(poolDir)
+
             val alreadyDoneCount = chunks.count { ch ->
-                val f = File(tmpDir, "chunk_${ch.chunkIndex}.wav")
+                val f = File(poolDir, TtsChunkCache.slotFileName(ch.chunkIndex))
                 f.exists() && f.length() > 44L
             }
             val initialProgress = if (chunks.isNotEmpty()) {
@@ -224,14 +289,24 @@ class OfflineTtsDownloadWorker @AssistedInject constructor(
             var detectedSampleRate = 24000
             var detectedChannels = 1
             var synthesizedSinceStart = 0
+            var completedCount = alreadyDoneCount
+            var synthCharsCount = 0L
+            var synthElapsedMs = 0L
+            val totalRemainingCharsInit = chunks.sumOf { ch ->
+                val f = File(poolDir, TtsChunkCache.slotFileName(ch.chunkIndex))
+                if (f.exists() && f.length() > 44L) 0L else ch.text.length.toLong()
+            }
+            var remainingChars = totalRemainingCharsInit
+            val bypassDevanagari = mode == OfflineTtsMode.OFFLINE_NEURAL_AI &&
+                TtsTextPreprocessor.isSingleLanguageEnglishSherpaModel(sherpaModelLocale, sherpaModelName)
 
             for (chunk in chunks) {
                 if (isStopped) {
                     throw CancellationException("Offline TTS download cancelled")
                 }
 
-                val fileName = "chunk_${chunk.chunkIndex}.wav"
-                val chunkFile = File(tmpDir, fileName)
+                val fileName = TtsChunkCache.slotFileName(chunk.chunkIndex)
+                val chunkFile = File(poolDir, fileName)
                 val cachedChunkAudio = if (chunkFile.exists() && chunkFile.length() > 44L) {
                     runCatching { TtsChunkCache.readWavFile(chunkFile) }.getOrNull()
                 } else {
@@ -242,15 +317,29 @@ class OfflineTtsDownloadWorker @AssistedInject constructor(
                 val boundaries: List<EdgeBoundary>
                 if (cachedChunkAudio != null) {
                     audio = cachedChunkAudio
-                    boundaries = emptyList()
+                    boundaries = existingManifest?.chunks
+                        ?.firstOrNull { it.chunkIndex == chunk.chunkIndex }
+                        ?.wordTimings
+                        ?.map { EdgeBoundary(it.offsetMs, it.durationMs, it.text, isWord = true) }
+                        .orEmpty()
                 } else {
                     if (mode == OfflineTtsMode.HIGH_QUALITY_GEMINI && synthesizedSinceStart > 0) {
                         delay(adaptiveGeminiPaceMs)
                     }
+                    var payloadText = TtsTextPreprocessor.applyCustomPronunciations(chunk.text, customPronunciations)
+                    if (devanagariHinglish && !bypassDevanagari && geminiApiKeys.isNotEmpty()) {
+                        payloadText = TtsTextPreprocessor.convertHinglishToDevanagariCached(
+                            context = applicationContext,
+                            text = payloadText,
+                            apiKeys = geminiApiKeys,
+                        )
+                    }
+
+                    val chunkStartWallMs = System.currentTimeMillis()
                     val synthesized = when (mode) {
                         OfflineTtsMode.HIGH_QUALITY_GEMINI -> {
                             synthesizeGeminiChunkWithDualVoice(
-                                text = chunk.text,
+                                text = payloadText,
                                 apiKeys = geminiApiKeys,
                                 model = geminiModel,
                                 voice = geminiVoice,
@@ -259,13 +348,13 @@ class OfflineTtsDownloadWorker @AssistedInject constructor(
                                 hindiDialogueVoice = hindiDialogueVoice,
                                 notifId = notifId,
                                 chapterTitle = displayChapterTitle,
-                                completedSoFar = chunk.chunkIndex,
+                                completedSoFar = completedCount,
                                 totalChunks = chunks.size,
                             ) to emptyList()
                         }
                         OfflineTtsMode.FAST_EDGE -> {
                             synthesizeEdgeChunkWithDualVoice(
-                                text = chunk.text,
+                                text = payloadText,
                                 edgeVoice = edgeVoice,
                                 edgeLocale = edgeVoiceOpt.locale,
                                 dualVoiceEnabled = dualVoiceEnabled,
@@ -275,13 +364,43 @@ class OfflineTtsDownloadWorker @AssistedInject constructor(
                                 geminiStyle = geminiStyle,
                             )
                         }
+                        OfflineTtsMode.OFFLINE_NEURAL_AI -> {
+                            val localTts = sherpaTts ?: throw TtsSynthesisException("Local sherpa-onnx engine is null.")
+                            val generated = localTts.generateWithConfig(
+                                text = payloadText,
+                                config = GenerationConfig(sid = sherpaSpeakerId, speed = sherpaSpeed),
+                            )
+                            val samples = generated.samples
+                            val sr = generated.sampleRate.coerceAtLeast(8000)
+                            if (samples.isEmpty()) {
+                                throw TtsSynthesisException("Local sherpa-onnx produced empty audio.")
+                            }
+                            val pcm = ByteArray(samples.size * 2)
+                            for (i in samples.indices) {
+                                val s = (samples[i].coerceIn(-1f, 1f) * 32767f).toInt().toShort().toInt()
+                                pcm[i * 2] = (s and 0xFF).toByte()
+                                pcm[i * 2 + 1] = ((s ushr 8) and 0xFF).toByte()
+                            }
+                            PcmAudio(pcmBytes = pcm, sampleRate = sr, channelCount = 1) to emptyList()
+                        }
                     }
+                    val chunkElapsedMs = (System.currentTimeMillis() - chunkStartWallMs).coerceAtLeast(1L)
+                    synthCharsCount += chunk.text.length.coerceAtLeast(1)
+                    synthElapsedMs += chunkElapsedMs
+                    remainingChars = (remainingChars - chunk.text.length).coerceAtLeast(0L)
+
                     audio = synthesized.first
                     boundaries = synthesized.second
                     synthesizedSinceStart++
+                    completedCount = (completedCount + 1).coerceAtMost(chunks.size)
 
-                    // Write chunk immediately so retries preserve all completed chunks on disk
-                    TtsChunkCache.writeWavFile(chunkFile, audio)
+                    val tmpChunk = File(poolDir, "$fileName.tmp")
+                    TtsChunkCache.writeWavFile(tmpChunk, audio)
+                    if (chunkFile.exists()) chunkFile.delete()
+                    if (!tmpChunk.renameTo(chunkFile)) {
+                        tmpChunk.copyTo(chunkFile, overwrite = true)
+                        tmpChunk.delete()
+                    }
                 }
 
                 detectedSampleRate = audio.sampleRate.coerceAtLeast(8000)
@@ -293,6 +412,23 @@ class OfflineTtsDownloadWorker @AssistedInject constructor(
 
                 val chunkStartMs = chapterCursorMs
                 val chunkEndMs = chunkStartMs + chunkDurationMs
+
+                val segmentTimings = TtsChunker.computeSegmentTimings(
+                    chunk = chunk,
+                    totalDurationMs = chunkDurationMs,
+                    boundaries = boundaries,
+                )
+                val wordTimings = boundaries.filter { it.isWord }.map {
+                    ManifestWordTiming(offsetMs = it.offsetMs, durationMs = it.durationMs, text = it.text)
+                }
+                val sentenceTimings = segmentTimings.map {
+                    ManifestSentenceTiming(
+                        sentenceIndex = it.sentenceIndex,
+                        paragraphIndex = it.paragraphIndex,
+                        startMs = it.startMs,
+                        endMs = it.endMs,
+                    )
+                }
 
                 manifestChunks.add(
                     ManifestChunk(
@@ -306,14 +442,11 @@ class OfflineTtsDownloadWorker @AssistedInject constructor(
                         firstParagraphIndex = chunk.firstParagraphIndex,
                         lastParagraphIndex = chunk.lastParagraphIndex,
                         textLength = chunk.text.length,
+                        wordTimings = wordTimings,
+                        sentenceTimings = sentenceTimings,
                     )
                 )
 
-                val segmentTimings = TtsChunker.computeSegmentTimings(
-                    chunk = chunk,
-                    totalDurationMs = chunkDurationMs,
-                    boundaries = boundaries,
-                )
                 val groupedByParagraph = segmentTimings.groupBy { it.paragraphIndex }
                 for ((paraIdx, segs) in groupedByParagraph) {
                     val startInChunk = segs.minOf { it.startMs }
@@ -333,18 +466,26 @@ class OfflineTtsDownloadWorker @AssistedInject constructor(
                 }
 
                 chapterCursorMs = chunkEndMs
-                val completed = chunk.chunkIndex + 1
-                val progress = completed.toFloat() / chunks.size.toFloat()
+                val progress = completedCount.toFloat() / chunks.size.toFloat()
+                val etaSeconds = if (synthCharsCount > 0L && remainingChars > 0L) {
+                    val msPerChar = synthElapsedMs.toDouble() / synthCharsCount.toDouble()
+                    ((remainingChars.toDouble() * msPerChar) / 1000.0).toLong().coerceAtLeast(1L)
+                } else {
+                    null
+                }
 
-                // Incrementally persist manifest.json after every completed chunk so progress never resets to 0%
                 val partialManifest = OfflineChapterManifest(
                     bookId = bookId,
                     chapterIndex = chapterIndex,
                     chapterTitle = chapter.chapterName,
                     mode = mode,
-                    engine = if (mode == OfflineTtsMode.HIGH_QUALITY_GEMINI) TTSEngineType.GEMINI.name else TTSEngineType.EDGE_TTS.name,
-                    model = if (mode == OfflineTtsMode.HIGH_QUALITY_GEMINI) geminiModel else "",
-                    voice = if (mode == OfflineTtsMode.HIGH_QUALITY_GEMINI) geminiVoice else edgeVoice,
+                    engine = engineName,
+                    model = when (mode) {
+                        OfflineTtsMode.HIGH_QUALITY_GEMINI -> geminiModel
+                        OfflineTtsMode.OFFLINE_NEURAL_AI -> sherpaModelName
+                        OfflineTtsMode.FAST_EDGE -> ""
+                    },
+                    voice = voiceKey,
                     sampleRate = detectedSampleRate,
                     channelCount = detectedChannels,
                     totalDurationMs = chapterCursorMs,
@@ -352,40 +493,44 @@ class OfflineTtsDownloadWorker @AssistedInject constructor(
                     createdAtMs = System.currentTimeMillis(),
                     chunks = manifestChunks.toList(),
                     paragraphMappings = paragraphMappings.sortedWith(compareBy({ it.chunkIndex }, { it.paragraphIndex })),
+                    pinned = false,
+                    totalChunksInChapter = chunks.size,
                 )
-                runCatching {
-                    File(tmpDir, "manifest.json").writeText(partialManifest.toJsonString(), Charsets.UTF_8)
-                }
+                offlineRepo.writeManifest(poolDir, partialManifest)
 
                 offlineRepo.updateState(
                     bookId,
                     chapterIndex,
                     OfflineChapterDownloadState.Downloading(
-                        completedChunks = completed,
+                        completedChunks = completedCount,
                         totalChunks = chunks.size,
                         progress = progress,
+                        etaSeconds = etaSeconds,
                     ),
                 )
                 setProgress(workDataOf(KEY_PROGRESS to progress))
                 postProgressNotification(
                     notifId = notifId,
                     chapterTitle = displayChapterTitle,
-                    completed = completed,
+                    completed = completedCount,
                     total = chunks.size,
                     indeterminate = false,
+                    etaSeconds = etaSeconds,
                 )
             }
-
-            runCatching { metaFile.delete() }
 
             val manifest = OfflineChapterManifest(
                 bookId = bookId,
                 chapterIndex = chapterIndex,
                 chapterTitle = chapter.chapterName,
                 mode = mode,
-                engine = if (mode == OfflineTtsMode.HIGH_QUALITY_GEMINI) TTSEngineType.GEMINI.name else TTSEngineType.EDGE_TTS.name,
-                model = if (mode == OfflineTtsMode.HIGH_QUALITY_GEMINI) geminiModel else "",
-                voice = if (mode == OfflineTtsMode.HIGH_QUALITY_GEMINI) geminiVoice else edgeVoice,
+                engine = engineName,
+                model = when (mode) {
+                    OfflineTtsMode.HIGH_QUALITY_GEMINI -> geminiModel
+                    OfflineTtsMode.OFFLINE_NEURAL_AI -> sherpaModelName
+                    OfflineTtsMode.FAST_EDGE -> ""
+                },
+                voice = voiceKey,
                 sampleRate = detectedSampleRate,
                 channelCount = detectedChannels,
                 totalDurationMs = chapterCursorMs,
@@ -393,9 +538,11 @@ class OfflineTtsDownloadWorker @AssistedInject constructor(
                 createdAtMs = System.currentTimeMillis(),
                 chunks = manifestChunks,
                 paragraphMappings = paragraphMappings.sortedWith(compareBy({ it.chunkIndex }, { it.paragraphIndex })),
+                pinned = true,
+                totalChunksInChapter = chunks.size,
             )
 
-            if (!offlineRepo.promoteTempChapter(bookId, chapterIndex, manifest)) {
+            if (!offlineRepo.writeManifest(poolDir, manifest)) {
                 return failWith(
                     bookId = bookId,
                     chapterIndex = chapterIndex,
@@ -403,7 +550,7 @@ class OfflineTtsDownloadWorker @AssistedInject constructor(
                     chapterTitle = displayChapterTitle,
                     message = "Failed saving offline chapter files.",
                     clearTmp = false,
-                    tmpDir = tmpDir,
+                    tmpDir = poolDir,
                 )
             }
 
@@ -437,9 +584,96 @@ class OfflineTtsDownloadWorker @AssistedInject constructor(
                 chapterTitle = displayChapterTitle,
                 message = t.message ?: "Offline download failed.",
                 clearTmp = false,
-                tmpDir = tmpDir,
+                tmpDir = poolDir,
             )
+        } finally {
+            runCatching { sherpaTts?.release() }
         }
+    }
+
+    private fun createOfflineSherpaTts(modelData: com.wxn.reader.util.tts.data.TTSModelData): OfflineTts? {
+        return runCatching {
+            val modelDirName = "${modelData.type}-${modelData.locale}-${modelData.name}"
+            var engineModelDir = File(PathUtil.getDownloadDir(applicationContext, DownloadFileType.TTS_MODEL), modelDirName)
+            if (!engineModelDir.exists()) {
+                val parent = PathUtil.getDownloadDir(applicationContext, DownloadFileType.TTS_MODEL)
+                engineModelDir = parent.listFiles().orEmpty().firstOrNull {
+                    it.isDirectory && it.name.contains(modelData.name) && it.name.startsWith(modelData.type)
+                } ?: engineModelDir
+            }
+            if (!engineModelDir.exists()) return null
+
+            var dataDir = ""
+            var vocoder = ""
+            for (baseData in modelData.base.orEmpty()) {
+                val depDir = PathUtil.getDownloadDir(applicationContext, DownloadFileType.TTS_DEPENDENCY)
+                val dirCandidate = File(depDir, baseData.name)
+                val onnxCandidate = File(depDir, if (baseData.name.endsWith(".onnx")) baseData.name else "${baseData.name}.onnx")
+                val localPath = when {
+                    dirCandidate.exists() && dirCandidate.isDirectory -> dirCandidate.absolutePath
+                    onnxCandidate.exists() && onnxCandidate.isFile -> onnxCandidate.absolutePath
+                    else -> ""
+                }
+                if (baseData.name == "espeak-ng-data") dataDir = localPath
+                else if (baseData.name == "vocos-22khz-univ" || baseData.name == "vocos-16khz-univ") vocoder = localPath
+            }
+
+            var modelName = ""
+            var acousticModelName = ""
+            var voices = ""
+            var lexicon = ""
+            var ruleFsts = ""
+            var isKitten = false
+            val files = engineModelDir.listFiles().orEmpty()
+            when (modelData.type) {
+                MODEL_TYPE_VITS_PIPER -> {
+                    modelName = files.firstOrNull { it.name.endsWith(".onnx") }?.name.orEmpty()
+                }
+                MODEL_TYPE_MATCHA_ICEFALL -> {
+                    for (f in files) {
+                        if (f.name == "lexicon.txt") lexicon = f.name
+                        else if (f.name == "model-steps-3.onnx") acousticModelName = f.name
+                    }
+                }
+                MODEL_TYPE_KITTEN -> {
+                    for (f in files) {
+                        if (f.name.endsWith(".onnx")) modelName = f.name
+                        else if (f.name == "voices.bin") voices = f.name
+                    }
+                    isKitten = true
+                }
+                MODEL_TYPE_KOKORO -> {
+                    val lexs = mutableListOf<String>()
+                    val fsts = mutableListOf<String>()
+                    for (f in files) {
+                        if (f.name.endsWith(".onnx")) modelName = f.name
+                        else if (f.name == "voices.bin") voices = f.name
+                        else if (f.name.startsWith("lexicon") && f.name.endsWith(".txt")) lexs.add(f.absolutePath)
+                        else if (f.name.endsWith(".fst")) fsts.add(f.absolutePath)
+                    }
+                    lexicon = lexs.joinToString(",")
+                    ruleFsts = fsts.joinToString(",")
+                }
+            }
+            val numThreads = if (SherpaOnnxDeviceChecker.isLowEndDevice()) 1 else null
+            val config = getOfflineTtsConfig(
+                modelDir = engineModelDir.absolutePath,
+                modelName = modelName,
+                acousticModelName = acousticModelName,
+                vocoder = vocoder,
+                voices = voices,
+                lexicon = lexicon,
+                dataDir = dataDir,
+                dictDir = "",
+                ruleFsts = ruleFsts,
+                ruleFars = "",
+                numThreads = numThreads,
+                isKitten = isKitten,
+            )
+            OfflineTts(assetManager = null, config = config)
+        }.onFailure {
+            Logger.e("OfflineTtsDownloadWorker: createOfflineSherpaTts failed: ${it.message}")
+        }.getOrNull()
     }
 
     private suspend fun synthesizeGeminiChunkWithDualVoice(
@@ -711,19 +945,25 @@ class OfflineTtsDownloadWorker @AssistedInject constructor(
         completed: Int,
         total: Int,
         indeterminate: Boolean,
+        etaSeconds: Long? = null,
     ): Notification {
         val safeTotal = total.coerceAtLeast(1)
         val pct = ((completed.toFloat() / safeTotal.toFloat()) * 100f).toInt().coerceIn(0, 100)
-        val contentText = applicationContext.getString(
+        val baseText = applicationContext.getString(
             R.string.tts_download_notif_progress,
             completed.coerceIn(0, safeTotal),
             safeTotal,
             pct,
         )
+        val etaSuffix = etaSeconds?.takeIf { it > 0L }?.let { eta ->
+            val mins = eta / 60L
+            val secs = eta % 60L
+            if (mins > 0L) " · ~${mins}m ${secs}s left" else " · ~${secs}s left"
+        }.orEmpty()
         return NotificationCompat.Builder(applicationContext, DOWNLOAD_CHANNEL_ID)
             .setSmallIcon(R.drawable.ic_tts_notification)
             .setContentTitle("${applicationContext.getString(R.string.tts_download_notif_title)} · $chapterTitle")
-            .setContentText(contentText)
+            .setContentText(baseText + etaSuffix)
             .setOngoing(true)
             .setOnlyAlertOnce(true)
             .setProgress(100, pct, indeterminate)
@@ -752,12 +992,13 @@ class OfflineTtsDownloadWorker @AssistedInject constructor(
         completed: Int,
         total: Int,
         indeterminate: Boolean,
+        etaSeconds: Long? = null,
     ) {
         if (!canPostNotifications()) return
         runCatching {
             notificationManager.notify(
                 notifId,
-                buildProgressNotification(chapterTitle, completed, total, indeterminate),
+                buildProgressNotification(chapterTitle, completed, total, indeterminate, etaSeconds),
             )
         }
     }
@@ -822,9 +1063,9 @@ class OfflineTtsDownloadWorker @AssistedInject constructor(
 
         private const val DOWNLOAD_CHANNEL_ID = "tts_offline_download_channel"
         private const val RESUME_META_FILE = "resume_meta.json"
-        private const val GEMINI_INITIAL_PACE_MS = 1800L
-        private const val GEMINI_MAX_PACE_MS = 8000L
-        private const val MAX_GEMINI_RETRIES = 7
+        private const val GEMINI_INITIAL_PACE_MS = 22_000L
+        private const val GEMINI_MAX_PACE_MS = 25_000L
+        private const val MAX_GEMINI_RETRIES = 3
         private const val MAX_EDGE_RETRIES = 3
 
         private fun notifIdFor(bookId: Long, chapterIndex: Int): Int {
@@ -847,8 +1088,13 @@ class OfflineTtsDownloadWorker @AssistedInject constructor(
                 .putInt(KEY_CHAPTER_INDEX, chapterIndex)
                 .putString(KEY_MODE, mode.name)
                 .build()
+            val networkType = if (mode == OfflineTtsMode.OFFLINE_NEURAL_AI) {
+                NetworkType.NOT_REQUIRED
+            } else {
+                NetworkType.CONNECTED
+            }
             val constraints = Constraints.Builder()
-                .setRequiredNetworkType(NetworkType.CONNECTED)
+                .setRequiredNetworkType(networkType)
                 .build()
             return OneTimeWorkRequestBuilder<OfflineTtsDownloadWorker>()
                 .setInputData(data)

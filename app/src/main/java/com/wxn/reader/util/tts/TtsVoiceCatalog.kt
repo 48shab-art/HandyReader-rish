@@ -123,6 +123,8 @@ object TtsVoiceCatalog {
         EdgeVoiceOption("en-US-JennyNeural", "Jenny", "en-US", "English (US)", "Female"),
         EdgeVoiceOption("en-US-AndrewMultilingualNeural", "Andrew", "en-US", "English (US)", "Male"),
         EdgeVoiceOption("en-US-AvaMultilingualNeural", "Ava", "en-US", "English (US)", "Female"),
+        EdgeVoiceOption("en-US-BrianMultilingualNeural", "Brian", "en-US", "English (US)", "Male"),
+        EdgeVoiceOption("en-US-EmmaMultilingualNeural", "Emma", "en-US", "English (US)", "Female"),
         EdgeVoiceOption("en-GB-SoniaNeural", "Sonia", "en-GB", "English (UK)", "Female"),
         EdgeVoiceOption("en-GB-RyanNeural", "Ryan", "en-GB", "English (UK)", "Male"),
         EdgeVoiceOption("en-IN-NeerjaNeural", "Neerja", "en-IN", "English (India)", "Female"),

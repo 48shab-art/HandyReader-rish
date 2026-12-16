@@ -113,10 +113,8 @@ object RenderResources {
         when (style) {
             TtsHighlightStyle.EXPRESSIVE_TYPE -> {
                 if (isSpokenChar) {
-                    paint.isFakeBoldText = true
-                    paint.textSkewX = -0.14f
                     val shifted = if (ttsAccentColor.isReadableOn(pageBgColor)) {
-                        ColorUtils.blendARGB(paint.color, ttsAccentColor, 0.65f)
+                        ColorUtils.blendARGB(paint.color, ttsAccentColor, 0.72f)
                     } else {
                         paint.color
                     }
