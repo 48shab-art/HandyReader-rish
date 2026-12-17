@@ -1051,6 +1051,7 @@ class TtsNavigator(
                 cloudSwitchMutex.withLock {
                     try {
                         if (isShutdown) return@withLock
+                        playbackGenerationId.incrementAndGet()
                         playJob?.cancel()
                         playJob = null
                         val oldSpeech = speech
@@ -1070,7 +1071,11 @@ class TtsNavigator(
                         if (engineType == TTSEngineType.GEMINI.engineCode && resolvedConfig.geminiApiKey.isBlank()) {
                             val firstChapter = curSentences.firstOrNull()?.locator?.chapterIndex
                             val isOfflineReady = resolvedConfig.bookId > 0L && firstChapter != null &&
-                                offlineRepo?.isChapterDownloaded(resolvedConfig.bookId, firstChapter) == true
+                                offlineRepo?.isChapterDownloaded(
+                                    resolvedConfig.bookId,
+                                    firstChapter,
+                                    engine = TTSEngineType.GEMINI.name,
+                                ) == true
                             if (!isOfflineReady) {
                                 runCatching { cloudEngine?.stop() }
                                 callback?.onError(
@@ -1108,7 +1113,15 @@ class TtsNavigator(
                         }
                         val savedResume = if (resolvedConfig.bookId > 0L) resumeStore?.get(resolvedConfig.bookId) else null
                         val chapterIdx = sentencesSnapshot.firstOrNull()?.locator?.chapterIndex
-                        val shouldResumeExact = savedResume != null &&
+                        val targetVoiceBase = when (resolvedConfig.engineType) {
+                            TTSEngineType.GEMINI -> "${resolvedConfig.geminiModel}_${resolvedConfig.geminiVoice}"
+                            else -> resolvedConfig.edgeVoice
+                        }
+                        val resumeMatchesEngine = savedResume != null &&
+                            savedResume.engine == resolvedConfig.engineType.name &&
+                            (savedResume.voice.isBlank() || savedResume.voice.startsWith(targetVoiceBase))
+                        val shouldResumeExact = resumeMatchesEngine &&
+                            savedResume != null &&
                             chapterIdx != null &&
                             savedResume.chapterIndex == chapterIdx &&
                             kotlin.math.abs(savedResume.sentenceIndex - startIdxSnapshot) <= 6

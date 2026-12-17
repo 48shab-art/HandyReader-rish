@@ -14,6 +14,8 @@ data class TtsResumeState(
     val paragraphIndex: Int,
     val sentenceIndex: Int,
     val currentPositionMs: Long,
+    val engine: String = "",
+    val voice: String = "",
     val updatedAtMs: Long = System.currentTimeMillis(),
 )
 
@@ -38,6 +40,8 @@ class TtsResumeStore @Inject constructor(
             put("paragraphIndex", state.paragraphIndex)
             put("sentenceIndex", state.sentenceIndex)
             put("currentPositionMs", state.currentPositionMs.coerceAtLeast(0L))
+            put("engine", state.engine)
+            put("voice", state.voice)
             put("updatedAtMs", state.updatedAtMs)
         }
         prefs.edit()
@@ -57,6 +61,8 @@ class TtsResumeStore @Inject constructor(
                 paragraphIndex = obj.getInt("paragraphIndex"),
                 sentenceIndex = obj.getInt("sentenceIndex"),
                 currentPositionMs = obj.getLong("currentPositionMs").coerceAtLeast(0L),
+                engine = obj.optString("engine", ""),
+                voice = obj.optString("voice", ""),
                 updatedAtMs = obj.optLong("updatedAtMs", 0L),
             )
         }.getOrNull()

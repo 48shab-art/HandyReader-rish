@@ -4308,7 +4308,11 @@ class MainReadViewModel @Inject constructor(
         val activeBookId = _book.value?.id ?: _currentBookId.value ?: 0L
         val activeChapterIdx = pageController.durChapterIndex
         val isOfflineDownloaded = activeBookId > 0L &&
-            offlineTtsDownloadManager.getChapterStatus(activeBookId, activeChapterIdx) is OfflineChapterDownloadState.Downloaded
+            offlineTtsDownloadManager.isChapterDownloaded(
+                bookId = activeBookId,
+                chapterIndex = activeChapterIdx,
+                engine = currentEngine.name,
+            )
         if (currentEngine == TTSEngineType.GEMINI &&
             geminiTtsCredentialStore.getApiKey().isBlank() &&
             !isOfflineDownloaded
@@ -4701,6 +4705,43 @@ class MainReadViewModel @Inject constructor(
             getApplication<Application>().getString(com.wxn.reader.R.string.tts_rebuild_chapter_started),
             android.widget.Toast.LENGTH_SHORT,
         ).show()
+        viewModelScope.launchIO {
+            var sawActive = false
+            offlineTtsDownloadManager.observeBookStatus(bookId).collect { statusMap ->
+                when (val state = statusMap[chapterIndex]) {
+                    is OfflineChapterDownloadState.Queued,
+                    is OfflineChapterDownloadState.Downloading -> {
+                        sawActive = true
+                    }
+                    is OfflineChapterDownloadState.Downloaded -> {
+                        if (sawActive) {
+                            withContext(Dispatchers.Main) {
+                                android.widget.Toast.makeText(
+                                    getApplication(),
+                                    getApplication<Application>().getString(com.wxn.reader.R.string.tts_rebuild_chapter_done),
+                                    android.widget.Toast.LENGTH_SHORT,
+                                ).show()
+                            }
+                            throw kotlinx.coroutines.CancellationException("Rebuild completed")
+                        }
+                    }
+                    is OfflineChapterDownloadState.Failed -> {
+                        withContext(Dispatchers.Main) {
+                            android.widget.Toast.makeText(
+                                getApplication(),
+                                getApplication<Application>().getString(
+                                    com.wxn.reader.R.string.tts_rebuild_chapter_failed,
+                                    state.errorMessage,
+                                ),
+                                android.widget.Toast.LENGTH_LONG,
+                            ).show()
+                        }
+                        throw kotlinx.coroutines.CancellationException("Rebuild failed")
+                    }
+                    else -> Unit
+                }
+            }
+        }
     }
 
     fun exportOfflineChapterAudiobook(chapterIndex: Int, chapterTitle: String) {
@@ -4798,35 +4839,47 @@ class MainReadViewModel @Inject constructor(
         ttsVoicePreviewPlayer.clearError()
     }
 
+    private fun restartPlaybackInNewVoiceIfPlaying(wasPlaying: Boolean) {
+        pageController.ttsStateHolder.updateEngineInitState(TtsEngineStatus.IDLE)
+        if (wasPlaying) {
+            pageController.pauseTtsPlaying()
+            ttsPlay()
+        }
+    }
+
     fun updateGeminiModel(model: String) {
         viewModelScope.launchIO {
             val prefs = _ttsPrefs.value ?: return@launchIO
+            val wasPlaying = _ttsPlayStatus.value.isPlaying || _ttsPlayStatus.value == TtsPlaybackStatus.PENDING_PLAYING
             ttsPreferencesUtil.updatePreferences(prefs.copy(geminiModel = model))
-            pageController.ttsStateHolder.updateEngineInitState(TtsEngineStatus.IDLE)
+            restartPlaybackInNewVoiceIfPlaying(wasPlaying)
         }
     }
 
     fun updateGeminiVoice(voice: String) {
         viewModelScope.launchIO {
             val prefs = _ttsPrefs.value ?: return@launchIO
+            val wasPlaying = _ttsPlayStatus.value.isPlaying || _ttsPlayStatus.value == TtsPlaybackStatus.PENDING_PLAYING
             ttsPreferencesUtil.updatePreferences(prefs.copy(geminiVoice = voice))
-            pageController.ttsStateHolder.updateEngineInitState(TtsEngineStatus.IDLE)
+            restartPlaybackInNewVoiceIfPlaying(wasPlaying)
         }
     }
 
     fun updateGeminiStylePrompt(prompt: String) {
         viewModelScope.launchIO {
             val prefs = _ttsPrefs.value ?: return@launchIO
+            val wasPlaying = _ttsPlayStatus.value.isPlaying || _ttsPlayStatus.value == TtsPlaybackStatus.PENDING_PLAYING
             ttsPreferencesUtil.updatePreferences(prefs.copy(geminiStylePrompt = prompt))
-            pageController.ttsStateHolder.updateEngineInitState(TtsEngineStatus.IDLE)
+            restartPlaybackInNewVoiceIfPlaying(wasPlaying)
         }
     }
 
     fun updateEdgeVoice(voiceShortName: String) {
         viewModelScope.launchIO {
             val prefs = _ttsPrefs.value ?: return@launchIO
+            val wasPlaying = _ttsPlayStatus.value.isPlaying || _ttsPlayStatus.value == TtsPlaybackStatus.PENDING_PLAYING
             ttsPreferencesUtil.updatePreferences(prefs.copy(edgeVoice = voiceShortName))
-            pageController.ttsStateHolder.updateEngineInitState(TtsEngineStatus.IDLE)
+            restartPlaybackInNewVoiceIfPlaying(wasPlaying)
         }
     }
 
@@ -4885,14 +4938,15 @@ class MainReadViewModel @Inject constructor(
                 _localTTSModels.value = emptyList<TTSModelData>()
             }
 
-            if (_ttsPlayStatus.value.isPlaying) {
+            val wasPlaying = _ttsPlayStatus.value.isPlaying || _ttsPlayStatus.value == TtsPlaybackStatus.PENDING_PLAYING
+            if (wasPlaying) {
                 pauseTtsPlaying()
             } else {
                 _ttsPlayStatus.value = TtsPlaybackStatus.PAUSED
             }
 
-            //更改引擎,则需要重新初始化引擎
-            pageController.ttsStateHolder.updateEngineInitState(TtsEngineStatus.IDLE)
+            //更改引擎,则需要重新初始化引擎并立即以新引擎从当前段落续播
+            restartPlaybackInNewVoiceIfPlaying(wasPlaying)
         }
     }
 
@@ -4939,6 +4993,7 @@ class MainReadViewModel @Inject constructor(
         Logger.i("MainReadViewModel:selectTtsModel:${model.name}")
         viewModelScope.launchIO {
             val ttsPrefs = _ttsPrefs.value ?: return@launchIO
+            val wasPlaying = _ttsPlayStatus.value.isPlaying || _ttsPlayStatus.value == TtsPlaybackStatus.PENDING_PLAYING
             ttsPreferencesUtil.updatePreferences(
                 ttsPrefs.copy(
                     selectedTTSModel = model.name,
@@ -4946,6 +5001,7 @@ class MainReadViewModel @Inject constructor(
                 )
             )
             _currentSpeakers.value = model.speakers
+            restartPlaybackInNewVoiceIfPlaying(wasPlaying)
 
             withContext(Dispatchers.Main) {
                 onCompleteed.invoke()
@@ -4971,11 +5027,13 @@ class MainReadViewModel @Inject constructor(
     fun selectSpeaker(speakerId: Int) {
         viewModelScope.launchIO {
             val ttsPrefs = _ttsPrefs.value ?: return@launchIO
+            val wasPlaying = _ttsPlayStatus.value.isPlaying || _ttsPlayStatus.value == TtsPlaybackStatus.PENDING_PLAYING
             ttsPreferencesUtil.updatePreferences(
                 ttsPrefs.copy(
                     selectedSpeaker = speakerId
                 )
             )
+            restartPlaybackInNewVoiceIfPlaying(wasPlaying)
         }
     }
 

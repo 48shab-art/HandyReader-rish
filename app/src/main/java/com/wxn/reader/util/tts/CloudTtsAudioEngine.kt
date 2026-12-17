@@ -702,11 +702,24 @@ class CloudTtsAudioEngine(
                 .coerceAtLeast(1L)
             observedChunkDurationsMs[idx] = chunkDurationMs
 
-            val timings = TtsChunker.computeSegmentTimings(
-                chunk = chunk,
-                totalDurationMs = chunkDurationMs,
-                boundaries = synthesized.boundaries,
-            )
+            val timings = if (synthesized.usedEngine == TTSEngineType.OFFLINE_NEURAL_AI) {
+                val firstSeg = chunk.segments.firstOrNull()
+                listOf(
+                    SegmentTiming(
+                        sentenceIndex = firstSeg?.sentenceIndex ?: chunk.firstSentenceIndex,
+                        paragraphIndex = firstSeg?.paragraphIndex ?: chunk.firstParagraphIndex,
+                        locator = firstSeg?.locator ?: chunk.locator,
+                        startMs = 0L,
+                        endMs = chunkDurationMs,
+                    )
+                )
+            } else {
+                TtsChunker.computeSegmentTimings(
+                    chunk = chunk,
+                    totalDurationMs = chunkDurationMs,
+                    boundaries = synthesized.boundaries,
+                )
+            }
 
             val startOffsetMs = pendingResumeOffsetMs.coerceIn(0L, (chunkDurationMs - 20L).coerceAtLeast(0L))
             pendingResumeOffsetMs = 0L
@@ -947,17 +960,37 @@ class CloudTtsAudioEngine(
     ): SynthesizedChunk {
         val chapterIndex = chunk.locator.chapterIndex
 
-        // 1. Check Offline Chapter Downloader store first (works with zero network)
+        // 1. Check Offline Chapter Downloader store first (strictly isolated by engine + voice)
+        val primaryKey = cacheKeyFor(config, chapterIndex, chunk.chunkIndex, config.engineType)
         if (config.bookId > 0L) {
-            val offlineAudio = offlineRepo?.loadChunkAudio(config.bookId, chapterIndex, chunk.chunkIndex)
+            val offlineAudio = offlineRepo?.loadChunkAudio(
+                bookId = config.bookId,
+                chapterIndex = chapterIndex,
+                chunkIndex = chunk.chunkIndex,
+                engine = primaryKey.engine,
+                voice = primaryKey.voice,
+            )
             if (offlineAudio != null) {
-                val manifest = offlineRepo?.loadManifest(config.bookId, chapterIndex)
+                val manifest = offlineRepo?.loadManifest(
+                    bookId = config.bookId,
+                    chapterIndex = chapterIndex,
+                    engine = primaryKey.engine,
+                    voice = primaryKey.voice,
+                )
+                val resolvedEngine = when (manifest?.engine) {
+                    TTSEngineType.GEMINI.name -> TTSEngineType.GEMINI
+                    TTSEngineType.OFFLINE_NEURAL_AI.name -> TTSEngineType.OFFLINE_NEURAL_AI
+                    else -> TTSEngineType.EDGE_TTS
+                }
                 val boundaries = if (manifest != null) {
-                    val chunkSentenceTimings = manifest.chunks
-                        .firstOrNull { it.chunkIndex == chunk.chunkIndex }
-                        ?.sentenceTimings
-                        .orEmpty()
-                    if (chunkSentenceTimings.isNotEmpty()) {
+                    val mc = manifest.chunks.firstOrNull { it.chunkIndex == chunk.chunkIndex }
+                    val wordBoundaries = mc?.wordTimings.orEmpty().map {
+                        EdgeBoundary(it.offsetMs, it.durationMs, it.text, isWord = true)
+                    }
+                    val chunkSentenceTimings = mc?.sentenceTimings.orEmpty()
+                    if (resolvedEngine == TTSEngineType.EDGE_TTS && wordBoundaries.isNotEmpty()) {
+                        wordBoundaries
+                    } else if (chunkSentenceTimings.isNotEmpty()) {
                         chunkSentenceTimings.map {
                             EdgeBoundary(it.startMs, (it.endMs - it.startMs).coerceAtLeast(0L), "", isWord = false)
                         }
@@ -972,13 +1005,12 @@ class CloudTtsAudioEngine(
                 return SynthesizedChunk(
                     audio = offlineAudio,
                     boundaries = boundaries,
-                    usedEngine = if (manifest?.engine == TTSEngineType.GEMINI.name) TTSEngineType.GEMINI else TTSEngineType.EDGE_TTS,
+                    usedEngine = resolvedEngine,
                 )
             }
         }
 
         // 2. Check disk lookahead cache
-        val primaryKey = cacheKeyFor(config, chapterIndex, chunk.chunkIndex, config.engineType)
         if (config.bookId > 0L) {
             chunkCache?.get(primaryKey)?.let { cached ->
                 return SynthesizedChunk(cached.audio, cached.boundaries, config.engineType)
@@ -1229,17 +1261,19 @@ class CloudTtsAudioEngine(
         chunkIndex: Int,
     ): Boolean {
         if (config.bookId <= 0L) return false
-        if (offlineRepo?.loadChunkAudio(config.bookId, chapterIndex, chunkIndex) != null) {
+        val key = cacheKeyFor(config, chapterIndex, chunkIndex, config.engineType)
+        if (offlineRepo?.loadChunkAudio(config.bookId, chapterIndex, chunkIndex, key.engine, key.voice) != null) {
             return true
         }
-        val key = cacheKeyFor(config, chapterIndex, chunkIndex, config.engineType)
         return chunkCache?.contains(key) == true
     }
 
     private fun isCurrentChapterDownloadedOffline(): Boolean {
         val cfg = currentConfig ?: return false
         val chapterIdx = chunks.firstOrNull()?.locator?.chapterIndex ?: return false
-        return cfg.bookId > 0L && offlineRepo?.isChapterDownloaded(cfg.bookId, chapterIdx) == true
+        if (cfg.bookId <= 0L) return false
+        val key = cacheKeyFor(cfg, chapterIdx, 0, cfg.engineType)
+        return offlineRepo?.isChapterDownloaded(cfg.bookId, chapterIdx, key.engine, key.voice) == true
     }
 
     private fun cacheKeyFor(
@@ -1325,22 +1359,36 @@ class CloudTtsAudioEngine(
             )
         }
         val pcms = ArrayList<PcmAudio>(spans.size)
+        val mergedBoundaries = ArrayList<EdgeBoundary>()
+        var elapsedMs = 0L
         for (span in spans) {
             if (span.isHindiDialogue) {
-                pcms.add(synthesizeHindiSpanAudio(span.text, config))
+                val pcm = synthesizeHindiSpanAudio(span.text, config)
+                pcms.add(pcm)
+                val bytesPerFrame = 2 * pcm.channelCount.coerceIn(1, 2)
+                val frames = (pcm.pcmBytes.size / bytesPerFrame).toLong()
+                val spanDurMs = ((frames * 1000L) / pcm.sampleRate.coerceAtLeast(8000)).coerceAtLeast(0L)
+                mergedBoundaries.add(EdgeBoundary(elapsedMs, spanDurMs, span.text, isWord = true))
+                elapsedMs += spanDurMs
             } else {
-                pcms.add(
-                    EdgeTtsClient.synthesizeWithBoundaries(
-                        text = span.text,
-                        voiceShortName = config.edgeVoice,
-                        locale = primaryVoice.locale,
-                    ).audio
+                val res = EdgeTtsClient.synthesizeWithBoundaries(
+                    text = span.text,
+                    voiceShortName = config.edgeVoice,
+                    locale = primaryVoice.locale,
                 )
+                pcms.add(res.audio)
+                for (b in res.boundaries) {
+                    mergedBoundaries.add(b.copy(offsetMs = elapsedMs + b.offsetMs))
+                }
+                val bytesPerFrame = 2 * res.audio.channelCount.coerceIn(1, 2)
+                val frames = (res.audio.pcmBytes.size / bytesPerFrame).toLong()
+                val spanDurMs = ((frames * 1000L) / res.audio.sampleRate.coerceAtLeast(8000)).coerceAtLeast(0L)
+                elapsedMs += spanDurMs
             }
         }
         return EdgeSynthesisResult(
             audio = HinglishDialogueRouter.concatenatePcm(pcms),
-            boundaries = emptyList(),
+            boundaries = mergedBoundaries,
         )
     }
 
@@ -1469,6 +1517,7 @@ class CloudTtsAudioEngine(
         val chapterIdx = chunks.getOrNull(currentChunkIndex)?.locator?.chapterIndex ?: return
         if (cfg.bookId <= 0L) return
         lastResumePersistMs = System.currentTimeMillis()
+        val key = cacheKeyFor(cfg, chapterIdx, currentChunkIndex, cfg.engineType)
         resumeStore?.save(
             TtsResumeState(
                 bookId = cfg.bookId,
@@ -1477,6 +1526,8 @@ class CloudTtsAudioEngine(
                 paragraphIndex = currentParagraphIndex,
                 sentenceIndex = currentSentenceIndex,
                 currentPositionMs = currentChunkPositionMs,
+                engine = key.engine,
+                voice = key.voice,
                 updatedAtMs = lastResumePersistMs,
             )
         )

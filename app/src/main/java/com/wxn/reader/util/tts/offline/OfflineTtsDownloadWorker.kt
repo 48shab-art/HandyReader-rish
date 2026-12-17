@@ -1097,6 +1097,10 @@ class OfflineTtsDownloadWorker @AssistedInject constructor(
             return "offline_tts_${bookId}_$chapterIndex"
         }
 
+        fun uniqueWorkName(bookId: Long, chapterIndex: Int, mode: OfflineTtsMode): String {
+            return "offline_tts_${bookId}_${chapterIndex}_${mode.name}"
+        }
+
         fun bookTag(bookId: Long): String = "offline_tts_book_$bookId"
 
         fun buildRequest(
@@ -1122,6 +1126,7 @@ class OfflineTtsDownloadWorker @AssistedInject constructor(
                 .setConstraints(constraints)
                 .addTag(bookTag(bookId))
                 .addTag(uniqueWorkName(bookId, chapterIndex))
+                .addTag(uniqueWorkName(bookId, chapterIndex, mode))
                 .build()
         }
     }

@@ -1,7 +1,13 @@
 package com.wxn.reader.util.tts.offline
 
+import android.Manifest
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
 import android.content.ContentValues
 import android.content.Context
+import android.content.Intent
+import android.content.pm.PackageManager
 import android.media.MediaCodec
 import android.media.MediaCodecInfo
 import android.media.MediaFormat
@@ -10,7 +16,10 @@ import android.net.Uri
 import android.os.Build
 import android.os.Environment
 import android.provider.MediaStore
+import androidx.core.app.NotificationCompat
+import androidx.core.content.ContextCompat
 import com.wxn.base.util.Logger
+import com.wxn.reader.R
 import com.wxn.reader.util.tts.PcmAudio
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -26,6 +35,8 @@ data class ExportedAudiobook(
     val lrcFileName: String,
     val audioUri: Uri,
     val lrcUri: Uri?,
+    val audioMimeType: String,
+    val savedPath: String,
 )
 
 /**
@@ -37,6 +48,7 @@ data class ExportedAudiobook(
 object AudiobookExporter {
 
     private const val RELATIVE_EXPORT_DIR = "HandyReader/Audiobooks"
+    private const val EXPORT_CHANNEL_ID = "handyreader_audiobook_export"
 
     suspend fun exportChapter(
         context: Context,
@@ -47,9 +59,11 @@ object AudiobookExporter {
         bookAuthor: String,
         chapterTitle: String,
         paragraphTexts: Map<Int, String> = emptyMap(),
+        engine: String? = null,
+        voice: String? = null,
     ): Result<ExportedAudiobook> = withContext(Dispatchers.IO) {
         runCatching {
-            val manifest = offlineRepo.loadManifest(bookId, chapterIndex)
+            val manifest = offlineRepo.loadManifest(bookId, chapterIndex, engine, voice)
                 ?: error("Chapter audio manifest not found.")
             val sortedChunks = manifest.chunks.sortedBy { it.chunkIndex }
             if (sortedChunks.isEmpty()) {
@@ -58,8 +72,13 @@ object AudiobookExporter {
 
             val pcmChunks = ArrayList<PcmAudio>(sortedChunks.size)
             for (mc in sortedChunks) {
-                val audio = offlineRepo.loadChunkAudio(bookId, chapterIndex, mc.chunkIndex)
-                    ?: error("Missing audio chunk #${mc.chunkIndex}.")
+                val audio = offlineRepo.loadChunkAudio(
+                    bookId = bookId,
+                    chapterIndex = chapterIndex,
+                    chunkIndex = mc.chunkIndex,
+                    engine = manifest.engine,
+                    voice = manifest.voice,
+                ) ?: error("Missing audio chunk #${mc.chunkIndex}.")
                 pcmChunks.add(audio)
             }
 
@@ -113,9 +132,6 @@ object AudiobookExporter {
                     sourceFile = audioSourceFile,
                     displayName = audioFileName,
                     mimeType = audioMime,
-                    title = chapterTitle.ifBlank { manifest.chapterTitle },
-                    artist = bookAuthor.ifBlank { bookTitle },
-                    album = bookTitle,
                 )
             } finally {
                 audioSourceFile.delete()
@@ -134,16 +150,22 @@ object AudiobookExporter {
                     context = context,
                     bytes = lrcContent.toByteArray(Charsets.UTF_8),
                     displayName = lrcFileName,
-                    mimeType = "text/plain",
+                    mimeType = "application/octet-stream",
                 )
+            }.onFailure { err ->
+                Logger.w("AudiobookExporter: LRC export failed: ${err.message}")
             }.getOrNull()
 
-            ExportedAudiobook(
+            val exported = ExportedAudiobook(
                 audioFileName = audioFileName,
                 lrcFileName = lrcFileName,
                 audioUri = audioUri,
                 lrcUri = lrcUri,
+                audioMimeType = audioMime,
+                savedPath = "Download/$RELATIVE_EXPORT_DIR/$audioFileName",
             )
+            showExportCompleteNotification(context, exported)
+            exported
         }
     }
 
@@ -327,9 +349,6 @@ object AudiobookExporter {
         sourceFile: File,
         displayName: String,
         mimeType: String,
-        title: String = "",
-        artist: String = "",
-        album: String = "",
     ): Uri {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             val values = ContentValues().apply {
@@ -337,9 +356,6 @@ object AudiobookExporter {
                 put(MediaStore.MediaColumns.MIME_TYPE, mimeType)
                 put(MediaStore.MediaColumns.RELATIVE_PATH, "${Environment.DIRECTORY_DOWNLOADS}/$RELATIVE_EXPORT_DIR")
                 put(MediaStore.MediaColumns.IS_PENDING, 1)
-                if (title.isNotBlank()) put(MediaStore.Audio.Media.TITLE, title)
-                if (artist.isNotBlank()) put(MediaStore.Audio.Media.ARTIST, artist)
-                if (album.isNotBlank()) put(MediaStore.Audio.Media.ALBUM, album)
             }
             val resolver = context.contentResolver
             val uri = resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values)
@@ -348,9 +364,10 @@ object AudiobookExporter {
                 resolver.openOutputStream(uri)?.use { out ->
                     sourceFile.inputStream().use { inp -> inp.copyTo(out) }
                 } ?: error("Failed to open MediaStore output stream")
-                values.clear()
-                values.put(MediaStore.MediaColumns.IS_PENDING, 0)
-                resolver.update(uri, values, null, null)
+                val clearPending = ContentValues().apply {
+                    put(MediaStore.MediaColumns.IS_PENDING, 0)
+                }
+                resolver.update(uri, clearPending, null, null)
                 return uri
             } catch (t: Throwable) {
                 runCatching { resolver.delete(uri, null, null) }
@@ -364,6 +381,65 @@ object AudiobookExporter {
             sourceFile.copyTo(destFile, overwrite = true)
             return Uri.fromFile(destFile)
         }
+    }
+
+    private fun showExportCompleteNotification(context: Context, exported: ExportedAudiobook) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            val granted = ContextCompat.checkSelfPermission(
+                context,
+                Manifest.permission.POST_NOTIFICATIONS,
+            ) == PackageManager.PERMISSION_GRANTED
+            if (!granted) return
+        }
+        val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            val channel = NotificationChannel(
+                EXPORT_CHANNEL_ID,
+                context.getString(R.string.tts_export_audiobook),
+                NotificationManager.IMPORTANCE_DEFAULT,
+            )
+            nm.createNotificationChannel(channel)
+        }
+
+        val viewIntent = Intent(Intent.ACTION_VIEW).apply {
+            setDataAndType(exported.audioUri, exported.audioMimeType)
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        val viewPi = PendingIntent.getActivity(
+            context,
+            exported.audioFileName.hashCode(),
+            viewIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+        )
+
+        val shareIntent = Intent.createChooser(
+            Intent(Intent.ACTION_SEND).apply {
+                type = exported.audioMimeType
+                putExtra(Intent.EXTRA_STREAM, exported.audioUri)
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            },
+            context.getString(R.string.tts_export_share),
+        ).apply {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        val sharePi = PendingIntent.getActivity(
+            context,
+            exported.audioFileName.hashCode() + 1,
+            shareIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+        )
+
+        val notif = NotificationCompat.Builder(context, EXPORT_CHANNEL_ID)
+            .setSmallIcon(R.drawable.ic_launcher_foreground)
+            .setContentTitle(context.getString(R.string.tts_export_audiobook))
+            .setContentText(exported.savedPath)
+            .setStyle(NotificationCompat.BigTextStyle().bigText(exported.savedPath))
+            .setContentIntent(viewPi)
+            .setAutoCancel(true)
+            .addAction(0, context.getString(R.string.tts_export_share), sharePi)
+            .build()
+
+        nm.notify(44000 + (exported.audioFileName.hashCode() and 0x3FFF), notif)
     }
 
     private fun saveBytesToDownloads(

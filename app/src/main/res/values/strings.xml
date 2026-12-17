@@ -1136,6 +1136,14 @@
     <string name="audio_offline_manager_title">Offline Downloaded Audio</string>
     <string name="audio_offline_empty">No downloaded chapter audio yet</string>
     <string name="audio_offline_empty_desc">Download chapters from the Reader Chapters drawer or Listen settings for offline playback.</string>
+    <plurals name="audio_offline_chapters">
+        <item quantity="one">%1$d chapter</item>
+        <item quantity="other">%1$d chapters</item>
+    </plurals>
+    <string name="audio_offline_downloaded_label">Downloaded Chapters</string>
+    <string name="audio_offline_autocache_label">Auto-Cache Pool</string>
+    <string name="audio_offline_clear_cache">Clear Cache</string>
+    <string name="audio_offline_clear_cache_desc">Delete unpinned live-cached audio (%1$s)? Downloaded chapters stay untouched.</string>
     <string name="audio_offline_summary">%1$d chapters · %2$s</string>
     <string name="audio_offline_none">None cached</string>
     <string name="audio_offline_clear_all">Clear All</string>
@@ -1208,11 +1216,14 @@
     <string name="tts_voice_filter_female">Female</string>
     <string name="tts_voice_filter_male">Male</string>
     <string name="tts_export_audiobook">Export Audiobook</string>
-    <string name="tts_export_audiobook_desc">Save audio &amp; synced .lrc to Downloads/HandyReader/Audiobooks/</string>
+    <string name="tts_export_audiobook_desc">Save audio &amp; synced .lrc to Download/HandyReader/Audiobooks/</string>
     <string name="tts_exporting_audiobook">Exporting audiobook…</string>
-    <string name="tts_export_audiobook_success">Exported to Downloads/HandyReader/Audiobooks/%1$s</string>
+    <string name="tts_export_audiobook_success">Exported to Download/HandyReader/Audiobooks/%1$s</string>
     <string name="tts_export_audiobook_failed">Audiobook export failed: %1$s</string>
+    <string name="tts_export_share">Share</string>
     <string name="tts_rebuild_chapter">Rebuild Chapter</string>
     <string name="tts_rebuild_chapter_desc">Wipe and re-render audio with current engine &amp; voice</string>
     <string name="tts_rebuild_chapter_started">Rebuilding chapter audio…</string>
+    <string name="tts_rebuild_chapter_done">Chapter audio rebuilt</string>
+    <string name="tts_rebuild_chapter_failed">Rebuild failed: %1$s</string>
 </resources>

@@ -29,7 +29,7 @@ class OfflineTtsDownloadManager @Inject constructor(
         repository.updateState(bookId, chapterIndex, OfflineChapterDownloadState.Queued)
         val request = OfflineTtsDownloadWorker.buildRequest(bookId, chapterIndex, mode)
         workManager.enqueueUniqueWork(
-            OfflineTtsDownloadWorker.uniqueWorkName(bookId, chapterIndex),
+            OfflineTtsDownloadWorker.uniqueWorkName(bookId, chapterIndex, mode),
             ExistingWorkPolicy.REPLACE,
             request,
         )
@@ -47,6 +47,9 @@ class OfflineTtsDownloadManager @Inject constructor(
 
     fun cancelChapterDownload(bookId: Long, chapterIndex: Int) {
         workManager.cancelUniqueWork(OfflineTtsDownloadWorker.uniqueWorkName(bookId, chapterIndex))
+        OfflineTtsMode.entries.forEach { mode ->
+            workManager.cancelUniqueWork(OfflineTtsDownloadWorker.uniqueWorkName(bookId, chapterIndex, mode))
+        }
         if (!repository.isChapterDownloaded(bookId, chapterIndex)) {
             repository.updateState(bookId, chapterIndex, OfflineChapterDownloadState.NotDownloaded)
         }
@@ -54,6 +57,15 @@ class OfflineTtsDownloadManager @Inject constructor(
 
     fun cancelBookDownloads(bookId: Long) {
         workManager.cancelAllWorkByTag(OfflineTtsDownloadWorker.bookTag(bookId))
+    }
+
+    fun isChapterDownloaded(
+        bookId: Long,
+        chapterIndex: Int,
+        engine: String? = null,
+        voice: String? = null,
+    ): Boolean {
+        return repository.isChapterDownloaded(bookId, chapterIndex, engine, voice)
     }
 
     fun getChapterStatus(bookId: Long, chapterIndex: Int): OfflineChapterDownloadState {
@@ -80,18 +92,24 @@ class OfflineTtsDownloadManager @Inject constructor(
         return repository.observeAllDownloadedBooks()
     }
 
-    fun deleteChapter(bookId: Long, chapterIndex: Int) {
+    fun deleteChapter(
+        bookId: Long,
+        chapterIndex: Int,
+        engine: String? = null,
+        voice: String? = null,
+    ) {
         cancelChapterDownload(bookId, chapterIndex)
-        repository.deleteChapter(bookId, chapterIndex)
+        repository.deleteChapter(bookId, chapterIndex, engine, voice)
     }
 
     fun rebuildChapter(
         bookId: Long,
         chapterIndex: Int,
         engineType: TTSEngineType,
+        voice: String? = null,
     ) {
         if (bookId <= 0L || chapterIndex < 0) return
-        deleteChapter(bookId, chapterIndex)
+        deleteChapter(bookId, chapterIndex, engineType.name, voice)
         val mode = when (engineType) {
             TTSEngineType.GEMINI -> OfflineTtsMode.HIGH_QUALITY_GEMINI
             TTSEngineType.OFFLINE_NEURAL_AI -> OfflineTtsMode.OFFLINE_NEURAL_AI

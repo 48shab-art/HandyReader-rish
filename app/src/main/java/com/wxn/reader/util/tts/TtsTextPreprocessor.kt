@@ -117,7 +117,7 @@ object TtsTextPreprocessor {
         if (trimmed.isEmpty() || apiKeys.isEmpty()) return text
 
         val cacheDir = File(context.filesDir, "hinglish_cache").apply { mkdirs() }
-        val cacheKey = sha256Hex(trimmed)
+        val cacheKey = sha256Hex("v2:$trimmed")
         val cacheFile = File(cacheDir, "$cacheKey.txt")
         if (cacheFile.exists() && cacheFile.length() > 0L) {
             val cached = runCatching { cacheFile.readText(Charsets.UTF_8) }.getOrNull()
@@ -145,8 +145,8 @@ object TtsTextPreprocessor {
 
     private suspend fun callGeminiHinglishConversion(text: String, apiKey: String): String {
         val prompt = """
-            Convert any Romanized Hindi words, phrases, or Indian names in the following text into natural Devanagari script so a multilingual TTS pronounces them accurately.
-            Keep all English words, punctuation, numbers, and sentence structure unchanged.
+            Convert any Romanized Hindi/Hinglish words, phrases, and Indian personal or place names (e.g., Rishab, Savita, Arjun, Mumbai, Varanasi) into natural Devanagari script so a multilingual TTS pronounces them accurately—EVEN when they appear inside pure English narration sentences.
+            Keep all other English words, punctuation, numbers, and sentence structure completely unchanged.
             Return ONLY the converted text with no explanations or markdown.
 
             Text:

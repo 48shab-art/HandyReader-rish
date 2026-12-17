@@ -66,6 +66,12 @@ class AudioPlayerSettingsViewModel @Inject constructor(
     val loadingPreviewVoiceId: StateFlow<String?> = voicePreviewPlayer.loadingVoiceId
     val previewError: StateFlow<String?> = voicePreviewPlayer.previewError
 
+    val unpinnedCacheSizeBytes: StateFlow<Long> = offlineTtsRepository.observeUnpinnedCacheSizeBytes()
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), 0L)
+
+    private val _rebuildingChapters = kotlinx.coroutines.flow.MutableStateFlow<Map<Pair<Long, Int>, Float?>>(emptyMap())
+    val rebuildingChapters: StateFlow<Map<Pair<Long, Int>, Float?>> = _rebuildingChapters
+
     val downloadedAudioBooks: StateFlow<List<DownloadedAudioBookItem>> = combine(
         offlineDownloadManager.observeAllDownloadedBooks(),
         booksRepository.getAllBooks(),
@@ -224,23 +230,80 @@ class AudioPlayerSettingsViewModel @Inject constructor(
         }
     }
 
-    fun deleteOfflineChapter(bookId: Long, chapterIndex: Int) {
+    fun deleteOfflineChapter(
+        bookId: Long,
+        chapterIndex: Int,
+        engine: String? = null,
+        voice: String? = null,
+    ) {
         viewModelScope.launch(Dispatchers.IO) {
-            offlineDownloadManager.deleteChapter(bookId, chapterIndex)
+            offlineDownloadManager.deleteChapter(bookId, chapterIndex, engine, voice)
         }
     }
 
-    fun rebuildOfflineChapter(bookId: Long, chapterIndex: Int) {
+    fun rebuildOfflineChapter(
+        bookId: Long,
+        chapterIndex: Int,
+        engine: String? = null,
+        voice: String? = null,
+    ) {
+        val key = bookId to chapterIndex
+        if (_rebuildingChapters.value.containsKey(key)) return
+        _rebuildingChapters.value = _rebuildingChapters.value + (key to null)
         viewModelScope.launch(Dispatchers.IO) {
-            val engineType = ttsPreferencesUtil.ttsPreferencesFlow.firstOrNull()?.ttsEngineType
+            val engineType = engine?.let { raw ->
+                TTSEngineType.entries.firstOrNull { it.name == raw }
+            } ?: ttsPreferencesUtil.ttsPreferencesFlow.firstOrNull()?.ttsEngineType
                 ?: TTSEngineType.EDGE_TTS
-            offlineDownloadManager.rebuildChapter(bookId, chapterIndex, engineType)
+            offlineDownloadManager.rebuildChapter(bookId, chapterIndex, engineType, voice)
             withContext(Dispatchers.Main) {
                 android.widget.Toast.makeText(
                     getApplication(),
                     getApplication<Application>().getString(R.string.tts_rebuild_chapter_started),
                     android.widget.Toast.LENGTH_SHORT,
                 ).show()
+            }
+            var sawActive = false
+            offlineDownloadManager.observeBookStatus(bookId).collect { statusMap ->
+                val state = statusMap[chapterIndex]
+                when (state) {
+                    is com.wxn.reader.util.tts.offline.OfflineChapterDownloadState.Queued -> {
+                        sawActive = true
+                        _rebuildingChapters.value = _rebuildingChapters.value + (key to null)
+                    }
+                    is com.wxn.reader.util.tts.offline.OfflineChapterDownloadState.Downloading -> {
+                        sawActive = true
+                        _rebuildingChapters.value = _rebuildingChapters.value + (key to state.progress)
+                    }
+                    is com.wxn.reader.util.tts.offline.OfflineChapterDownloadState.Downloaded -> {
+                        if (sawActive) {
+                            _rebuildingChapters.value = _rebuildingChapters.value - key
+                            withContext(Dispatchers.Main) {
+                                android.widget.Toast.makeText(
+                                    getApplication(),
+                                    getApplication<Application>().getString(R.string.tts_rebuild_chapter_done),
+                                    android.widget.Toast.LENGTH_SHORT,
+                                ).show()
+                            }
+                            throw kotlinx.coroutines.CancellationException("Rebuild completed")
+                        }
+                    }
+                    is com.wxn.reader.util.tts.offline.OfflineChapterDownloadState.Failed -> {
+                        _rebuildingChapters.value = _rebuildingChapters.value - key
+                        withContext(Dispatchers.Main) {
+                            android.widget.Toast.makeText(
+                                getApplication(),
+                                getApplication<Application>().getString(
+                                    R.string.tts_rebuild_chapter_failed,
+                                    state.errorMessage,
+                                ),
+                                android.widget.Toast.LENGTH_LONG,
+                            ).show()
+                        }
+                        throw kotlinx.coroutines.CancellationException("Rebuild failed")
+                    }
+                    else -> Unit
+                }
             }
         }
     }
@@ -251,6 +314,8 @@ class AudioPlayerSettingsViewModel @Inject constructor(
         bookTitle: String,
         bookAuthor: String,
         chapterTitle: String,
+        engine: String? = null,
+        voice: String? = null,
     ) {
         viewModelScope.launch(Dispatchers.IO) {
             withContext(Dispatchers.Main) {
@@ -268,6 +333,8 @@ class AudioPlayerSettingsViewModel @Inject constructor(
                 bookTitle = bookTitle,
                 bookAuthor = bookAuthor,
                 chapterTitle = chapterTitle,
+                engine = engine,
+                voice = voice,
             )
             withContext(Dispatchers.Main) {
                 val app = getApplication<Application>()
@@ -281,6 +348,12 @@ class AudioPlayerSettingsViewModel @Inject constructor(
                 )
                 android.widget.Toast.makeText(app, msg, android.widget.Toast.LENGTH_LONG).show()
             }
+        }
+    }
+
+    fun clearUnpinnedAutoCache() {
+        viewModelScope.launch(Dispatchers.IO) {
+            offlineTtsRepository.clearUnpinnedCache()
         }
     }
 

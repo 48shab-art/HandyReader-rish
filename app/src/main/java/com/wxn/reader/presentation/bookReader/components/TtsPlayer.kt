@@ -526,8 +526,18 @@ fun TtsPlayer(
                 }
             },
             dismissButton = {
-                TextButton(onClick = { showDeleteOfflineDialog = false }) {
-                    Text(stringResource(R.string.cancel))
+                Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                    TextButton(
+                        onClick = {
+                            showDeleteOfflineDialog = false
+                            showDownloadQualityDialog = true
+                        },
+                    ) {
+                        Text(stringResource(R.string.tts_download_chapter))
+                    }
+                    TextButton(onClick = { showDeleteOfflineDialog = false }) {
+                        Text(stringResource(R.string.cancel))
+                    }
                 }
             },
         )
@@ -1918,9 +1928,11 @@ private fun VoicePickerCardContent(
                 items(filtered, key = { it.shortName }) { voice ->
                     val isSelected = selectedEdgeVoice == voice.shortName
                     val previewKey = "edge:${voice.shortName}"
+                    val isMultilingual = com.wxn.reader.util.tts.TtsVoiceCatalog.isMultilingualEdgeVoice(voice.shortName)
                     VoiceOptionRow(
                         title = voice.displayName,
                         subtitle = "${voice.regionLabel} · ${voice.gender}",
+                        badge = if (isMultilingual) "Multilingual · EN/HI" else null,
                         selected = isSelected,
                         isPlayingPreview = playingPreviewVoiceId == previewKey,
                         isLoadingPreview = loadingPreviewVoiceId == previewKey,
@@ -1937,6 +1949,7 @@ private fun VoicePickerCardContent(
 private fun VoiceOptionRow(
     title: String,
     subtitle: String,
+    badge: String? = null,
     selected: Boolean,
     isPlayingPreview: Boolean = false,
     isLoadingPreview: Boolean = false,
@@ -1966,11 +1979,30 @@ private fun VoiceOptionRow(
             horizontalArrangement = Arrangement.SpaceBetween,
         ) {
             Column(modifier = Modifier.weight(1f)) {
-                Text(
-                    text = title,
-                    style = MaterialTheme.typography.bodyMedium,
-                    fontWeight = FontWeight.SemiBold,
-                )
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    Text(
+                        text = title,
+                        style = MaterialTheme.typography.bodyMedium,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                    if (!badge.isNullOrBlank()) {
+                        Surface(
+                            shape = RoundedCornerShape(6.dp),
+                            color = MaterialTheme.colorScheme.primary.copy(alpha = 0.14f),
+                        ) {
+                            Text(
+                                text = badge,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.primary,
+                                maxLines = 1,
+                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+                            )
+                        }
+                    }
+                }
                 Text(
                     text = subtitle,
                     style = MaterialTheme.typography.labelSmall,

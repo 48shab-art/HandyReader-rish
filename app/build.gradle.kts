@@ -75,6 +75,15 @@ android {
     }
 
     signingConfigs {
+        getByName("debug") {
+            val persistentDebugKeystore = file("${System.getProperty("user.home")}/.android/debug.keystore")
+            if (persistentDebugKeystore.exists() && persistentDebugKeystore.length() > 0L) {
+                storeFile = persistentDebugKeystore
+                storePassword = "android"
+                keyAlias = "androiddebugkey"
+                keyPassword = "android"
+            }
+        }
         create("release") {
             val storeFileProp = apikeyProperties.getProperty("storeFile", "")
             if (storeFileProp.isNotEmpty()) {
@@ -128,6 +137,8 @@ android {
         }
         debug {
             // 添加后缀，使 debug 包的应用ID变成 com.your.app.debug
+            applicationIdSuffix = ".debug"
+            signingConfig = signingConfigs.getByName("debug")
             applicationIdSuffix = ".debug"
             buildConfigField("String", "RELEASE_DATE", "\"${SimpleDateFormat("yyyy-MM-dd HH:mm:ss").format(Date())}\"")
 

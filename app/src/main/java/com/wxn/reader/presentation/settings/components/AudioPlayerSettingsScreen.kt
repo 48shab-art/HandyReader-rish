@@ -76,6 +76,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
@@ -640,8 +641,10 @@ fun AudioEnginesVoicesScreen(
                         TtsVoiceCatalog.edgeVoices.forEach { edgeVoice ->
                             val isSelected = prefs.edgeVoice == edgeVoice.shortName
                             val previewKey = "edge:${edgeVoice.shortName}"
+                            val isMultilingual = TtsVoiceCatalog.isMultilingualEdgeVoice(edgeVoice.shortName)
                             VoiceChipWithPreview(
                                 label = "${edgeVoice.displayName} (${edgeVoice.locale})",
+                                badge = if (isMultilingual) "Multilingual · EN/HI" else null,
                                 selected = isSelected,
                                 isPlayingPreview = playingPreviewId == previewKey,
                                 isLoadingPreview = loadingPreviewId == previewKey,
@@ -1220,9 +1223,12 @@ fun AudioOfflineManagerScreen(
     val navController = LocalNavController.current
     val ttsPrefs by viewModel.ttsPreferences.collectAsStateWithLifecycle()
     val downloadedBooks by viewModel.downloadedAudioBooks.collectAsStateWithLifecycle()
+    val unpinnedCacheBytes by viewModel.unpinnedCacheSizeBytes.collectAsStateWithLifecycle()
+    val rebuildingChapters by viewModel.rebuildingChapters.collectAsStateWithLifecycle()
 
     var bookToDeleteOffline by remember { mutableStateOf<DownloadedAudioBookItem?>(null) }
     var showClearAllOfflineDialog by remember { mutableStateOf(false) }
+    var showClearCacheDialog by remember { mutableStateOf(false) }
     val totalOfflineBytes = remember(downloadedBooks) {
         downloadedBooks.sumOf { it.summary.totalBytes }
     }
@@ -1232,7 +1238,38 @@ fun AudioOfflineManagerScreen(
         ttsPrefs = ttsPrefs,
     ) { _ ->
         item {
-            AudioSettingsCard(title = stringResource(R.string.audio_offline_manager_title)) {
+            AudioSettingsCard(title = stringResource(R.string.audio_offline_autocache_label)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = formatBytesLabel(unpinnedCacheBytes),
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                        Text(
+                            text = stringResource(R.string.audio_pool_limit_desc),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    if (unpinnedCacheBytes > 0L) {
+                        TextButton(
+                            onClick = { showClearCacheDialog = true },
+                            colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.error),
+                        ) {
+                            Text(stringResource(R.string.audio_offline_clear_cache))
+                        }
+                    }
+                }
+            }
+        }
+
+        item {
+            AudioSettingsCard(title = stringResource(R.string.audio_offline_downloaded_label)) {
                 Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
@@ -1254,7 +1291,7 @@ fun AudioOfflineManagerScreen(
                             )
                             Text(
                                 text = if (totalChapters > 0) {
-                                    stringResource(R.string.audio_offline_summary, totalChapters, formatBytesLabel(totalOfflineBytes))
+                                    "${pluralStringResource(R.plurals.audio_offline_chapters, totalChapters, totalChapters)} · ${formatBytesLabel(totalOfflineBytes)}"
                                 } else {
                                     stringResource(R.string.audio_offline_empty)
                                 },
@@ -1282,6 +1319,7 @@ fun AudioOfflineManagerScreen(
                         downloadedBooks.forEachIndexed { idx, item ->
                             OfflineAudioBookSection(
                                 item = item,
+                                rebuildingChapters = rebuildingChapters,
                                 onOpenBook = { book ->
                                     navController.navigate(
                                         buildReaderRoute(
@@ -1294,20 +1332,22 @@ fun AudioOfflineManagerScreen(
                                         )
                                     )
                                 },
-                                onDeleteChapter = { chIdx ->
-                                    viewModel.deleteOfflineChapter(item.bookId, chIdx)
+                                onDeleteChapter = { chIdx, engine, voice ->
+                                    viewModel.deleteOfflineChapter(item.bookId, chIdx, engine, voice)
                                 },
-                                onExportChapter = { chIdx, chTitle ->
+                                onExportChapter = { chIdx, chTitle, engine, voice ->
                                     viewModel.exportOfflineChapterAudiobook(
                                         bookId = item.bookId,
                                         chapterIndex = chIdx,
                                         bookTitle = item.book?.title.orEmpty(),
                                         bookAuthor = item.book?.author.orEmpty(),
                                         chapterTitle = chTitle,
+                                        engine = engine,
+                                        voice = voice,
                                     )
                                 },
-                                onRebuildChapter = { chIdx ->
-                                    viewModel.rebuildOfflineChapter(item.bookId, chIdx)
+                                onRebuildChapter = { chIdx, engine, voice ->
+                                    viewModel.rebuildOfflineChapter(item.bookId, chIdx, engine, voice)
                                 },
                                 onDeleteBook = {
                                     bookToDeleteOffline = item
@@ -1359,6 +1399,33 @@ fun AudioOfflineManagerScreen(
         )
     }
 
+    if (showClearCacheDialog) {
+        AlertDialog(
+            onDismissRequest = { showClearCacheDialog = false },
+            title = { Text(stringResource(R.string.audio_offline_clear_cache)) },
+            text = { Text(stringResource(R.string.audio_offline_clear_cache_desc, formatBytesLabel(unpinnedCacheBytes))) },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        viewModel.clearUnpinnedAutoCache()
+                        showClearCacheDialog = false
+                    },
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = MaterialTheme.colorScheme.error,
+                        contentColor = MaterialTheme.colorScheme.onError,
+                    ),
+                ) {
+                    Text(stringResource(R.string.delete))
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showClearCacheDialog = false }) {
+                    Text(stringResource(R.string.cancel))
+                }
+            },
+        )
+    }
+
     if (showClearAllOfflineDialog) {
         AlertDialog(
             onDismissRequest = { showClearAllOfflineDialog = false },
@@ -1390,10 +1457,11 @@ fun AudioOfflineManagerScreen(
 @Composable
 private fun OfflineAudioBookSection(
     item: DownloadedAudioBookItem,
+    rebuildingChapters: Map<Pair<Long, Int>, Float?>,
     onOpenBook: (com.wxn.base.bean.Book) -> Unit,
-    onDeleteChapter: (Int) -> Unit,
-    onExportChapter: (Int, String) -> Unit,
-    onRebuildChapter: (Int) -> Unit,
+    onDeleteChapter: (Int, String, String) -> Unit,
+    onExportChapter: (Int, String, String, String) -> Unit,
+    onRebuildChapter: (Int, String, String) -> Unit,
     onDeleteBook: () -> Unit,
 ) {
     var expanded by remember { mutableStateOf(false) }
@@ -1433,11 +1501,7 @@ private fun OfflineAudioBookSection(
                     overflow = TextOverflow.Ellipsis,
                 )
                 Text(
-                    text = stringResource(
-                        R.string.audio_offline_summary,
-                        item.summary.chapters.size,
-                        formatBytesLabel(item.summary.totalBytes),
-                    ),
+                    text = "${pluralStringResource(R.plurals.audio_offline_chapters, item.summary.chapters.size, item.summary.chapters.size)} · ${formatBytesLabel(item.summary.totalBytes)}",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
@@ -1515,7 +1579,7 @@ private fun OfflineAudioBookSection(
                                     val chTitle = ch.chapterTitle.ifBlank {
                                         "Chapter ${ch.chapterIndex + 1}"
                                     }
-                                    onExportChapter(ch.chapterIndex, chTitle)
+                                    onExportChapter(ch.chapterIndex, chTitle, ch.engine, ch.voice)
                                 },
                                 modifier = Modifier.size(32.dp),
                             ) {
@@ -1526,19 +1590,37 @@ private fun OfflineAudioBookSection(
                                     modifier = Modifier.size(18.dp),
                                 )
                             }
+                            val isRebuilding = rebuildingChapters.containsKey(item.bookId to ch.chapterIndex)
+                            val rebuildProgress = rebuildingChapters[item.bookId to ch.chapterIndex]
                             IconButton(
-                                onClick = { onRebuildChapter(ch.chapterIndex) },
+                                onClick = { onRebuildChapter(ch.chapterIndex, ch.engine, ch.voice) },
+                                enabled = !isRebuilding,
                                 modifier = Modifier.size(32.dp),
                             ) {
-                                Icon(
-                                    Icons.Rounded.Refresh,
-                                    contentDescription = stringResource(R.string.tts_rebuild_chapter),
-                                    tint = MaterialTheme.colorScheme.secondary,
-                                    modifier = Modifier.size(18.dp),
-                                )
+                                if (isRebuilding) {
+                                    if (rebuildProgress != null) {
+                                        CircularProgressIndicator(
+                                            progress = { rebuildProgress.coerceIn(0f, 1f) },
+                                            modifier = Modifier.size(16.dp),
+                                            strokeWidth = 2.dp,
+                                        )
+                                    } else {
+                                        CircularProgressIndicator(
+                                            modifier = Modifier.size(16.dp),
+                                            strokeWidth = 2.dp,
+                                        )
+                                    }
+                                } else {
+                                    Icon(
+                                        Icons.Rounded.Refresh,
+                                        contentDescription = stringResource(R.string.tts_rebuild_chapter),
+                                        tint = MaterialTheme.colorScheme.secondary,
+                                        modifier = Modifier.size(18.dp),
+                                    )
+                                }
                             }
                             IconButton(
-                                onClick = { onDeleteChapter(ch.chapterIndex) },
+                                onClick = { onDeleteChapter(ch.chapterIndex, ch.engine, ch.voice) },
                                 modifier = Modifier.size(32.dp),
                             ) {
                                 Icon(
@@ -1559,6 +1641,7 @@ private fun OfflineAudioBookSection(
 @Composable
 private fun VoiceChipWithPreview(
     label: String,
+    badge: String? = null,
     selected: Boolean,
     isPlayingPreview: Boolean,
     isLoadingPreview: Boolean,
@@ -1613,6 +1696,20 @@ private fun VoiceChipWithPreview(
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
+                if (!badge.isNullOrBlank()) {
+                    Surface(
+                        shape = RoundedCornerShape(6.dp),
+                        color = MaterialTheme.colorScheme.primary.copy(alpha = 0.14f),
+                    ) {
+                        Text(
+                            text = badge,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.primary,
+                            maxLines = 1,
+                            modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp),
+                        )
+                    }
+                }
             }
             Surface(
                 onClick = onTogglePreview,
