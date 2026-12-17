@@ -1,6 +1,12 @@
 package com.wxn.reader.presentation.settings.components
 
+import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -157,12 +163,14 @@ fun AudioEnginesVoicesScreen(
     val ttsPrefs by viewModel.ttsPreferences.collectAsStateWithLifecycle()
     val savedApiKey by viewModel.geminiApiKey.collectAsStateWithLifecycle()
     val savedApiKeys by viewModel.geminiApiKeys.collectAsStateWithLifecycle()
+    val geminiKeyHealth by viewModel.geminiKeyHealth.collectAsStateWithLifecycle()
     val regionalGeminiVoices by viewModel.regionalGeminiVoices.collectAsStateWithLifecycle()
     val playingPreviewId by viewModel.playingPreviewVoiceId.collectAsStateWithLifecycle()
     val loadingPreviewId by viewModel.loadingPreviewVoiceId.collectAsStateWithLifecycle()
     val previewError by viewModel.previewError.collectAsStateWithLifecycle()
 
     LaunchedEffect(savedApiKey) {
+        viewModel.refreshGeminiKeyHealth()
         if (savedApiKey.isNotBlank()) {
             viewModel.refreshGeminiVoices()
         }
@@ -215,9 +223,21 @@ fun AudioEnginesVoicesScreen(
             }
         }
 
-        // Gemini 3.8 API Key, Model, Voices, Style Prompt & Fallback Policy
+        // Active Engine Configuration Card (switches smoothly when engine changes)
         item {
-            AudioSettingsCard(title = stringResource(R.string.tts_engine_gemini)) {
+            AnimatedContent(
+                targetState = prefs.ttsEngineType,
+                transitionSpec = {
+                    fadeIn(tween(180)) togetherWith fadeOut(tween(150))
+                },
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .animateContentSize(),
+                label = "activeEngineConfigCard",
+            ) { activeEngine ->
+                when (activeEngine) {
+                    TTSEngineType.GEMINI -> {
+                        AudioSettingsCard(title = stringResource(R.string.tts_engine_gemini)) {
                 Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
@@ -274,11 +294,30 @@ fun AudioEnginesVoicesScreen(
                     if (savedApiKeys.isNotEmpty()) {
                         Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                             Text(
-                                text = "Saved API keys (${savedApiKeys.size}/${com.wxn.reader.util.tts.GeminiTtsCredentialStore.MAX_KEYS}) · auto-rotates on 429",
+                                text = "Saved API keys (${savedApiKeys.size}/${com.wxn.reader.util.tts.GeminiTtsCredentialStore.MAX_KEYS}) · resets 1:30 PM IST",
                                 style = MaterialTheme.typography.labelSmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
                             savedApiKeys.forEachIndexed { idx, storedKey ->
+                                val health = geminiKeyHealth[storedKey]
+                                    ?: com.wxn.reader.util.tts.GeminiKeyHealth()
+                                val (statusLabel, badgeBg, badgeFg) = when (health.status) {
+                                    com.wxn.reader.util.tts.GeminiKeyStatus.READY -> Triple(
+                                        "Ready",
+                                        MaterialTheme.colorScheme.primaryContainer,
+                                        MaterialTheme.colorScheme.onPrimaryContainer,
+                                    )
+                                    com.wxn.reader.util.tts.GeminiKeyStatus.COOLING -> Triple(
+                                        "Cooling",
+                                        MaterialTheme.colorScheme.secondaryContainer,
+                                        MaterialTheme.colorScheme.onSecondaryContainer,
+                                    )
+                                    com.wxn.reader.util.tts.GeminiKeyStatus.CAP_HIT -> Triple(
+                                        "Cap Hit",
+                                        MaterialTheme.colorScheme.errorContainer,
+                                        MaterialTheme.colorScheme.onErrorContainer,
+                                    )
+                                }
                                 Surface(
                                     shape = RoundedCornerShape(12.dp),
                                     color = MaterialTheme.colorScheme.surfaceContainerHigh,
@@ -289,14 +328,32 @@ fun AudioEnginesVoicesScreen(
                                             .fillMaxWidth()
                                             .padding(horizontal = 12.dp, vertical = 6.dp),
                                         verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
                                     ) {
-                                        Text(
-                                            text = "Key ${idx + 1}: ${com.wxn.reader.util.tts.GeminiTtsCredentialStore.maskKey(storedKey)}",
-                                            style = MaterialTheme.typography.bodySmall,
-                                            fontWeight = FontWeight.Medium,
-                                            modifier = Modifier.weight(1f),
-                                        )
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Text(
+                                                text = "Key ${idx + 1}: ${com.wxn.reader.util.tts.GeminiTtsCredentialStore.maskKey(storedKey)}",
+                                                style = MaterialTheme.typography.bodySmall,
+                                                fontWeight = FontWeight.Medium,
+                                            )
+                                            Text(
+                                                text = "${health.callsToday} ${if (health.callsToday == 1) "call" else "calls"} today",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            )
+                                        }
+                                        Surface(
+                                            shape = CircleShape,
+                                            color = badgeBg,
+                                            contentColor = badgeFg,
+                                        ) {
+                                            Text(
+                                                text = statusLabel,
+                                                style = MaterialTheme.typography.labelSmall,
+                                                fontWeight = FontWeight.SemiBold,
+                                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+                                            )
+                                        }
                                         IconButton(
                                             onClick = { viewModel.removeGeminiApiKey(storedKey) },
                                             modifier = Modifier.size(28.dp),
@@ -602,21 +659,20 @@ fun AudioEnginesVoicesScreen(
                                 onClick = { viewModel.updateFallbackPolicy(policy) },
                                 shape = SegmentedButtonDefaults.itemShape(index = index, count = 3),
                             ) {
-                                Text(
-                                    text = stringResource(labelRes),
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
+                                    Text(
+                                        text = stringResource(labelRes),
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
                             }
                         }
                     }
                 }
             }
-        }
 
-        // Edge TTS Voices
-        item {
-            AudioSettingsCard(title = stringResource(R.string.tts_engine_edge)) {
+                    TTSEngineType.EDGE_TTS -> {
+                        AudioSettingsCard(title = stringResource(R.string.tts_engine_edge)) {
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
@@ -657,9 +713,9 @@ fun AudioEnginesVoicesScreen(
             }
         }
 
-        // System & Offline Neural AI actions
-        item {
-            AudioSettingsCard(title = stringResource(R.string.tts_engine_system_short)) {
+                    TTSEngineType.SYSTEM,
+                    TTSEngineType.OFFLINE_NEURAL_AI -> {
+                        AudioSettingsCard(title = stringResource(R.string.tts_engine_system_short)) {
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     Row(
                         modifier = Modifier
@@ -716,6 +772,9 @@ fun AudioEnginesVoicesScreen(
                             tint = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
                     }
+                }
+            }
+        }
                 }
             }
         }

@@ -94,14 +94,13 @@ fun LibraryOptionsModal(
         }
     }
 
-    val maxBodyHeight = (LocalConfiguration.current.screenHeightDp * 0.48f).dp.coerceIn(220.dp, 420.dp)
-
     FloatingMenuCard(
         visible = visible,
         onDismiss = onDismiss,
         bottomClearance = bottomClearance,
         topClearance = 16.dp,
-        maxHeightFraction = 0.66f,
+        compactHeightFraction = 0.40f,
+        maxHeightFraction = 0.68f,
         showScrim = false,
         header = {
             val tabEntries = listOf(
@@ -138,7 +137,7 @@ fun LibraryOptionsModal(
         Box(
             modifier = Modifier
                 .fillMaxWidth()
-                .heightIn(max = maxBodyHeight),
+                .weight(1f, fill = false),
         ) {
             AnimatedContent(
                 targetState = selectedTab,

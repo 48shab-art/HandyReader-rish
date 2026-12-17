@@ -42,6 +42,15 @@ class TtsSynthesisException(
  */
 object GeminiTtsClient {
 
+    interface QuotaListener {
+        fun onKeyCalled(apiKey: String)
+        fun onKeySuccess(apiKey: String)
+        fun onKeyRateLimited(apiKey: String, cooldownUntilMs: Long, isDailyCap: Boolean)
+    }
+
+    @Volatile
+    var quotaListener: QuotaListener? = null
+
     private val jsonMediaType = "application/json; charset=utf-8".toMediaType()
     private val keyCursor = java.util.concurrent.atomic.AtomicInteger(0)
     private val lastKeyRequestAtMs = ConcurrentHashMap<String, Long>()
@@ -135,6 +144,7 @@ object GeminiTtsClient {
                 }
 
                 lastKeyRequestAtMs[candidateKey] = System.currentTimeMillis()
+                quotaListener?.onKeyCalled(candidateKey)
                 try {
                     val audio = synthesize(
                         text = text,
@@ -144,6 +154,7 @@ object GeminiTtsClient {
                         stylePrompt = stylePrompt,
                     )
                     keyCooldownUntilMs.remove(candidateKey)
+                    quotaListener?.onKeySuccess(candidateKey)
                     return audio
                 } catch (ce: CancellationException) {
                     throw ce
@@ -161,7 +172,9 @@ object GeminiTtsClient {
                         }
                         val cooldownMs = (e.retryAfterMs ?: DEFAULT_429_COOLDOWN_MS)
                             .coerceAtLeast(MIN_KEY_SPACING_MS)
-                        keyCooldownUntilMs[candidateKey] = System.currentTimeMillis() + cooldownMs
+                        val cooldownUntil = System.currentTimeMillis() + cooldownMs
+                        keyCooldownUntilMs[candidateKey] = cooldownUntil
+                        quotaListener?.onKeyRateLimited(candidateKey, cooldownUntil, e.isDailyQuotaExhausted)
                     }
                     retriesUsed++
                     if (retriesUsed > MAX_RETRIES_PER_CHUNK) {

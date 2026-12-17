@@ -230,23 +230,26 @@ fun ReaderView(
             if (event == Lifecycle.Event.ON_RESUME) {
                 // 分享 chooser 关闭后重置 phase，避免按钮永久 disabled（S2）
                 viewModel.resetPhaseIfSharing()
-                if (waitingForPermission.value) {
-                    // 从设置返回，检查权限状态
-                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                        if (ContextCompat.checkSelfPermission(
-                                context,
-                                Manifest.permission.POST_NOTIFICATIONS
-                            ) == PackageManager.PERMISSION_GRANTED
-                        ) {
-                            // 权限已授予，自动启动 TTS
-                            viewModel.toggleTts()
-                            waitingForPermission.value = false
-                        } else {
-                            // 权限仍未授予，重置标志
-                            waitingForPermission.value = false
-                        }
+                // Re-check notification & battery-optimization permissions on resume so first-time Listener dialogs auto-dismiss once granted
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                    val notifGranted = ContextCompat.checkSelfPermission(
+                        context,
+                        Manifest.permission.POST_NOTIFICATIONS
+                    ) == PackageManager.PERMISSION_GRANTED
+                    if (notifGranted) {
+                        showPermissionExplanationDialog.value = false
+                        showPermissionDeniedDialog.value = false
                     }
+                    if (waitingForPermission.value) {
+                        if (notifGranted) {
+                            viewModel.toggleTts()
+                        }
+                        waitingForPermission.value = false
+                    }
+                } else if (waitingForPermission.value) {
+                    waitingForPermission.value = false
                 }
+                viewModel.recheckBatteryOptimizationOnResume()
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)

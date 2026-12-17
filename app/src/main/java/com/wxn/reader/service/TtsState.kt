@@ -79,6 +79,7 @@ data class TtsState(
     // 服务状态
     val serviceStatus: TtsServiceStatus = TtsServiceStatus.IDLE,
     val hasReaderAttached: Boolean = false,
+    val isBuffering: Boolean = false,
 
     //TTS 播放时长限制
     val playSessionStartMs: Long = 0, //当前播放会话的起始时间戳(epoch ms), 0 标识未开始

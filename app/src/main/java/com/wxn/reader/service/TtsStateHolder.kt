@@ -212,6 +212,13 @@ class TtsStateHolder @Inject constructor(
         update { it.copy(hasReaderAttached = attached) }
     }
 
+    fun updateBuffering(isBuffering: Boolean) {
+        update {
+            if (it.isBuffering == isBuffering) it
+            else it.copy(isBuffering = isBuffering)
+        }
+    }
+
     fun clearNotice() {
         update { it.copy(nonBlockingNotice = null) }
     }

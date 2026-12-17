@@ -4,9 +4,11 @@ import androidx.activity.compose.BackHandler
 import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.layout.Box
@@ -30,7 +32,9 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -48,10 +52,12 @@ import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
 
+val LocalFloatingMenuExpanded = compositionLocalOf { false }
+
 /**
  * Universal Material 3 Expressive detached floating card container (28dp corner radius).
- * Hovers slightly above the bottom navigation/action pill with lightweight spring lift and fade,
- * a subtle non-blurred scrim, and swipe-down-to-dismiss on the drag handle/header.
+ * Supports two-stop content-capped detents: opens compact (~40% height) and expands
+ * cleanly to a hard cap (~60-70% height) where content ends, never stretching full-screen.
  */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -61,23 +67,30 @@ fun FloatingMenuCard(
     bottomClearance: Dp,
     modifier: Modifier = Modifier,
     topClearance: Dp = 16.dp,
-    maxHeightFraction: Float = 0.62f,
+    compactHeightFraction: Float = 0.40f,
+    maxHeightFraction: Float = 0.68f,
     horizontalMargin: Dp = 16.dp,
     showScrim: Boolean = true,
     header: (@Composable ColumnScope.() -> Unit)? = null,
     content: @Composable ColumnScope.() -> Unit,
 ) {
     var isMounted by remember { mutableStateOf(visible) }
+    var isExpanded by remember { mutableStateOf(false) }
     val progress = remember { Animatable(if (visible) 1f else 0f) }
     val dragOffsetAnim = remember { Animatable(0f) }
     val coroutineScope = rememberCoroutineScope()
 
     BackHandler(enabled = visible) {
-        onDismiss()
+        if (isExpanded) {
+            isExpanded = false
+        } else {
+            onDismiss()
+        }
     }
 
     LaunchedEffect(visible) {
         if (visible) {
+            isExpanded = false
             dragOffsetAnim.snapTo(0f)
             isMounted = true
             progress.animateTo(
@@ -122,9 +135,20 @@ fun FloatingMenuCard(
         .calculateTopPadding()
     val availableHeight = (screenHeightDp - topSafeInset - topClearance - bottomClearance)
         .coerceAtLeast(220.dp)
-    val maxCardHeight = minOf(screenHeightDp * maxHeightFraction, availableHeight)
+    val targetFraction = if (isExpanded) maxHeightFraction else compactHeightFraction.coerceAtMost(maxHeightFraction)
+    val animatedHeightFraction by animateFloatAsState(
+        targetValue = targetFraction,
+        animationSpec = spring(
+            dampingRatio = 0.86f,
+            stiffness = Spring.StiffnessMediumLow,
+        ),
+        label = "floatingMenuHeightFraction",
+    )
+    val maxCardHeight = minOf(screenHeightDp * animatedHeightFraction, availableHeight)
 
     val liftDistancePx = with(density) { 12.dp.toPx() }
+    val expandThresholdPx = with(density) { 28.dp.toPx() }
+    val collapseThresholdPx = with(density) { 36.dp.toPx() }
     val dismissThresholdPx = with(density) { 64.dp.toPx() }
     val cardShape = RoundedCornerShape(28.dp)
 
@@ -208,18 +232,26 @@ fun FloatingMenuCard(
                             .pointerInput(Unit) {
                                 detectVerticalDragGestures(
                                     onDragEnd = {
-                                        if (dragOffsetAnim.value >= dismissThresholdPx) {
-                                            onDismiss()
-                                        } else {
-                                            coroutineScope.launch {
-                                                dragOffsetAnim.animateTo(
-                                                    targetValue = 0f,
-                                                    animationSpec = spring(
-                                                        dampingRatio = Spring.DampingRatioMediumBouncy,
-                                                        stiffness = Spring.StiffnessMedium,
-                                                    ),
-                                                )
+                                        val currentOffset = dragOffsetAnim.value
+                                        when {
+                                            !isExpanded && currentOffset <= -expandThresholdPx -> {
+                                                isExpanded = true
                                             }
+                                            isExpanded && currentOffset >= collapseThresholdPx -> {
+                                                isExpanded = false
+                                            }
+                                            !isExpanded && currentOffset >= dismissThresholdPx -> {
+                                                onDismiss()
+                                            }
+                                        }
+                                        coroutineScope.launch {
+                                            dragOffsetAnim.animateTo(
+                                                targetValue = 0f,
+                                                animationSpec = spring(
+                                                    dampingRatio = Spring.DampingRatioMediumBouncy,
+                                                    stiffness = Spring.StiffnessMedium,
+                                                ),
+                                            )
                                         }
                                     },
                                     onDragCancel = {
@@ -234,12 +266,11 @@ fun FloatingMenuCard(
                                         }
                                     },
                                     onVerticalDrag = { change, dragAmount ->
-                                        val next = (dragOffsetAnim.value + dragAmount).coerceAtLeast(0f)
-                                        if (next > 0f || dragOffsetAnim.value > 0f) {
-                                            change.consume()
-                                            coroutineScope.launch {
-                                                dragOffsetAnim.snapTo(next)
-                                            }
+                                        val minOffset = if (isExpanded) 0f else -expandThresholdPx * 1.4f
+                                        val next = (dragOffsetAnim.value + dragAmount).coerceAtLeast(minOffset)
+                                        change.consume()
+                                        coroutineScope.launch {
+                                            dragOffsetAnim.snapTo(next)
                                         }
                                     },
                                 )
@@ -248,7 +279,8 @@ fun FloatingMenuCard(
                     ) {
                         Box(
                             modifier = Modifier
-                                .padding(top = 12.dp, bottom = 10.dp)
+                                .clickable { isExpanded = !isExpanded }
+                                .padding(top = 12.dp, bottom = 10.dp, start = 24.dp, end = 24.dp)
                                 .width(36.dp)
                                 .height(4.dp)
                                 .background(
@@ -259,7 +291,9 @@ fun FloatingMenuCard(
                         header?.invoke(this)
                     }
 
-                    content()
+                    CompositionLocalProvider(LocalFloatingMenuExpanded provides isExpanded) {
+                        content()
+                    }
                 }
             }
         }

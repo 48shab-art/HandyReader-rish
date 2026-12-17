@@ -4285,6 +4285,14 @@ class MainReadViewModel @Inject constructor(
         _showBatteryOptimizationDialog.value = false
     }
 
+    fun recheckBatteryOptimizationOnResume() {
+        if (_showBatteryOptimizationDialog.value &&
+            BatteryOptimizationHelper.isIgnoringBatteryOptimizations(context)
+        ) {
+            _showBatteryOptimizationDialog.value = false
+        }
+    }
+
     fun onBatteryOptimizationConfirm() {
         BatteryOptimizationHelper.requestIgnoreBatteryOptimizations(context)
     }

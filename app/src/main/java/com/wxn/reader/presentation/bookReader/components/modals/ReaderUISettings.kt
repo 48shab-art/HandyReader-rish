@@ -46,6 +46,7 @@ import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
+import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -101,6 +102,7 @@ import com.wxn.reader.navigation.LocalNavController
 import com.wxn.reader.navigation.Screens
 import com.wxn.reader.presentation.mainReader.MainReadViewModel
 import com.wxn.reader.presentation.sharedComponents.FloatingMenuCard
+import com.wxn.reader.presentation.sharedComponents.LocalFloatingMenuExpanded
 import com.wxn.reader.util.ColorPicker
 import com.wxn.reader.util.PermissionHandler
 import com.wxn.reader.util.LoadingPanel
@@ -194,14 +196,13 @@ fun ReaderUISettings(
         }
     }
 
-    val pagerHeight = (LocalConfiguration.current.screenHeightDp * 0.46f).dp.coerceIn(260.dp, 420.dp)
-
     FloatingMenuCard(
         visible = visible,
         onDismiss = onDismiss,
         bottomClearance = bottomClearance,
         topClearance = 76.dp,
-        maxHeightFraction = 0.64f,
+        compactHeightFraction = 0.40f,
+        maxHeightFraction = 0.68f,
         header = {
             Box(
                 modifier = Modifier
@@ -291,6 +292,9 @@ fun ReaderUISettings(
             }
         },
     ) {
+        val isSheetExpanded = LocalFloatingMenuExpanded.current
+        val pagerHeight = (LocalConfiguration.current.screenHeightDp * (if (isSheetExpanded) 0.56f else 0.29f))
+            .dp.coerceIn(210.dp, 500.dp)
         Column(
             modifier = Modifier
                 .fillMaxWidth()
@@ -341,7 +345,13 @@ fun ReaderUISettings(
                                     SegmentedButton(
                                         selected = readerThemeMode == mode,
                                         onClick = { viewModel.updateReaderThemeMode(mode) },
-                                        shape = SegmentedButtonDefaults.itemShape(index = index, count = modes.size)
+                                        shape = SegmentedButtonDefaults.itemShape(index = index, count = modes.size),
+                                        colors = SegmentedButtonDefaults.colors(
+                                            activeContainerColor = MaterialTheme.colorScheme.primary,
+                                            activeContentColor = MaterialTheme.colorScheme.onPrimary,
+                                            inactiveContainerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+                                            inactiveContentColor = MaterialTheme.colorScheme.onSurface,
+                                        ),
                                     ) {
                                         Text(text = stringResource(labelRes), style = MaterialTheme.typography.labelMedium)
                                     }
@@ -443,7 +453,13 @@ fun ReaderUISettings(
                                     SegmentedButton(
                                         selected = readerPreferences.bookColorMode == mode,
                                         onClick = { viewModel.updateBookColorMode(mode) },
-                                        shape = SegmentedButtonDefaults.itemShape(index = index, count = colorModes.size)
+                                        shape = SegmentedButtonDefaults.itemShape(index = index, count = colorModes.size),
+                                        colors = SegmentedButtonDefaults.colors(
+                                            activeContainerColor = MaterialTheme.colorScheme.primary,
+                                            activeContentColor = MaterialTheme.colorScheme.onPrimary,
+                                            inactiveContainerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+                                            inactiveContentColor = MaterialTheme.colorScheme.onSurface,
+                                        ),
                                     ) {
                                         Text(
                                             text = stringResource(labelRes),
@@ -552,7 +568,13 @@ fun ReaderUISettings(
                                         selected = readerPreferences.userTextAlign == value,
                                         onClick = { viewModel.updateTextAlign(readerPreferences.forceAlignOverride, value) },
                                         enabled = true,
-                                        shape = SegmentedButtonDefaults.itemShape(index = index, count = alignOptions.size)
+                                        shape = SegmentedButtonDefaults.itemShape(index = index, count = alignOptions.size),
+                                        colors = SegmentedButtonDefaults.colors(
+                                            activeContainerColor = MaterialTheme.colorScheme.primary,
+                                            activeContentColor = MaterialTheme.colorScheme.onPrimary,
+                                            inactiveContainerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+                                            inactiveContentColor = MaterialTheme.colorScheme.onSurface,
+                                        ),
                                     ) {
                                         Text(
                                             text = stringResource(labelRes),
@@ -1182,7 +1204,14 @@ private fun DownloadedFontCard(
                                 FilterChip(
                                     selected = variantSelected,
                                     onClick = { onSelect(variantItem.variant) },
-                                    label = { Text(variantItem.name) }
+                                    label = { Text(variantItem.name) },
+                                    colors = FilterChipDefaults.filterChipColors(
+                                        selectedContainerColor = MaterialTheme.colorScheme.primary,
+                                        selectedLabelColor = MaterialTheme.colorScheme.onPrimary,
+                                        selectedLeadingIconColor = MaterialTheme.colorScheme.onPrimary,
+                                        containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+                                        labelColor = MaterialTheme.colorScheme.onSurface,
+                                    ),
                                 )
                             }
                         }

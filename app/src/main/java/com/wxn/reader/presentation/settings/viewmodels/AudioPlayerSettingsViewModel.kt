@@ -60,6 +60,12 @@ class AudioPlayerSettingsViewModel @Inject constructor(
 
     val geminiApiKey: StateFlow<String> = geminiCredentialStore.apiKeyFlow
     val geminiApiKeys: StateFlow<List<String>> = geminiCredentialStore.apiKeysFlow
+    val geminiKeyHealth: StateFlow<Map<String, com.wxn.reader.util.tts.GeminiKeyHealth>> =
+        geminiCredentialStore.keyHealthFlow
+
+    fun refreshGeminiKeyHealth() {
+        geminiCredentialStore.refreshKeyHealth()
+    }
 
     val regionalGeminiVoices: StateFlow<List<GeminiVoiceOption>> = TtsVoiceCatalog.regionalGeminiVoicesFlow
     val playingPreviewVoiceId: StateFlow<String?> = voicePreviewPlayer.playingVoiceId

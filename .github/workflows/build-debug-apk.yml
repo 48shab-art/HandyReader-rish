@@ -129,6 +129,21 @@ jobs:
           set -o pipefail
           ./gradlew :app:assembleDebug --stacktrace 2>&1 | tee gradle_build.log
 
+      - name: Verify Debug Keystore & APK Signing
+        run: |
+          if [ ! -s "$HOME/.android/debug.keystore" ]; then
+            echo "::error::Expected $HOME/.android/debug.keystore to exist and be non-empty."
+            exit 1
+          fi
+          echo "Confirmed keystore exists: $HOME/.android/debug.keystore"
+          APK_PATH=$(find app/build/outputs/apk/debug -maxdepth 1 -name '*.apk' | head -n 1)
+          if [ -z "$APK_PATH" ]; then
+            echo "::error::No debug APK found in app/build/outputs/apk/debug/"
+            exit 1
+          fi
+          SDK_ROOT="${ANDROID_HOME:-/usr/local/lib/android/sdk}"
+          "$SDK_ROOT/build-tools/36.0.0/apksigner" verify --print-certs "$APK_PATH" | grep -E "Signer #1|SHA-1|SHA-256" || true
+
       - name: Write Build Summary
         if: always()
         run: |

@@ -4,9 +4,12 @@ import android.content.Context
 import android.media.AudioAttributes
 import android.media.AudioFormat
 import android.media.AudioTrack
+import android.speech.tts.TextToSpeech
+import android.speech.tts.UtteranceProgressListener
 import com.wxn.base.util.Logger
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -16,8 +19,10 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 import java.io.File
 import java.security.MessageDigest
+import java.util.Locale
 import javax.inject.Inject
 import javax.inject.Singleton
 
@@ -54,6 +59,9 @@ class TtsVoicePreviewPlayer @Inject constructor(
     @Volatile
     private var activeTrack: AudioTrack? = null
 
+    @Volatile
+    private var systemTts: TextToSpeech? = null
+
     fun clearError() {
         _previewError.value = null
     }
@@ -62,6 +70,7 @@ class TtsVoicePreviewPlayer @Inject constructor(
         activeJob?.cancel()
         activeJob = null
         releaseTrack()
+        runCatching { systemTts?.stop() }
         _loadingVoiceId.value = null
         _playingVoiceId.value = null
     }
@@ -85,36 +94,42 @@ class TtsVoicePreviewPlayer @Inject constructor(
 
         activeJob = scope.launch {
             try {
+                // Zero-API Voice Preview:
+                // 1. Play locally cached WAV if already synthesized during narration/previous preview.
+                // 2. Otherwise synthesize via free Edge TTS fallback (or System TTS if offline) — never burn Gemini API quota.
                 val styleTag = if (stylePrompt.isBlank()) "default" else sha8(stylePrompt.trim())
-                val cacheFile = File(previewDir, "gemini_${sanitize(voice.id)}_$styleTag.wav")
-                val audio = if (cacheFile.exists() && cacheFile.length() > 44L) {
-                    TtsChunkCache.readWavFile(cacheFile)
-                } else {
-                    null
-                } ?: run {
-                    val apiKeys = geminiCredentialStore.getApiKeys()
-                    if (apiKeys.isEmpty()) {
-                        throw TtsSynthesisException(
-                            userMessage = "Add a Gemini API key to preview Gemini voices.",
-                            isApiKeyIssue = true,
-                        )
-                    }
+                val exactCacheFile = File(previewDir, "gemini_${sanitize(voice.id)}_$styleTag.wav")
+                val defaultCacheFile = File(previewDir, "gemini_${sanitize(voice.id)}_default.wav")
+                val fallbackCacheFile = File(previewDir, "gemini_fallback_${sanitize(voice.id)}.wav")
+
+                val cachedAudio = listOf(exactCacheFile, defaultCacheFile, fallbackCacheFile)
+                    .firstOrNull { it.exists() && it.length() > 44L }
+                    ?.let { TtsChunkCache.readWavFile(it) }
+
+                val audio = cachedAudio ?: runCatching {
                     val clipText = TtsVoiceCatalog.sampleLineForGeminiVoice(voice)
-                    val synthesized = GeminiTtsClient.synthesizeWithRotation(
+                    val matchingEdge = matchingEdgeVoiceFor(voice)
+                    val synthesized = EdgeTtsClient.synthesizeWithBoundaries(
                         text = clipText,
-                        apiKeys = apiKeys,
-                        model = model,
-                        voice = voice.id,
-                        stylePrompt = stylePrompt.trim(),
-                        alternateModel = true,
-                    )
-                    TtsChunkCache.writeWavFile(cacheFile, synthesized)
+                        voiceShortName = matchingEdge.shortName,
+                        locale = matchingEdge.locale,
+                    ).audio
+                    TtsChunkCache.writeWavFile(fallbackCacheFile, synthesized)
                     synthesized
-                }
+                }.getOrNull()
+
                 if (!isActive) return@launch
-                _loadingVoiceId.value = null
-                _playingVoiceId.value = previewKey
-                playPcm(audio)
+                if (audio != null) {
+                    _loadingVoiceId.value = null
+                    _playingVoiceId.value = previewKey
+                    playPcm(audio)
+                } else {
+                    val clipText = TtsVoiceCatalog.sampleLineForGeminiVoice(voice)
+                    val spoke = speakWithSystemTtsFallback(clipText, voice.languageCode, previewKey)
+                    if (!spoke) {
+                        _previewError.value = "Preview unavailable offline."
+                    }
+                }
             } catch (ce: CancellationException) {
                 throw ce
             } catch (e: TtsSynthesisException) {
@@ -251,6 +266,66 @@ class TtsVoicePreviewPlayer @Inject constructor(
                 track.release()
             }
         }
+    }
+
+    private fun matchingEdgeVoiceFor(voice: GeminiVoiceOption): EdgeVoiceOption {
+        val exactLocaleGender = TtsVoiceCatalog.edgeVoices.firstOrNull {
+            it.locale.equals(voice.languageCode, ignoreCase = true) &&
+                it.gender.equals(voice.gender, ignoreCase = true)
+        }
+        if (exactLocaleGender != null) return exactLocaleGender
+        val exactLocale = TtsVoiceCatalog.edgeVoices.firstOrNull {
+            it.locale.equals(voice.languageCode, ignoreCase = true)
+        }
+        if (exactLocale != null) return exactLocale
+        val sameGender = TtsVoiceCatalog.edgeVoices.firstOrNull {
+            it.locale.equals("en-US", ignoreCase = true) &&
+                it.gender.equals(voice.gender, ignoreCase = true)
+        }
+        return sameGender ?: TtsVoiceCatalog.edgeVoices.first()
+    }
+
+    private suspend fun speakWithSystemTtsFallback(
+        text: String,
+        languageCode: String,
+        previewKey: String,
+    ): Boolean {
+        val ready = CompletableDeferred<Boolean>()
+        val tts = systemTts ?: TextToSpeech(context) { status ->
+            ready.complete(status == TextToSpeech.SUCCESS)
+        }.also { systemTts = it }
+
+        val initialized = if (systemTts === tts && ready.isCompleted) {
+            ready.await()
+        } else {
+            withTimeoutOrNull(3000L) { ready.await() } ?: true
+        }
+        if (!initialized) return false
+
+        val done = CompletableDeferred<Unit>()
+        val utteranceId = "preview_${System.currentTimeMillis()}"
+        tts.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
+            override fun onStart(id: String?) {
+                _loadingVoiceId.value = null
+                _playingVoiceId.value = previewKey
+            }
+
+            override fun onDone(id: String?) {
+                if (!done.isCompleted) done.complete(Unit)
+            }
+
+            @Deprecated("Deprecated in Java")
+            override fun onError(id: String?) {
+                if (!done.isCompleted) done.complete(Unit)
+            }
+        })
+        tts.language = Locale.forLanguageTag(languageCode)
+        _loadingVoiceId.value = null
+        _playingVoiceId.value = previewKey
+        val result = tts.speak(text, TextToSpeech.QUEUE_FLUSH, null, utteranceId)
+        if (result != TextToSpeech.SUCCESS) return false
+        withTimeoutOrNull(12000L) { done.await() }
+        return true
     }
 
     private fun sanitize(input: String): String =

@@ -112,6 +112,8 @@ import com.wxn.base.bean.TtsPlaybackStatus
 import com.wxn.bookread.data.model.preference.TtsPreferences
 import com.wxn.bookread.ext.fmtToTime
 import com.wxn.reader.R
+import com.wxn.reader.navigation.LocalNavController
+import com.wxn.reader.navigation.Screens
 import com.wxn.reader.presentation.bookReader.util.TtsPlayerPanelStatus
 import com.wxn.reader.presentation.mainReader.MainReadViewModel
 import com.wxn.reader.ui.theme.M3Motion
@@ -251,6 +253,21 @@ fun TtsPlayer(
     } else {
         0f
     }
+    val totalChapterMs = remember(ttsState.chapterDurationMs, ttsState.speakingSentences, speed) {
+        if (ttsState.chapterDurationMs > 0L) {
+            ttsState.chapterDurationMs
+        } else if (ttsState.speakingSentences.isNotEmpty()) {
+            val totalChars = ttsState.speakingSentences.sumOf { it.text.length.toLong() }
+            ((totalChars * 62L) / speed.coerceAtLeast(0.5f)).toLong().coerceAtLeast(1000L)
+        } else {
+            0L
+        }
+    }
+    val elapsedChapterMs = if (ttsState.chapterDurationMs > 0L) {
+        ttsState.chapterPositionMs.coerceIn(0L, totalChapterMs.coerceAtLeast(1L))
+    } else {
+        (chapterProgress * totalChapterMs).toLong()
+    }
 
     LaunchedEffect(ttsState.nonBlockingNotice) {
         if (ttsState.nonBlockingNotice != null) {
@@ -323,8 +340,11 @@ fun TtsPlayer(
                 ) {
                     ExpressiveListenCardContent(
                         ttsPlayStatus = ttsPlayStatus,
+                        isBuffering = ttsState.isBuffering,
                         buttonStyle = buttonStyle,
                         chapterProgress = chapterProgress,
+                        elapsedChapterMs = elapsedChapterMs,
+                        totalChapterMs = totalChapterMs,
                         hasChapterSentences = totalSentences > 1,
                         canSkipPrev = ttsState.canSkipPrev,
                         canSkipNext = ttsState.canSkipNext,
@@ -350,7 +370,9 @@ fun TtsPlayer(
     }
 
     if (isExpandedPanel) {
-        val quickSettingsSheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+        val navController = LocalNavController.current
+        val quickSettingsSheetState = rememberModalBottomSheetState(skipPartiallyExpanded = false)
+        val sheetMaxHeight = (LocalConfiguration.current.screenHeightDp * 0.68f).dp.coerceIn(320.dp, 580.dp)
         ModalBottomSheet(
             onDismissRequest = {
                 viewModel.setTtsPanelStatus(TtsPlayerPanelStatus.PanelShowPlayer)
@@ -368,6 +390,7 @@ fun TtsPlayer(
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
+                    .heightIn(max = sheetMaxHeight)
                     .navigationBarsPadding()
                     .padding(horizontal = 18.dp)
                     .padding(bottom = 16.dp),
@@ -440,9 +463,7 @@ fun TtsPlayer(
                         else -> {
                             TtsSettingsCardContent(
                                 ttsPrefs = ttsPrefs,
-                                geminiApiKey = geminiApiKey,
                                 speed = speed,
-                                pitch = pitch,
                                 playTimes = playTimes,
                                 language = language,
                                 activeChapterOfflineState = activeChapterOfflineState,
@@ -463,22 +484,21 @@ fun TtsPlayer(
                                 onEngineSelect = { engineType ->
                                     viewModel.updateTTSEngineType(engineType)
                                 },
-                                onGeminiApiKeyChange = { key -> viewModel.updateGeminiApiKey(key) },
-                                onGeminiModelChange = { model -> viewModel.updateGeminiModel(model) },
-                                onGeminiStylePromptChange = { prompt -> viewModel.updateGeminiStylePrompt(prompt) },
-                                onFallbackPolicyChange = { policy -> viewModel.updateTtsFallbackPolicy(policy) },
                                 onPlayerButtonStyleChange = { style -> viewModel.updatePlayerButtonStyle(style) },
                                 onHighlightStyleChange = { style -> viewModel.updateTtsHighlightStyle(style) },
                                 onAutoScrollChange = { enabled -> viewModel.setAutoScrollWithNarration(enabled) },
                                 onHighlightSyncOffsetChange = { offset -> viewModel.setHighlightSyncOffsetSec(offset) },
                                 onSpeedChange = onSpeedChange,
-                                onPitchChange = onPitchChange,
                                 onPlayTimeChange = onPlayTimeChange,
                                 onOpenVoicePicker = {
                                     viewModel.setTtsPanelStatus(TtsPlayerPanelStatus.PanelShowVoiceSelect)
                                 },
                                 onOpenLanguagePicker = {
                                     viewModel.setTtsPanelStatus(TtsPlayerPanelStatus.PanelShowLanguageSelect)
+                                },
+                                onOpenAllAudioSettings = {
+                                    viewModel.setTtsPanelStatus(TtsPlayerPanelStatus.PanelShowPlayer)
+                                    navController.navigate(Screens.AudioEnginesVoicesScreen.route)
                                 },
                                 onBack = {
                                     viewModel.setTtsPanelStatus(TtsPlayerPanelStatus.PanelShowPlayer)
@@ -547,8 +567,11 @@ fun TtsPlayer(
 @Composable
 private fun ExpressiveListenCardContent(
     ttsPlayStatus: TtsPlaybackStatus,
+    isBuffering: Boolean,
     buttonStyle: PlayerButtonStyle,
     chapterProgress: Float,
+    elapsedChapterMs: Long,
+    totalChapterMs: Long,
     hasChapterSentences: Boolean,
     canSkipPrev: Boolean,
     canSkipNext: Boolean,
@@ -569,10 +592,13 @@ private fun ExpressiveListenCardContent(
     val isPlaying = ttsPlayStatus.isPlaying
     val isPending = ttsPlayStatus == TtsPlaybackStatus.PENDING_PLAYING ||
         ttsPlayStatus == TtsPlaybackStatus.PENDING_PAUSE
+    val showLoadingRing = isPending || isBuffering
 
     var isScrubbing by remember { mutableStateOf(false) }
     var scrubProgress by remember { mutableFloatStateOf(chapterProgress) }
     val displayedProgress = if (isScrubbing) scrubProgress else chapterProgress
+    val displayedElapsedMs = if (isScrubbing) (scrubProgress * totalChapterMs).toLong() else elapsedChapterMs
+    val timestampText = "${formatChapterTimestamp(displayedElapsedMs)} / ${formatChapterTimestamp(totalChapterMs)}"
 
     Column(
         modifier = Modifier.fillMaxWidth(),
@@ -666,34 +692,42 @@ private fun ExpressiveListenCardContent(
                 modifier = Modifier.fillMaxWidth(),
                 verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
-                if (style == PlayerButtonStyle.CLASSIC_CENTERED) {
-                    // Style A: Wavy M3 scrubber + engine badge, then centered Prev / morphing Play / Next
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
-                    ) {
-                        Slider(
-                            value = displayedProgress,
-                            onValueChange = { next ->
-                                isScrubbing = true
-                                scrubProgress = next
-                            },
-                            onValueChangeFinished = {
-                                val committed = scrubProgress
-                                isScrubbing = false
-                                onScrubFinished(committed)
-                            },
-                            enabled = hasChapterSentences,
-                            wavyActiveTrack = true,
-                            animateWave = isPlaying,
-                            thumbSize = 16.dp,
-                            trackHeight = 3.5.dp,
-                            modifier = Modifier.weight(1f),
-                        )
+                    if (style == PlayerButtonStyle.CLASSIC_CENTERED) {
+                        // Style A: Wavy M3 scrubber + Elapsed/Total + engine badge
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
+                            Slider(
+                                value = displayedProgress,
+                                onValueChange = { next ->
+                                    isScrubbing = true
+                                    scrubProgress = next
+                                },
+                                onValueChangeFinished = {
+                                    val committed = scrubProgress
+                                    isScrubbing = false
+                                    onScrubFinished(committed)
+                                },
+                                enabled = hasChapterSentences,
+                                wavyActiveTrack = true,
+                                animateWave = isPlaying && !showLoadingRing,
+                                thumbSize = 16.dp,
+                                trackHeight = 3.5.dp,
+                                modifier = Modifier.weight(1f),
+                            )
 
-                        EngineBadgePill(label = engineBadgeLabel, onClick = onOpenSettings)
-                    }
+                            Text(
+                                text = timestampText,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                softWrap = false,
+                            )
+
+                            EngineBadgePill(label = engineBadgeLabel, onClick = onOpenSettings)
+                        }
 
                     Row(
                         modifier = Modifier
@@ -738,7 +772,7 @@ private fun ExpressiveListenCardContent(
                             modifier = Modifier.size(width = playButtonWidth, height = 56.dp),
                         ) {
                             Box(contentAlignment = Alignment.Center) {
-                                if (isPending) {
+                                if (showLoadingRing) {
                                     CircularProgressIndicator(
                                         modifier = Modifier.size(24.dp),
                                         strokeWidth = 2.5.dp,
@@ -778,7 +812,7 @@ private fun ExpressiveListenCardContent(
                     ) {
                         Surface(
                             onClick = {
-                                if (isPlaying) onPause() else if (!isPending) onPlay()
+                                if (isPlaying) onPause() else if (!showLoadingRing) onPlay()
                             },
                             shape = CircleShape,
                             color = MaterialTheme.colorScheme.primary,
@@ -786,16 +820,16 @@ private fun ExpressiveListenCardContent(
                             tonalElevation = 2.dp,
                             modifier = Modifier
                                 .weight(1f)
-                                .height(52.dp),
+                                .height(60.dp),
                         ) {
                             Row(
-                                modifier = Modifier.padding(horizontal = 20.dp),
+                                modifier = Modifier.padding(horizontal = 22.dp),
                                 verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
+                                horizontalArrangement = Arrangement.spacedBy(10.dp, Alignment.CenterHorizontally),
                             ) {
-                                if (isPending) {
+                                if (showLoadingRing) {
                                     CircularProgressIndicator(
-                                        modifier = Modifier.size(22.dp),
+                                        modifier = Modifier.size(24.dp),
                                         strokeWidth = 2.5.dp,
                                         color = MaterialTheme.colorScheme.onPrimary,
                                     )
@@ -803,7 +837,7 @@ private fun ExpressiveListenCardContent(
                                     Icon(
                                         imageVector = if (isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
                                         contentDescription = null,
-                                        modifier = Modifier.size(26.dp),
+                                        modifier = Modifier.size(28.dp),
                                     )
                                 }
                                 Text(
@@ -812,7 +846,7 @@ private fun ExpressiveListenCardContent(
                                     } else {
                                         stringResource(R.string.tts_action_play).uppercase()
                                     },
-                                    style = MaterialTheme.typography.titleSmall,
+                                    style = MaterialTheme.typography.titleMedium,
                                     fontWeight = FontWeight.Bold,
                                     maxLines = 1,
                                     softWrap = false,
@@ -855,10 +889,18 @@ private fun ExpressiveListenCardContent(
                             },
                             enabled = hasChapterSentences,
                             wavyActiveTrack = true,
-                            animateWave = isPlaying,
+                            animateWave = isPlaying && !showLoadingRing,
                             thumbSize = 16.dp,
                             trackHeight = 3.5.dp,
                             modifier = Modifier.weight(1f),
+                        )
+
+                        Text(
+                            text = timestampText,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            softWrap = false,
                         )
 
                         EngineBadgePill(label = engineBadgeLabel, onClick = onOpenSettings)
@@ -989,46 +1031,31 @@ private fun ListenUtilityPill(
 @Composable
 private fun TtsSettingsCardContent(
     ttsPrefs: TtsPreferences?,
-    geminiApiKey: String,
     speed: Float,
-    pitch: Float,
     playTimes: Float,
     language: LanguageInfo?,
     activeChapterOfflineState: OfflineChapterDownloadState,
     onDownloadChapterClick: () -> Unit,
     onEngineSelect: (TTSEngineType) -> Unit,
-    onGeminiApiKeyChange: (String) -> Unit,
-    onGeminiModelChange: (String) -> Unit,
-    onGeminiStylePromptChange: (String) -> Unit,
-    onFallbackPolicyChange: (TtsFallbackPolicy) -> Unit,
     onPlayerButtonStyleChange: (PlayerButtonStyle) -> Unit,
     onHighlightStyleChange: (TtsHighlightStyle) -> Unit,
     onAutoScrollChange: (Boolean) -> Unit,
     onHighlightSyncOffsetChange: (Float) -> Unit,
     onSpeedChange: (Float) -> Unit,
-    onPitchChange: (Float) -> Unit,
     onPlayTimeChange: (Float) -> Unit,
     onOpenVoicePicker: () -> Unit,
     onOpenLanguagePicker: () -> Unit,
+    onOpenAllAudioSettings: () -> Unit,
     onBack: () -> Unit,
 ) {
-    val maxSettingsHeight = (LocalConfiguration.current.screenHeightDp * 0.70f).dp.coerceIn(320.dp, 560.dp)
     val activeEngine = ttsPrefs?.ttsEngineType ?: TTSEngineType.SYSTEM
 
     var speedPreview by remember(speed) { mutableFloatStateOf(speed) }
     val displaySpeed = (round(speedPreview * 100) / 100f)
         .coerceIn(TtsNavigator.TTS_MIN_SPEED, TtsNavigator.TTS_MAX_SPEED)
 
-    var apiKeyText by remember(geminiApiKey) { mutableStateOf(geminiApiKey) }
-    var showApiKey by remember { mutableStateOf(false) }
-
-    val storedStyle = ttsPrefs?.geminiStylePrompt.orEmpty()
-    var stylePromptText by remember(storedStyle) { mutableStateOf(storedStyle) }
-
     Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .heightIn(max = maxSettingsHeight),
+        modifier = Modifier.fillMaxWidth(),
     ) {
         // Header row
         Row(
@@ -1066,9 +1093,9 @@ private fun TtsSettingsCardContent(
             )
         }
 
-        Spacer(modifier = Modifier.height(12.dp))
+        Spacer(modifier = Modifier.height(10.dp))
 
-        // Clean 3-Engine Switcher: Gemini 3.8 | Edge TTS | System
+        // Compact horizontal Engine / Voice quick-switch strip
         val engineEntries = listOf(
             TTSEngineType.GEMINI to stringResource(R.string.tts_engine_gemini),
             TTSEngineType.EDGE_TTS to stringResource(R.string.tts_engine_edge),
@@ -1094,7 +1121,65 @@ private fun TtsSettingsCardContent(
             }
         }
 
-        Spacer(modifier = Modifier.height(12.dp))
+        Spacer(modifier = Modifier.height(8.dp))
+
+        // Compact active Voice / Language quick-switch pill
+        val voiceTitle = when (activeEngine) {
+            TTSEngineType.GEMINI -> TtsVoiceCatalog.findGeminiVoice(ttsPrefs?.geminiVoice).displayName
+            TTSEngineType.EDGE_TTS -> TtsVoiceCatalog.findEdgeVoice(ttsPrefs?.edgeVoice).displayName
+            else -> language?.displayName ?: stringResource(R.string.tts_engine_system)
+        }
+        val voiceSubtitle = when (activeEngine) {
+            TTSEngineType.GEMINI -> TtsVoiceCatalog.findGeminiVoice(ttsPrefs?.geminiVoice).styleHint
+            TTSEngineType.EDGE_TTS -> TtsVoiceCatalog.findEdgeVoice(ttsPrefs?.edgeVoice).regionLabel
+            else -> stringResource(R.string.language)
+        }
+        Surface(
+            onClick = {
+                if (activeEngine == TTSEngineType.GEMINI || activeEngine == TTSEngineType.EDGE_TTS) {
+                    onOpenVoicePicker()
+                } else {
+                    onOpenLanguagePicker()
+                }
+            },
+            shape = RoundedCornerShape(14.dp),
+            color = MaterialTheme.colorScheme.surfaceContainerHigh,
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 12.dp, vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                Icon(
+                    imageVector = if (activeEngine == TTSEngineType.SYSTEM || activeEngine == TTSEngineType.OFFLINE_NEURAL_AI) {
+                        Icons.Rounded.Language
+                    } else {
+                        Icons.Rounded.RecordVoiceOver
+                    },
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.size(18.dp),
+                )
+                Text(
+                    text = "$voiceTitle · $voiceSubtitle",
+                    style = MaterialTheme.typography.labelLarge,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f),
+                )
+                Icon(
+                    imageVector = Icons.Rounded.ChevronRight,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.size(18.dp),
+                )
+            }
+        }
+
+        Spacer(modifier = Modifier.height(10.dp))
 
         Column(
             modifier = Modifier
@@ -1103,264 +1188,6 @@ private fun TtsSettingsCardContent(
                 .verticalScroll(rememberScrollState()),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            when (activeEngine) {
-                TTSEngineType.GEMINI -> {
-                    // API Key (encrypted locally)
-                    OutlinedTextField(
-                        value = apiKeyText,
-                        onValueChange = { next ->
-                            apiKeyText = next
-                            onGeminiApiKeyChange(next)
-                        },
-                        label = { Text(stringResource(R.string.tts_gemini_api_key_label)) },
-                        placeholder = { Text(stringResource(R.string.tts_gemini_api_key_placeholder)) },
-                        singleLine = true,
-                        visualTransformation = if (showApiKey) {
-                            VisualTransformation.None
-                        } else {
-                            PasswordVisualTransformation()
-                        },
-                        trailingIcon = {
-                            IconButton(onClick = { showApiKey = !showApiKey }) {
-                                Icon(
-                                    imageVector = if (showApiKey) {
-                                        Icons.Rounded.VisibilityOff
-                                    } else {
-                                        Icons.Rounded.Visibility
-                                    },
-                                    contentDescription = null,
-                                )
-                            }
-                        },
-                        shape = RoundedCornerShape(14.dp),
-                        modifier = Modifier.fillMaxWidth(),
-                    )
-
-                    // Model selector (gemini-3.8-flash-tts / gemini-3.8-flash-lite-tts)
-                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                        Text(
-                            text = stringResource(R.string.tts_gemini_model_label),
-                            style = MaterialTheme.typography.labelMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                        val selectedModel = ttsPrefs?.geminiModel ?: TtsPreferences.DEFAULT_GEMINI_MODEL
-                        SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
-                            TtsVoiceCatalog.geminiModels.forEachIndexed { index, modelOption ->
-                                SegmentedButton(
-                                    selected = selectedModel == modelOption.id,
-                                    onClick = { onGeminiModelChange(modelOption.id) },
-                                    shape = SegmentedButtonDefaults.itemShape(
-                                        index = index,
-                                        count = TtsVoiceCatalog.geminiModels.size,
-                                    ),
-                                ) {
-                                    Text(
-                                        text = modelOption.id.removePrefix("gemini-"),
-                                        style = MaterialTheme.typography.labelSmall,
-                                        maxLines = 1,
-                                        softWrap = false,
-                                    )
-                                }
-                            }
-                        }
-                    }
-
-                    // Voice selector row
-                    val voiceOpt = TtsVoiceCatalog.findGeminiVoice(ttsPrefs?.geminiVoice)
-                    TtsPickerRow(
-                        icon = Icons.Rounded.RecordVoiceOver,
-                        title = stringResource(R.string.tts_gemini_voice_label),
-                        subtitle = "${voiceOpt.displayName} · ${voiceOpt.styleHint}",
-                        onClick = onOpenVoicePicker,
-                    )
-
-                    // Narrator Style Prompt passed via annotations: [{"type": "speech_metadata", "style": ...}]
-                    val trimmedStyleDraft = stylePromptText.trim()
-                    val appliedStyle = storedStyle.trim()
-                    val hasStyleEdits = trimmedStyleDraft != appliedStyle
-                    OutlinedTextField(
-                        value = stylePromptText,
-                        onValueChange = { stylePromptText = it },
-                        label = { Text(stringResource(R.string.tts_gemini_style_prompt_label)) },
-                        placeholder = { Text(stringResource(R.string.tts_gemini_style_prompt_placeholder)) },
-                        supportingText = {
-                            Text(
-                                text = if (hasStyleEdits) {
-                                    stringResource(R.string.tts_style_unsaved_hint)
-                                } else {
-                                    stringResource(R.string.tts_gemini_style_prompt_helper)
-                                },
-                                style = MaterialTheme.typography.labelSmall,
-                            )
-                        },
-                        maxLines = 2,
-                        shape = RoundedCornerShape(14.dp),
-                        modifier = Modifier.fillMaxWidth(),
-                    )
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Box(modifier = Modifier.weight(1f)) {
-                            if (appliedStyle.isNotBlank()) {
-                                InputChip(
-                                    selected = true,
-                                    onClick = {},
-                                    label = {
-                                        Text(
-                                            text = stringResource(R.string.tts_style_applied_chip, appliedStyle),
-                                            style = MaterialTheme.typography.labelSmall,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis,
-                                        )
-                                    },
-                                    trailingIcon = {
-                                        Icon(
-                                            imageVector = Icons.Rounded.Close,
-                                            contentDescription = stringResource(R.string.close),
-                                            modifier = Modifier
-                                                .size(15.dp)
-                                                .clickable {
-                                                    stylePromptText = ""
-                                                    onGeminiStylePromptChange("")
-                                                },
-                                        )
-                                    },
-                                )
-                            }
-                        }
-                        Spacer(modifier = Modifier.width(8.dp))
-                        FilledTonalButton(
-                            onClick = { onGeminiStylePromptChange(trimmedStyleDraft) },
-                            enabled = hasStyleEdits || (trimmedStyleDraft.isNotBlank() && appliedStyle.isBlank()),
-                            shape = RoundedCornerShape(12.dp),
-                        ) {
-                            Text(
-                                text = stringResource(R.string.tts_style_apply),
-                                style = MaterialTheme.typography.labelMedium,
-                            )
-                        }
-                    }
-                }
-
-                TTSEngineType.EDGE_TTS -> {
-                    Surface(
-                        shape = RoundedCornerShape(12.dp),
-                        color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.65f),
-                        contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
-                        modifier = Modifier.fillMaxWidth(),
-                    ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        ) {
-                            Icon(
-                                imageVector = Icons.Rounded.GraphicEq,
-                                contentDescription = null,
-                                modifier = Modifier.size(16.dp),
-                            )
-                            Text(
-                                text = stringResource(R.string.tts_edge_free_badge),
-                                style = MaterialTheme.typography.labelMedium,
-                            )
-                        }
-                    }
-
-                    val edgeOpt = TtsVoiceCatalog.findEdgeVoice(ttsPrefs?.edgeVoice)
-                    TtsPickerRow(
-                        icon = Icons.Rounded.RecordVoiceOver,
-                        title = stringResource(R.string.tts_edge_voice_label),
-                        subtitle = "${edgeOpt.displayName} · ${edgeOpt.regionLabel} · ${edgeOpt.gender}",
-                        onClick = onOpenVoicePicker,
-                    )
-                }
-
-                else -> {
-                    Surface(
-                        shape = RoundedCornerShape(12.dp),
-                        color = MaterialTheme.colorScheme.surfaceContainerHighest,
-                        contentColor = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.fillMaxWidth(),
-                    ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        ) {
-                            Icon(
-                                imageVector = Icons.Rounded.Language,
-                                contentDescription = null,
-                                modifier = Modifier.size(16.dp),
-                            )
-                            Text(
-                                text = stringResource(R.string.tts_system_offline_badge),
-                                style = MaterialTheme.typography.labelMedium,
-                            )
-                        }
-                    }
-
-                    TtsPickerRow(
-                        icon = Icons.Rounded.Language,
-                        title = stringResource(R.string.language),
-                        subtitle = language?.displayName ?: stringResource(R.string.tts_engine_system),
-                        onClick = onOpenLanguagePicker,
-                    )
-
-                    // Pitch control (System TTS)
-                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                        Text(
-                            text = stringResource(R.string.pitch_x, pitch.format(2)),
-                            style = MaterialTheme.typography.labelMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                        Slider(
-                            value = pitch,
-                            onValueChange = onPitchChange,
-                            valueRange = TtsNavigator.TTS_MIN_PITCH..TtsNavigator.TTS_MAX_PITCH,
-                            steps = 10,
-                            thumbSize = 18.dp,
-                            modifier = Modifier.fillMaxWidth(),
-                        )
-                    }
-                }
-            }
-
-            // 3-Way Fallback Policy
-            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                Text(
-                    text = stringResource(R.string.tts_fallback_policy_label),
-                    style = MaterialTheme.typography.labelMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-                val activePolicy = ttsPrefs?.fallbackPolicy ?: TtsFallbackPolicy.AUTO_SWITCH_EDGE
-                val policyEntries = listOf(
-                    TtsFallbackPolicy.STRICT_LOCK to stringResource(R.string.tts_fallback_strict_lock),
-                    TtsFallbackPolicy.AUTO_SWITCH_EDGE to stringResource(R.string.tts_fallback_auto_edge),
-                    TtsFallbackPolicy.OFFLINE_SYSTEM_ONLY to stringResource(R.string.tts_fallback_offline_only),
-                )
-                SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
-                    policyEntries.forEachIndexed { index, (policy, label) ->
-                        SegmentedButton(
-                            selected = activePolicy == policy,
-                            onClick = { onFallbackPolicyChange(policy) },
-                            shape = SegmentedButtonDefaults.itemShape(
-                                index = index,
-                                count = policyEntries.size,
-                            ),
-                        ) {
-                            Text(
-                                text = label,
-                                style = MaterialTheme.typography.labelSmall,
-                                maxLines = 1,
-                                softWrap = false,
-                            )
-                        }
-                    }
-                }
-            }
-
             // Speed control (shared across all 3 engines)
             Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 Row(
@@ -1404,8 +1231,8 @@ private fun TtsSettingsCardContent(
                                 .height(30.dp),
                             colors = if (selected) {
                                 ButtonDefaults.outlinedButtonColors(
-                                    containerColor = MaterialTheme.colorScheme.primaryContainer,
-                                    contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
+                                    containerColor = MaterialTheme.colorScheme.primary,
+                                    contentColor = MaterialTheme.colorScheme.onPrimary,
                                 )
                             } else {
                                 ButtonDefaults.outlinedButtonColors()
@@ -1424,118 +1251,6 @@ private fun TtsSettingsCardContent(
                         }
                     }
                 }
-            }
-
-            // Sleep Timer control
-            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                Text(
-                    text = stringResource(
-                        R.string.tts_set_times,
-                        if (playTimes > 0) playTimes.fmtToTime() else stringResource(R.string.tts_time_unlimit),
-                    ),
-                    style = MaterialTheme.typography.labelMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-                Slider(
-                    value = playTimes,
-                    onValueChange = onPlayTimeChange,
-                    valueRange = TtsNavigator.TTS_PLAY_MIN_TIMES..TtsNavigator.TTS_PLAY_MAX_TIMES,
-                    steps = 7,
-                    thumbSize = 18.dp,
-                    modifier = Modifier.fillMaxWidth(),
-                )
-            }
-
-            // Player Layout toggle (Classic Centered vs Expressive Asymmetric)
-            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                Text(
-                    text = stringResource(R.string.tts_player_layout_label),
-                    style = MaterialTheme.typography.labelMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-                val activeLayout = ttsPrefs?.playerButtonStyle ?: PlayerButtonStyle.CLASSIC_CENTERED
-                val layoutEntries = listOf(
-                    PlayerButtonStyle.CLASSIC_CENTERED to stringResource(R.string.tts_player_layout_classic),
-                    PlayerButtonStyle.EXPRESSIVE_ASYMMETRIC to stringResource(R.string.tts_player_layout_asymmetric),
-                )
-                SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
-                    layoutEntries.forEachIndexed { index, (style, label) ->
-                        SegmentedButton(
-                            selected = activeLayout == style,
-                            onClick = { onPlayerButtonStyleChange(style) },
-                            shape = SegmentedButtonDefaults.itemShape(
-                                index = index,
-                                count = layoutEntries.size,
-                            ),
-                        ) {
-                            Text(
-                                text = label,
-                                style = MaterialTheme.typography.labelSmall,
-                                maxLines = 1,
-                                softWrap = false,
-                            )
-                        }
-                    }
-                }
-            }
-
-            // 4 Spoken-Text Highlight Styles quick toggle
-            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                Text(
-                    text = stringResource(R.string.tts_highlight_style_label),
-                    style = MaterialTheme.typography.labelMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-                val activeHighlight = ttsPrefs?.highlightStyle ?: TtsHighlightStyle.EXPRESSIVE_TYPE
-                val highlightEntries = listOf(
-                    TtsHighlightStyle.EXPRESSIVE_TYPE to stringResource(R.string.tts_highlight_expressive_type),
-                    TtsHighlightStyle.FOCUS_DIMMING to stringResource(R.string.tts_highlight_focus_dimming),
-                    TtsHighlightStyle.SOFT_TONAL_PILL to stringResource(R.string.tts_highlight_soft_pill),
-                    TtsHighlightStyle.LEFT_ACCENT_BAR to stringResource(R.string.tts_highlight_left_bar),
-                )
-                FlowRow(
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalArrangement = Arrangement.spacedBy(6.dp),
-                    modifier = Modifier.fillMaxWidth(),
-                ) {
-                    highlightEntries.forEach { (style, label) ->
-                        FilterChip(
-                            selected = activeHighlight == style,
-                            onClick = { onHighlightStyleChange(style) },
-                            label = {
-                                Text(
-                                    text = label,
-                                    style = MaterialTheme.typography.labelSmall,
-                                    maxLines = 1,
-                                )
-                            },
-                        )
-                    }
-                }
-            }
-
-            // Auto-Scroll with Narration toggle
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(12.dp),
-            ) {
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = stringResource(R.string.tts_auto_scroll_title),
-                        style = MaterialTheme.typography.labelMedium,
-                        color = MaterialTheme.colorScheme.onSurface,
-                    )
-                    Text(
-                        text = stringResource(R.string.tts_auto_scroll_desc),
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                }
-                Switch(
-                    checked = ttsPrefs?.autoScrollWithNarration ?: true,
-                    onCheckedChange = onAutoScrollChange,
-                )
             }
 
             // Highlight Sync Offset slider (-2.0s to +2.0s)
@@ -1572,6 +1287,157 @@ private fun TtsSettingsCardContent(
                     valueRange = -2.0f..2.0f,
                     steps = 39,
                 )
+            }
+
+            // Auto-Scroll with Narration toggle
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = stringResource(R.string.tts_auto_scroll_title),
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.onSurface,
+                    )
+                    Text(
+                        text = stringResource(R.string.tts_auto_scroll_desc),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                Switch(
+                    checked = ttsPrefs?.autoScrollWithNarration ?: true,
+                    onCheckedChange = onAutoScrollChange,
+                )
+            }
+
+            // Sleep Timer control
+            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Text(
+                    text = stringResource(
+                        R.string.tts_set_times,
+                        if (playTimes > 0) playTimes.fmtToTime() else stringResource(R.string.tts_time_unlimit),
+                    ),
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                Slider(
+                    value = playTimes,
+                    onValueChange = onPlayTimeChange,
+                    valueRange = TtsNavigator.TTS_PLAY_MIN_TIMES..TtsNavigator.TTS_PLAY_MAX_TIMES,
+                    steps = 7,
+                    thumbSize = 18.dp,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            }
+
+            // 4 Spoken-Text Highlight Styles quick toggle (revealed on expand)
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Text(
+                    text = stringResource(R.string.tts_highlight_style_label),
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                val activeHighlight = ttsPrefs?.highlightStyle ?: TtsHighlightStyle.EXPRESSIVE_TYPE
+                val highlightEntries = listOf(
+                    TtsHighlightStyle.EXPRESSIVE_TYPE to stringResource(R.string.tts_highlight_expressive_type),
+                    TtsHighlightStyle.FOCUS_DIMMING to stringResource(R.string.tts_highlight_focus_dimming),
+                    TtsHighlightStyle.SOFT_TONAL_PILL to stringResource(R.string.tts_highlight_soft_pill),
+                    TtsHighlightStyle.LEFT_ACCENT_BAR to stringResource(R.string.tts_highlight_left_bar),
+                )
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    highlightEntries.forEach { (style, label) ->
+                        FilterChip(
+                            selected = activeHighlight == style,
+                            onClick = { onHighlightStyleChange(style) },
+                            label = {
+                                Text(
+                                    text = label,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    maxLines = 1,
+                                )
+                            },
+                        )
+                    }
+                }
+            }
+
+            // Player Layout toggle (Classic Centered vs Expressive Asymmetric)
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Text(
+                    text = stringResource(R.string.tts_player_layout_label),
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                val activeLayout = ttsPrefs?.playerButtonStyle ?: PlayerButtonStyle.CLASSIC_CENTERED
+                val layoutEntries = listOf(
+                    PlayerButtonStyle.CLASSIC_CENTERED to stringResource(R.string.tts_player_layout_classic),
+                    PlayerButtonStyle.EXPRESSIVE_ASYMMETRIC to stringResource(R.string.tts_player_layout_asymmetric),
+                )
+                SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
+                    layoutEntries.forEachIndexed { index, (style, label) ->
+                        SegmentedButton(
+                            selected = activeLayout == style,
+                            onClick = { onPlayerButtonStyleChange(style) },
+                            shape = SegmentedButtonDefaults.itemShape(
+                                index = index,
+                                count = layoutEntries.size,
+                            ),
+                        ) {
+                            Text(
+                                text = label,
+                                style = MaterialTheme.typography.labelSmall,
+                                maxLines = 1,
+                                softWrap = false,
+                            )
+                        }
+                    }
+                }
+            }
+
+            // All Audio Settings shortcut
+            Surface(
+                onClick = onOpenAllAudioSettings,
+                shape = RoundedCornerShape(14.dp),
+                color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 14.dp, vertical = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Settings,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(18.dp),
+                        )
+                        Text(
+                            text = stringResource(R.string.tts_all_audio_settings),
+                            style = MaterialTheme.typography.labelLarge,
+                            fontWeight = FontWeight.Medium,
+                        )
+                    }
+                    Icon(
+                        imageVector = Icons.Rounded.ChevronRight,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.size(18.dp),
+                    )
+                }
             }
         }
     }
@@ -2147,5 +2013,17 @@ private fun SystemLanguagePickerCardContent(
                 }
             }
         }
+    }
+}
+
+private fun formatChapterTimestamp(ms: Long): String {
+    val totalSeconds = (ms.coerceAtLeast(0L) / 1000L)
+    val hours = totalSeconds / 3600L
+    val minutes = (totalSeconds % 3600L) / 60L
+    val seconds = totalSeconds % 60L
+    return if (hours > 0L) {
+        String.format(java.util.Locale.US, "%d:%02d:%02d", hours, minutes, seconds)
+    } else {
+        String.format(java.util.Locale.US, "%02d:%02d", minutes, seconds)
     }
 }

@@ -4,6 +4,7 @@ import android.database.ContentObserver
 import android.os.Handler
 import android.os.Looper
 import android.provider.Settings
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -76,14 +77,14 @@ fun ReaderSettings(
     var showDictionaryPicker by remember { mutableStateOf(false) }
 
     val brightness by viewModel.brightness.collectAsState()
-    val maxBodyHeight = (LocalConfiguration.current.screenHeightDp * 0.46f).dp.coerceIn(240.dp, 420.dp)
 
     FloatingMenuCard(
         visible = visible,
         onDismiss = onDismiss,
         bottomClearance = bottomClearance,
         topClearance = 76.dp,
-        maxHeightFraction = 0.62f,
+        compactHeightFraction = 0.40f,
+        maxHeightFraction = 0.68f,
         header = {
             Box(
                 modifier = Modifier
@@ -124,7 +125,7 @@ fun ReaderSettings(
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .heightIn(max = maxBodyHeight)
+                    .weight(1f, fill = false)
                     .verticalScroll(rememberScrollState()),
                 horizontalAlignment = Alignment.CenterHorizontally,
             ) {
@@ -261,22 +262,28 @@ fun ReaderSettings(
                             // v5 S6：scroll=6 在双列开启时置灰；补 disabledContainerColor/disabledContentColor
                             // 对齐 M3 规范，避免默认灰底与自定义配色冲突
                             val isDisabled = (id == 6 && isDualCol)
+                            val isSelected = readerPreferences.scroll == id
                             FilledTonalButton(
                                 colors = ButtonDefaults.buttonColors(
-                                    containerColor = if (readerPreferences.scroll == id) {
-                                        MaterialTheme.colorScheme.primaryContainer
+                                    containerColor = if (isSelected) {
+                                        MaterialTheme.colorScheme.primary
                                     } else {
-                                        MaterialTheme.colorScheme.surfaceVariant
+                                        MaterialTheme.colorScheme.surfaceContainerLow
                                     },
-                                    contentColor = if (readerPreferences.scroll == id) {
-                                        MaterialTheme.colorScheme.onPrimaryContainer
+                                    contentColor = if (isSelected) {
+                                        MaterialTheme.colorScheme.onPrimary
                                     } else {
-                                        MaterialTheme.colorScheme.onSurfaceVariant
+                                        MaterialTheme.colorScheme.onSurface
                                     },
                                     // v5 S6：补 disabled 样式
                                     disabledContainerColor = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.12f),
                                     disabledContentColor = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.38f)
                                 ),
+                                border = if (!isSelected && !isDisabled) {
+                                    BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f))
+                                } else {
+                                    null
+                                },
                                 enabled = !isDisabled,
                                 onClick = {
                                     viewModel.updateScrollType(scrollType = id)
@@ -321,6 +328,7 @@ fun ReaderSettings(
                                 .padding(horizontal = 16.dp),
                             horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
+                            val isCenterSelected = readerPreferences.clickAreaMode == 0
                             FilledTonalButton(
                                 onClick = {
                                     viewModel.updateClickAreaMode(0)
@@ -328,20 +336,26 @@ fun ReaderSettings(
                                 },
                                 modifier = Modifier.weight(1f),
                                 colors = ButtonDefaults.buttonColors(
-                                    containerColor = if (readerPreferences.clickAreaMode == 0) {
-                                            MaterialTheme.colorScheme.primaryContainer
-                                        } else {
-                                            MaterialTheme.colorScheme.surfaceVariant
-                                        },
-                                    contentColor = if (readerPreferences.clickAreaMode == 0) {
-                                        MaterialTheme.colorScheme.onPrimaryContainer
+                                    containerColor = if (isCenterSelected) {
+                                        MaterialTheme.colorScheme.primary
                                     } else {
-                                        MaterialTheme.colorScheme.onSurfaceVariant
+                                        MaterialTheme.colorScheme.surfaceContainerLow
+                                    },
+                                    contentColor = if (isCenterSelected) {
+                                        MaterialTheme.colorScheme.onPrimary
+                                    } else {
+                                        MaterialTheme.colorScheme.onSurface
                                     }
                                 ),
+                                border = if (!isCenterSelected) {
+                                    BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f))
+                                } else {
+                                    null
+                                },
                             ) {
                                 Text(stringResource(R.string.click_area_center), style = MaterialTheme.typography.bodySmall)
                             }
+                            val isTopSelected = readerPreferences.clickAreaMode == 1
                             FilledTonalButton(
                                 onClick = {
                                     viewModel.updateClickAreaMode(1)
@@ -349,17 +363,22 @@ fun ReaderSettings(
                                 },
                                 modifier = Modifier.weight(1f),
                                 colors = ButtonDefaults.buttonColors(
-                                    containerColor = if (readerPreferences.clickAreaMode == 1) {
-                                            MaterialTheme.colorScheme.primaryContainer
-                                        } else {
-                                            MaterialTheme.colorScheme.surfaceVariant
-                                        },
-                                    contentColor = if (readerPreferences.clickAreaMode == 1) {
-                                        MaterialTheme.colorScheme.onPrimaryContainer
+                                    containerColor = if (isTopSelected) {
+                                        MaterialTheme.colorScheme.primary
                                     } else {
-                                        MaterialTheme.colorScheme.onSurfaceVariant
+                                        MaterialTheme.colorScheme.surfaceContainerLow
+                                    },
+                                    contentColor = if (isTopSelected) {
+                                        MaterialTheme.colorScheme.onPrimary
+                                    } else {
+                                        MaterialTheme.colorScheme.onSurface
                                     }
-                                )
+                                ),
+                                border = if (!isTopSelected) {
+                                    BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f))
+                                } else {
+                                    null
+                                },
                             ) {
                                 Text(stringResource(R.string.click_area_top), style = MaterialTheme.typography.bodySmall)
                             }

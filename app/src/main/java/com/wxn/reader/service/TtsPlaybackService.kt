@@ -943,6 +943,10 @@ class TtsPlaybackService : MediaSessionService() {
             ttsStateHolder.showNotice(message)
         }
 
+        override fun onBufferingChanged(isBuffering: Boolean) {
+            ttsStateHolder.updateBuffering(isBuffering)
+        }
+
         override fun onActiveEngineChanged(engine: TTSEngineType) {
             ttsStateHolder.updateActiveEngine(engine)
         }

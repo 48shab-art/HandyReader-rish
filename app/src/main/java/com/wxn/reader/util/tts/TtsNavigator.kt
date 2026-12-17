@@ -111,6 +111,7 @@ class TtsNavigator(
         ) {}
         fun onNonBlockingNotice(message: String) {}
         fun onActiveEngineChanged(engine: TTSEngineType) {}
+        fun onBufferingChanged(isBuffering: Boolean) {}
     }
 
     private var ttsLocale: Locale = LanguageUtil.LANG_EN.locale
@@ -205,6 +206,10 @@ class TtsNavigator(
 
         override fun onActiveEngineChanged(engine: TTSEngineType) {
             callback?.onActiveEngineChanged(engine)
+        }
+
+        override fun onBufferingChanged(isBuffering: Boolean) {
+            callback?.onBufferingChanged(isBuffering)
         }
 
         override fun onFallbackToSystemTts(sentenceIndex: Int) {

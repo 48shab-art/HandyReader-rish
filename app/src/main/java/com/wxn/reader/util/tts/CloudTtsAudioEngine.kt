@@ -92,6 +92,7 @@ class CloudTtsAudioEngine(
         ) {}
         fun onNonBlockingNotice(message: String) {}
         fun onActiveEngineChanged(engine: TTSEngineType) {}
+        fun onBufferingChanged(isBuffering: Boolean) {}
         fun onFallbackToSystemTts(sentenceIndex: Int) {}
     }
 
@@ -656,11 +657,16 @@ class CloudTtsAudioEngine(
             evictCacheOutsideWindow(minIdx = idx, maxIdx = idx + 1)
 
             val synthesizedResult = try {
+                if (!currentDeferred.isCompleted) {
+                    listener?.onBufferingChanged(true)
+                }
                 currentDeferred.await()
             } catch (ce: CancellationException) {
                 throw ce
             } catch (t: Throwable) {
                 Result.failure(t)
+            } finally {
+                listener?.onBufferingChanged(false)
             }
 
             val synthesized = synthesizedResult.getOrElse { err ->

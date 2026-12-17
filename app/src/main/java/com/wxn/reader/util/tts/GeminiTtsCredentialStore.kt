@@ -9,8 +9,22 @@ import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import java.security.MessageDigest
+import java.time.Instant
+import java.time.ZoneId
 import javax.inject.Inject
 import javax.inject.Singleton
+
+enum class GeminiKeyStatus {
+    READY,
+    COOLING,
+    CAP_HIT,
+}
+
+data class GeminiKeyHealth(
+    val callsToday: Int = 0,
+    val status: GeminiKeyStatus = GeminiKeyStatus.READY,
+)
 
 /**
  * Stores up to 5 Gemini API keys locally using EncryptedSharedPreferences
@@ -44,6 +58,19 @@ class GeminiTtsCredentialStore @Inject constructor(
 
     private val _apiKeyFlow = MutableStateFlow(_apiKeysFlow.value.firstOrNull().orEmpty())
     val apiKeyFlow: StateFlow<String> = _apiKeyFlow.asStateFlow()
+
+    private val _keyHealthFlow = MutableStateFlow<Map<String, GeminiKeyHealth>>(emptyMap())
+    val keyHealthFlow: StateFlow<Map<String, GeminiKeyHealth>> = _keyHealthFlow.asStateFlow()
+
+    init {
+        refreshKeyHealth()
+        GeminiTtsClient.quotaListener = object : GeminiTtsClient.QuotaListener {
+            override fun onKeyCalled(apiKey: String) = recordKeyCall(apiKey)
+            override fun onKeySuccess(apiKey: String) = clearKeyCooldown(apiKey)
+            override fun onKeyRateLimited(apiKey: String, cooldownUntilMs: Long, isDailyCap: Boolean) =
+                recordKeyRateLimit(apiKey, cooldownUntilMs, isDailyCap)
+        }
+    }
 
     fun getApiKeys(): List<String> = _apiKeysFlow.value
 
@@ -99,6 +126,70 @@ class GeminiTtsCredentialStore @Inject constructor(
             .apply()
         _apiKeysFlow.value = keys
         _apiKeyFlow.value = keys.firstOrNull().orEmpty()
+        refreshKeyHealth()
+    }
+
+    fun recordKeyCall(apiKey: String) {
+        val id = keyFingerprint(apiKey)
+        val window = currentQuotaWindowId()
+        val storedWindow = prefs.getString("${KEY_QUOTA_WINDOW_PREFIX}$id", null)
+        val prevCount = if (storedWindow == window) {
+            prefs.getInt("${KEY_QUOTA_COUNT_PREFIX}$id", 0)
+        } else {
+            0
+        }
+        prefs.edit()
+            .putString("${KEY_QUOTA_WINDOW_PREFIX}$id", window)
+            .putInt("${KEY_QUOTA_COUNT_PREFIX}$id", prevCount + 1)
+            .apply()
+        refreshKeyHealth()
+    }
+
+    fun clearKeyCooldown(apiKey: String) {
+        val id = keyFingerprint(apiKey)
+        prefs.edit().remove("${KEY_COOLDOWN_UNTIL_PREFIX}$id").apply()
+        refreshKeyHealth()
+    }
+
+    fun recordKeyRateLimit(apiKey: String, cooldownUntilMs: Long, isDailyCap: Boolean) {
+        val id = keyFingerprint(apiKey)
+        val window = currentQuotaWindowId()
+        val editor = prefs.edit()
+            .putLong("${KEY_COOLDOWN_UNTIL_PREFIX}$id", cooldownUntilMs)
+        if (isDailyCap) {
+            editor.putString("${KEY_CAP_HIT_WINDOW_PREFIX}$id", window)
+        }
+        editor.apply()
+        refreshKeyHealth()
+    }
+
+    fun refreshKeyHealth() {
+        val now = System.currentTimeMillis()
+        val window = currentQuotaWindowId(now)
+        val map = _apiKeysFlow.value.associateWith { key ->
+            val id = keyFingerprint(key)
+            val storedWindow = prefs.getString("${KEY_QUOTA_WINDOW_PREFIX}$id", null)
+            val calls = if (storedWindow == window) {
+                prefs.getInt("${KEY_QUOTA_COUNT_PREFIX}$id", 0)
+            } else {
+                0
+            }
+            val capWindow = prefs.getString("${KEY_CAP_HIT_WINDOW_PREFIX}$id", null)
+            val cooldownUntil = prefs.getLong("${KEY_COOLDOWN_UNTIL_PREFIX}$id", 0L)
+            val status = when {
+                capWindow == window -> GeminiKeyStatus.CAP_HIT
+                cooldownUntil > now -> GeminiKeyStatus.COOLING
+                else -> GeminiKeyStatus.READY
+            }
+            GeminiKeyHealth(callsToday = calls, status = status)
+        }
+        _keyHealthFlow.value = map
+    }
+
+    private fun keyFingerprint(apiKey: String): String {
+        val digest = MessageDigest.getInstance("SHA-256")
+            .digest(apiKey.trim().toByteArray(Charsets.UTF_8))
+        return digest.take(8).joinToString("") { "%02x".format(it) }
     }
 
     private fun readStoredKeys(): List<String> {
@@ -131,6 +222,25 @@ class GeminiTtsCredentialStore @Inject constructor(
         private const val PREFS_NAME_FALLBACK = "gemini_tts_credentials_fallback"
         private const val KEY_GEMINI_API_KEY = "gemini_api_key"
         private const val KEY_GEMINI_API_KEYS = "gemini_api_keys"
+        private const val KEY_QUOTA_WINDOW_PREFIX = "gemini_quota_window_"
+        private const val KEY_QUOTA_COUNT_PREFIX = "gemini_quota_count_"
+        private const val KEY_CAP_HIT_WINDOW_PREFIX = "gemini_cap_window_"
+        private const val KEY_COOLDOWN_UNTIL_PREFIX = "gemini_cooldown_until_"
+
+        /**
+         * Daily quota window resetting at 1:30 PM IST (08:00 UTC / 00:00 PST).
+         */
+        fun currentQuotaWindowId(nowMs: Long = System.currentTimeMillis()): String {
+            val ist = ZoneId.of("Asia/Kolkata")
+            val zdt = Instant.ofEpochMilli(nowMs).atZone(ist)
+            val resetToday = zdt.toLocalDate().atTime(13, 30).atZone(ist)
+            val windowDate = if (zdt.isBefore(resetToday)) {
+                zdt.toLocalDate().minusDays(1)
+            } else {
+                zdt.toLocalDate()
+            }
+            return windowDate.toString()
+        }
 
         fun maskKey(key: String): String {
             val trimmed = key.trim()

@@ -566,6 +566,7 @@
     <string name="tts_settings_title">TTS Settings</string>
     <string name="tts_open_settings">Settings</string>
     <string name="tts_player_layout_label">Player Layout</string>
+    <string name="tts_all_audio_settings">All Audio Settings</string>
     <string name="tts_player_layout_classic">Classic</string>
     <string name="tts_player_layout_asymmetric">Asymmetric</string>
     <string name="tts_highlight_style_label">Spoken Text Style</string>
