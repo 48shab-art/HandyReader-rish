@@ -177,7 +177,8 @@ class OfflineTtsDownloadWorker @AssistedInject constructor(
             val dualVoiceEnabled = ttsPrefs?.dualVoiceHindiDialogue ?: false
             val hindiDialogueVoice = ttsPrefs?.hindiDialogueVoice ?: TtsPreferences.DEFAULT_HINDI_VOICE
             val devanagariHinglish = ttsPrefs?.devanagariHinglishAudio ?: false
-            val customPronunciations = TtsTextPreprocessor.parsePronunciations(ttsPrefs?.customPronunciationsJson)
+            val customPronunciationsJson = ttsPrefs?.customPronunciationsJson.orEmpty()
+            val customPronunciations = TtsTextPreprocessor.parsePronunciations(customPronunciationsJson)
             val sherpaSpeakerId = ttsPrefs?.selectedSpeaker ?: 0
             val sherpaSpeed = ttsPrefs?.speed ?: 1.0f
 
@@ -361,7 +362,7 @@ class OfflineTtsDownloadWorker @AssistedInject constructor(
                                     audio = geminiAudio,
                                     context = applicationContext,
                                     devanagariHinglishAudio = devanagariHinglish && !bypassDevanagari,
-                                    customPronunciationsJson = customPronunciations,
+                                    customPronunciationsJson = customPronunciationsJson,
                                     geminiApiKeys = geminiApiKeys,
                                 )
                             }.getOrDefault(emptyList())
