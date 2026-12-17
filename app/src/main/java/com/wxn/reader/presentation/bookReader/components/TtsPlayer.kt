@@ -257,7 +257,7 @@ fun TtsPlayer(
         if (ttsState.chapterDurationMs > 0L) {
             ttsState.chapterDurationMs
         } else if (ttsState.speakingSentences.isNotEmpty()) {
-            val totalChars = ttsState.speakingSentences.sumOf { it.text.length.toLong() }
+            val totalChars = ttsState.speakingSentences.sumOf { it.sentence.length.toLong() }
             ((totalChars * 62L) / speed.coerceAtLeast(0.5f)).toLong().coerceAtLeast(1000L)
         } else {
             0L
