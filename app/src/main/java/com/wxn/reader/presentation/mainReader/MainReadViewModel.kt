@@ -4891,6 +4891,18 @@ class MainReadViewModel @Inject constructor(
         }
     }
 
+    fun toggleDualVoice() {
+        viewModelScope.launchIO {
+            val prefs = _ttsPrefs.value ?: return@launchIO
+            val next = !prefs.dualVoiceHindiDialogue
+            val updated = prefs.copy(dualVoiceHindiDialogue = next)
+            val wasPlaying = _ttsPlayStatus.value.isPlaying || _ttsPlayStatus.value == TtsPlaybackStatus.PENDING_PLAYING
+            _ttsPrefs.value = updated
+            ttsPreferencesUtil.updatePreferences(updated)
+            restartPlaybackInNewVoiceIfPlaying(wasPlaying)
+        }
+    }
+
     fun getSupportedLanguages(): List<LanguageInfo> {
         val ttsLocales = pageController.ttsStateHolder.state.value.supportedLanguages
         val languages = ttsLocales.map { locale ->

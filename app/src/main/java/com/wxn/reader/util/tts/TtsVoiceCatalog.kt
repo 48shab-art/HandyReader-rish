@@ -1,5 +1,6 @@
 package com.wxn.reader.util.tts
 
+import com.wxn.bookread.data.model.preference.TtsPreferences
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -190,6 +191,87 @@ object TtsVoiceCatalog {
         return geminiVoices.find { it.id == voiceId }
             ?: _regionalGeminiVoices.value.find { it.id == voiceId }
             ?: geminiVoices.first()
+    }
+
+    fun contrastingGeminiVoice(primaryVoiceId: String): String {
+        val primaryGender = findGeminiVoice(primaryVoiceId).gender
+        val candidate = if (primaryGender.equals("Female", ignoreCase = true)) {
+            "Charon"
+        } else {
+            "Sulafat"
+        }
+        return if (!candidate.equals(primaryVoiceId, ignoreCase = true)) {
+            candidate
+        } else if (candidate == "Charon") {
+            "Puck"
+        } else {
+            "Kore"
+        }
+    }
+
+    fun resolveSecondaryGeminiVoice(
+        primaryVoiceId: String,
+        configuredSecondary: String?,
+    ): String {
+        val trimmed = configuredSecondary?.trim().orEmpty()
+        if (trimmed.isNotEmpty() &&
+            !isEdgeVoiceId(trimmed) &&
+            !trimmed.equals(primaryVoiceId, ignoreCase = true)
+        ) {
+            return trimmed
+        }
+        return contrastingGeminiVoice(primaryVoiceId)
+    }
+
+    fun contrastingEdgeVoice(primaryShortName: String): EdgeVoiceOption {
+        val pairedShortName = when (primaryShortName) {
+            "en-US-AvaMultilingualNeural" -> "en-US-AndrewMultilingualNeural"
+            "en-US-AndrewMultilingualNeural" -> "en-US-AvaMultilingualNeural"
+            "en-US-EmmaMultilingualNeural" -> "en-US-BrianMultilingualNeural"
+            "en-US-BrianMultilingualNeural" -> "en-US-EmmaMultilingualNeural"
+            "en-US-AriaNeural", "en-US-JennyNeural" -> "en-US-GuyNeural"
+            "en-US-GuyNeural" -> "en-US-AriaNeural"
+            "en-GB-SoniaNeural" -> "en-GB-RyanNeural"
+            "en-GB-RyanNeural" -> "en-GB-SoniaNeural"
+            "en-IN-NeerjaNeural" -> "en-IN-PrabhatNeural"
+            "en-IN-PrabhatNeural" -> "en-IN-NeerjaNeural"
+            "hi-IN-SwaraNeural" -> "hi-IN-MadhurNeural"
+            "hi-IN-MadhurNeural" -> "hi-IN-SwaraNeural"
+            "en-AU-NatashaNeural" -> "en-AU-WilliamNeural"
+            "en-AU-WilliamNeural" -> "en-AU-NatashaNeural"
+            else -> null
+        }
+        if (pairedShortName != null) {
+            return findEdgeVoice(pairedShortName)
+        }
+        val primary = findEdgeVoice(primaryShortName)
+        val sameLocaleOpposite = edgeVoices.firstOrNull {
+            it.locale.equals(primary.locale, ignoreCase = true) &&
+                !it.gender.equals(primary.gender, ignoreCase = true) &&
+                it.shortName != primary.shortName
+        }
+        if (sameLocaleOpposite != null) return sameLocaleOpposite
+        return edgeVoices.firstOrNull {
+            !it.gender.equals(primary.gender, ignoreCase = true) &&
+                it.shortName != primary.shortName
+        } ?: findEdgeVoice("en-US-AndrewMultilingualNeural")
+    }
+
+    fun resolveSecondaryEdgeVoice(
+        primaryShortName: String,
+        configuredSecondary: String?,
+    ): EdgeVoiceOption {
+        val trimmed = configuredSecondary?.trim().orEmpty()
+        val isUnconfiguredDefault = trimmed.isEmpty() ||
+            (trimmed == TtsPreferences.DEFAULT_HINDI_VOICE &&
+                !primaryShortName.equals("hi-IN-MadhurNeural", ignoreCase = true))
+        if (!isUnconfiguredDefault &&
+            isEdgeVoiceId(trimmed) &&
+            !trimmed.equals(primaryShortName, ignoreCase = true)
+        ) {
+            return findEdgeVoice(trimmed)
+        }
+        return contrastingEdgeVoice(primaryShortName)
     }
 
     fun sampleLineForGeminiVoice(voice: GeminiVoiceOption): String {

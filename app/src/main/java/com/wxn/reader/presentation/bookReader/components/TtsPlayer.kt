@@ -350,6 +350,8 @@ fun TtsPlayer(
                         canSkipNext = ttsState.canSkipNext,
                         speed = speed,
                         engineBadgeLabel = engineBadgeLabel,
+                        isCloudEngine = activeEngine == TTSEngineType.GEMINI || activeEngine == TTSEngineType.EDGE_TTS,
+                        dualVoiceEnabled = ttsPrefs?.dualVoiceHindiDialogue ?: false,
                         errorBanner = ttsErrorBanner,
                         nonBlockingNotice = ttsState.nonBlockingNotice,
                         onScrubFinished = { target -> viewModel.seekTtsToProgress(target) },
@@ -359,6 +361,7 @@ fun TtsPlayer(
                         onSkipPrev = onSkipToPreviousUtterance,
                         onSkipNext = onSkipToNextUtterance,
                         onSpeedChange = onSpeedChange,
+                        onToggleDualVoice = { viewModel.toggleDualVoice() },
                         onOpenSettings = {
                             viewModel.setTtsPanelStatus(TtsPlayerPanelStatus.PanelShowSettings)
                         },
@@ -577,6 +580,8 @@ private fun ExpressiveListenCardContent(
     canSkipNext: Boolean,
     speed: Float,
     engineBadgeLabel: String,
+    isCloudEngine: Boolean,
+    dualVoiceEnabled: Boolean,
     errorBanner: MainReadViewModel.TtsErrorBanner?,
     nonBlockingNotice: String? = null,
     onScrubFinished: (Float) -> Unit,
@@ -586,6 +591,7 @@ private fun ExpressiveListenCardContent(
     onSkipPrev: () -> Unit,
     onSkipNext: () -> Unit,
     onSpeedChange: (Float) -> Unit,
+    onToggleDualVoice: () -> Unit,
     onOpenSettings: () -> Unit,
     onDismissError: () -> Unit,
 ) {
@@ -909,7 +915,7 @@ private fun ExpressiveListenCardContent(
             }
         }
 
-        // Bottom row: Gboard-style Speed pill, Settings pill, and Close (✕)
+        // Bottom row: Gboard-style Speed pill, 2-Voice pill, Settings pill, and Close (✕)
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.SpaceBetween,
@@ -919,6 +925,13 @@ private fun ExpressiveListenCardContent(
                 speed = speed,
                 onSpeedChange = onSpeedChange,
             )
+
+            if (isCloudEngine) {
+                DualVoiceTogglePill(
+                    enabled = dualVoiceEnabled,
+                    onClick = onToggleDualVoice,
+                )
+            }
 
             ListenUtilityPill(
                 icon = Icons.Rounded.Settings,
@@ -931,6 +944,51 @@ private fun ExpressiveListenCardContent(
                 label = null,
                 contentDescription = stringResource(R.string.close),
                 onClick = onEnd,
+            )
+        }
+    }
+}
+
+@Composable
+private fun DualVoiceTogglePill(
+    enabled: Boolean,
+    onClick: () -> Unit,
+) {
+    Surface(
+        onClick = onClick,
+        shape = CircleShape,
+        color = if (enabled) {
+            MaterialTheme.colorScheme.primaryContainer
+        } else {
+            MaterialTheme.colorScheme.surfaceContainerHighest
+        },
+        contentColor = if (enabled) {
+            MaterialTheme.colorScheme.onPrimaryContainer
+        } else {
+            MaterialTheme.colorScheme.onSurfaceVariant
+        },
+        border = if (enabled) {
+            BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.4f))
+        } else {
+            null
+        },
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+            Icon(
+                imageVector = Icons.Rounded.RecordVoiceOver,
+                contentDescription = "2-Voice",
+                modifier = Modifier.size(15.dp),
+            )
+            Text(
+                text = "2-Voice",
+                style = MaterialTheme.typography.labelMedium,
+                fontWeight = if (enabled) FontWeight.SemiBold else FontWeight.Medium,
+                maxLines = 1,
+                softWrap = false,
             )
         }
     }

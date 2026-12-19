@@ -15,6 +15,11 @@ object HinglishDialogueRouter {
         val isHindiDialogue: Boolean,
     )
 
+    data class DialogueTurn(
+        val text: String,
+        val isCharacter: Boolean,
+    )
+
     private val devanagariRegex = Regex("[\\u0900-\\u097F]")
     private val quotedSegmentRegex = Regex("([\"“«][^\"”»\\n]{2,500}[\"”»])")
     private val wordTokenizerRegex = Regex("[A-Za-z']+")
@@ -129,6 +134,92 @@ object HinglishDialogueRouter {
             }
         }
         return merged
+    }
+
+    /**
+     * Splits prose into sequential Narrator / Character turns for general Dual-Voice synthesis:
+     * any quoted dialogue segment (or unquoted Devanagari/Hinglish dialogue line) becomes a
+     * `Character` turn, while surrounding narration becomes a `Narrator` turn.
+     */
+    fun splitNarratorCharacterTurns(text: String): List<DialogueTurn> {
+        val clean = text.trim()
+        if (clean.isEmpty()) return emptyList()
+
+        val rawTurns = ArrayList<DialogueTurn>()
+        val lines = clean.split('\n')
+
+        for (line in lines) {
+            if (line.isBlank()) continue
+            val lineHasQuote = quotedSegmentRegex.containsMatchIn(line)
+            if (!lineHasQuote) {
+                rawTurns.add(
+                    DialogueTurn(
+                        text = line.trim(),
+                        isCharacter = looksLikeHinglishDialogue(line),
+                    )
+                )
+            } else {
+                var cursor = 0
+                for (match in quotedSegmentRegex.findAll(line)) {
+                    val start = match.range.first
+                    val end = match.range.last + 1
+                    if (start > cursor) {
+                        val before = line.substring(cursor, start).trim()
+                        if (before.isNotEmpty()) {
+                            rawTurns.add(
+                                DialogueTurn(
+                                    text = before,
+                                    isCharacter = containsDevanagari(before),
+                                )
+                            )
+                        }
+                    }
+                    val quoted = match.value.trim()
+                    if (quoted.isNotEmpty()) {
+                        rawTurns.add(
+                            DialogueTurn(
+                                text = quoted,
+                                isCharacter = true,
+                            )
+                        )
+                    }
+                    cursor = end
+                }
+                if (cursor < line.length) {
+                    val tail = line.substring(cursor).trim()
+                    if (tail.isNotEmpty()) {
+                        rawTurns.add(
+                            DialogueTurn(
+                                text = tail,
+                                isCharacter = containsDevanagari(tail),
+                            )
+                        )
+                    }
+                }
+            }
+        }
+
+        if (rawTurns.isEmpty()) {
+            return listOf(DialogueTurn(clean, isCharacter = false))
+        }
+
+        val merged = ArrayList<DialogueTurn>(rawTurns.size)
+        for (turn in rawTurns) {
+            val prev = merged.lastOrNull()
+            if (prev != null && prev.isCharacter == turn.isCharacter) {
+                merged[merged.lastIndex] = prev.copy(text = "${prev.text} ${turn.text}".trim())
+            } else {
+                merged.add(turn)
+            }
+        }
+        return merged
+    }
+
+    fun formatMultiSpeakerScript(turns: List<DialogueTurn>): String {
+        return turns.joinToString("\n") { turn ->
+            val speaker = if (turn.isCharacter) "Character" else "Narrator"
+            "$speaker: ${turn.text}"
+        }
     }
 
     /**

@@ -247,10 +247,20 @@ class OfflineTtsDownloadWorker @AssistedInject constructor(
                 OfflineTtsMode.HIGH_QUALITY_GEMINI -> {
                     val styleTag = if (geminiStyle.isBlank()) "nostyle" else sha256Short(geminiStyle)
                     val base = "${geminiModel}_${geminiVoice}_$styleTag"
-                    if (dualVoiceEnabled) "${base}_dv_${hindiDialogueVoice.replace(Regex("[^A-Za-z0-9._-]"), "_")}" else base
+                    val secondaryVoice = if (dualVoiceEnabled) {
+                        TtsVoiceCatalog.resolveSecondaryGeminiVoice(geminiVoice, hindiDialogueVoice)
+                    } else {
+                        ""
+                    }
+                    TtsChunkCache.voiceKeyForDualVoice(base, dualVoiceEnabled, geminiVoice, secondaryVoice)
                 }
                 OfflineTtsMode.FAST_EDGE -> {
-                    if (dualVoiceEnabled) "${edgeVoice}_dv_${hindiDialogueVoice.replace(Regex("[^A-Za-z0-9._-]"), "_")}" else edgeVoice
+                    val secondaryVoice = if (dualVoiceEnabled) {
+                        TtsVoiceCatalog.resolveSecondaryEdgeVoice(edgeVoice, hindiDialogueVoice).shortName
+                    } else {
+                        ""
+                    }
+                    TtsChunkCache.voiceKeyForDualVoice(edgeVoice, dualVoiceEnabled, edgeVoice, secondaryVoice)
                 }
                 OfflineTtsMode.OFFLINE_NEURAL_AI -> "${sherpaModelName}_spk$sherpaSpeakerId"
             }
@@ -718,8 +728,8 @@ class OfflineTtsDownloadWorker @AssistedInject constructor(
                 totalChunks = totalChunks,
             )
         }
-        val spans = HinglishDialogueRouter.splitForDualVoice(text)
-        if (spans.none { it.isHindiDialogue }) {
+        val turns = HinglishDialogueRouter.splitNarratorCharacterTurns(text)
+        if (turns.none { it.isCharacter }) {
             return synthesizeGeminiWithRetry(
                 text = text,
                 apiKeys = apiKeys,
@@ -732,46 +742,23 @@ class OfflineTtsDownloadWorker @AssistedInject constructor(
                 totalChunks = totalChunks,
             )
         }
-        val pcms = ArrayList<PcmAudio>(spans.size)
-        for (span in spans) {
-            if (span.isHindiDialogue) {
-                val hindiIsEdge = TtsVoiceCatalog.isEdgeVoiceId(hindiDialogueVoice)
-                if (!hindiIsEdge) {
-                    pcms.add(
-                        synthesizeGeminiWithRetry(
-                            text = span.text,
-                            apiKeys = apiKeys,
-                            model = model,
-                            voice = hindiDialogueVoice,
-                            stylePrompt = stylePrompt,
-                            notifId = notifId,
-                            chapterTitle = chapterTitle,
-                            completedSoFar = completedSoFar,
-                            totalChunks = totalChunks,
-                        )
-                    )
-                } else {
-                    val edgeOpt = TtsVoiceCatalog.edgeVoices.find { it.shortName == hindiDialogueVoice }
-                        ?: TtsVoiceCatalog.findEdgeVoice("hi-IN-SwaraNeural")
-                    pcms.add(synthesizeEdgeWithRetry(span.text, edgeOpt.shortName, edgeOpt.locale).audio)
-                }
-            } else {
-                pcms.add(
-                    synthesizeGeminiWithRetry(
-                        text = span.text,
-                        apiKeys = apiKeys,
-                        model = model,
-                        voice = voice,
-                        stylePrompt = stylePrompt,
-                        notifId = notifId,
-                        chapterTitle = chapterTitle,
-                        completedSoFar = completedSoFar,
-                        totalChunks = totalChunks,
-                    )
-                )
-            }
-        }
-        return HinglishDialogueRouter.concatenatePcm(pcms)
+        val secondaryVoice = TtsVoiceCatalog.resolveSecondaryGeminiVoice(voice, hindiDialogueVoice)
+        val script = HinglishDialogueRouter.formatMultiSpeakerScript(turns)
+        return synthesizeGeminiWithRetry(
+            text = script,
+            apiKeys = apiKeys,
+            model = model,
+            voice = voice,
+            stylePrompt = stylePrompt,
+            speakerVoices = mapOf(
+                "Narrator" to voice,
+                "Character" to secondaryVoice,
+            ),
+            notifId = notifId,
+            chapterTitle = chapterTitle,
+            completedSoFar = completedSoFar,
+            totalChunks = totalChunks,
+        )
     }
 
     private suspend fun synthesizeEdgeChunkWithDualVoice(
@@ -788,36 +775,19 @@ class OfflineTtsDownloadWorker @AssistedInject constructor(
             val res = synthesizeEdgeWithRetry(text, edgeVoice, edgeLocale)
             return res.audio to res.boundaries
         }
-        val spans = HinglishDialogueRouter.splitForDualVoice(text)
-        if (spans.none { it.isHindiDialogue }) {
+        val turns = HinglishDialogueRouter.splitNarratorCharacterTurns(text)
+        if (turns.none { it.isCharacter }) {
             val res = synthesizeEdgeWithRetry(text, edgeVoice, edgeLocale)
             return res.audio to res.boundaries
         }
-        val pcms = ArrayList<PcmAudio>(spans.size)
-        for (span in spans) {
-            if (span.isHindiDialogue) {
-                val hindiIsEdge = TtsVoiceCatalog.isEdgeVoiceId(hindiDialogueVoice)
-                if (!hindiIsEdge && geminiApiKeys.isNotEmpty()) {
-                    pcms.add(
-                        GeminiTtsClient.synthesizeWithRotation(
-                            text = span.text,
-                            apiKeys = geminiApiKeys,
-                            model = geminiModel,
-                            voice = hindiDialogueVoice,
-                            stylePrompt = geminiStyle,
-                            alternateModel = true,
-                        )
-                    )
-                } else {
-                    val edgeOpt = TtsVoiceCatalog.edgeVoices.find { it.shortName == hindiDialogueVoice }
-                        ?: TtsVoiceCatalog.findEdgeVoice("hi-IN-SwaraNeural")
-                    pcms.add(synthesizeEdgeWithRetry(span.text, edgeOpt.shortName, edgeOpt.locale).audio)
-                }
-            } else {
-                pcms.add(synthesizeEdgeWithRetry(span.text, edgeVoice, edgeLocale).audio)
-            }
-        }
-        return HinglishDialogueRouter.concatenatePcm(pcms) to emptyList()
+        val primaryOpt = TtsVoiceCatalog.findEdgeVoice(edgeVoice)
+        val secondaryOpt = TtsVoiceCatalog.resolveSecondaryEdgeVoice(edgeVoice, hindiDialogueVoice)
+        val res = EdgeTtsClient.synthesizeDualVoiceWithBoundaries(
+            turns = turns,
+            primaryVoice = primaryOpt,
+            secondaryVoice = secondaryOpt,
+        )
+        return res.audio to res.boundaries
     }
 
     private suspend fun synthesizeGeminiWithRetry(
@@ -826,6 +796,7 @@ class OfflineTtsDownloadWorker @AssistedInject constructor(
         model: String,
         voice: String,
         stylePrompt: String,
+        speakerVoices: Map<String, String>? = null,
         notifId: Int,
         chapterTitle: String,
         completedSoFar: Int,
@@ -842,6 +813,7 @@ class OfflineTtsDownloadWorker @AssistedInject constructor(
                     voice = voice,
                     stylePrompt = stylePrompt,
                     alternateModel = true,
+                    speakerVoices = speakerVoices,
                     onStatus = { status ->
                         postProgressNotification(
                             notifId = notifId,

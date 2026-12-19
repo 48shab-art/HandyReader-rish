@@ -68,6 +68,86 @@ object EdgeTtsClient {
         voiceShortName: String,
         locale: String,
     ): EdgeSynthesisResult {
+        val (mp3Bytes, boundaries) = synthesizeMp3WithBoundaries(
+            text = text,
+            voiceShortName = voiceShortName,
+            locale = locale,
+        )
+        val pcm = PcmAudioDecoder.decodeCompressedAudio(mp3Bytes)
+        return EdgeSynthesisResult(audio = pcm, boundaries = boundaries)
+    }
+
+    suspend fun synthesizeDualVoiceWithBoundaries(
+        turns: List<HinglishDialogueRouter.DialogueTurn>,
+        primaryVoice: EdgeVoiceOption,
+        secondaryVoice: EdgeVoiceOption,
+    ): EdgeSynthesisResult {
+        if (turns.isEmpty()) {
+            throw TtsSynthesisException("Nothing to speak in this paragraph.")
+        }
+        val mp3Segments = ArrayList<ByteArray>(turns.size)
+        val mergedBoundaries = ArrayList<EdgeBoundary>()
+        var elapsedMs = 0L
+
+        for (turn in turns) {
+            val targetVoice = if (turn.isCharacter) secondaryVoice else primaryVoice
+            val (segMp3, segBoundaries) = synthesizeMp3WithBoundaries(
+                text = turn.text,
+                voiceShortName = targetVoice.shortName,
+                locale = targetVoice.locale,
+            )
+            mp3Segments.add(segMp3)
+            for (b in segBoundaries) {
+                mergedBoundaries.add(b.copy(offsetMs = elapsedMs + b.offsetMs))
+            }
+            // Edge TTS outputs 48kbps MP3 (6 bytes/ms); prefer exact boundary end when present.
+            val segDurationMs = segBoundaries.maxOfOrNull { it.offsetMs + it.durationMs }
+                ?.takeIf { it > 0L }
+                ?: (segMp3.size / 6L).coerceAtLeast(0L)
+            elapsedMs += segDurationMs
+        }
+
+        val combinedMp3 = concatenateMp3Streams(mp3Segments)
+        val pcm = PcmAudioDecoder.decodeCompressedAudio(combinedMp3)
+        return EdgeSynthesisResult(audio = pcm, boundaries = mergedBoundaries)
+    }
+
+    internal fun concatenateMp3Streams(segments: List<ByteArray>): ByteArray {
+        if (segments.isEmpty()) return ByteArray(0)
+        if (segments.size == 1) return segments.first()
+
+        val totalHint = segments.sumOf { it.size }
+        val out = ByteArrayOutputStream(totalHint)
+        segments.forEachIndexed { index, bytes ->
+            if (bytes.isEmpty()) return@forEachIndexed
+            val startOffset = if (index > 0) id3v2TagLength(bytes) else 0
+            if (startOffset < bytes.size) {
+                out.write(bytes, startOffset, bytes.size - startOffset)
+            }
+        }
+        return out.toByteArray()
+    }
+
+    private fun id3v2TagLength(bytes: ByteArray): Int {
+        if (bytes.size < 10) return 0
+        if (bytes[0] != 'I'.code.toByte() ||
+            bytes[1] != 'D'.code.toByte() ||
+            bytes[2] != '3'.code.toByte()
+        ) {
+            return 0
+        }
+        val tagSize = ((bytes[6].toInt() and 0x7F) shl 21) or
+            ((bytes[7].toInt() and 0x7F) shl 14) or
+            ((bytes[8].toInt() and 0x7F) shl 7) or
+            (bytes[9].toInt() and 0x7F)
+        return (10 + tagSize).coerceAtMost(bytes.size)
+    }
+
+    suspend fun synthesizeMp3WithBoundaries(
+        text: String,
+        voiceShortName: String,
+        locale: String,
+    ): Pair<ByteArray, List<EdgeBoundary>> {
         val cleanText = sanitizeText(text)
         if (cleanText.isEmpty()) {
             throw TtsSynthesisException("Nothing to speak in this paragraph.")
@@ -80,13 +160,11 @@ object EdgeTtsClient {
         var lastError: Throwable? = null
         for (attempt in 0..1) {
             try {
-                val (mp3Bytes, boundaries) = fetchMp3OverWebSocket(
+                return fetchMp3OverWebSocket(
                     text = cleanText,
                     voiceName = effectiveVoice,
                     locale = effectiveLocale,
                 )
-                val pcm = PcmAudioDecoder.decodeCompressedAudio(mp3Bytes)
-                return EdgeSynthesisResult(audio = pcm, boundaries = boundaries)
             } catch (ce: CancellationException) {
                 throw ce
             } catch (e: ClockSkewRetryException) {

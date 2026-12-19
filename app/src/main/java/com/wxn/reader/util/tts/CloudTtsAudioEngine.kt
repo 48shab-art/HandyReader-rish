@@ -189,7 +189,9 @@ class CloudTtsAudioEngine(
                     old.geminiModel != config.geminiModel ||
                     old.geminiVoice != config.geminiVoice ||
                     old.geminiStylePrompt != config.geminiStylePrompt ||
-                    old.edgeVoice != config.edgeVoice
+                    old.edgeVoice != config.edgeVoice ||
+                    old.dualVoiceHindiDialogue != config.dualVoiceHindiDialogue ||
+                    old.hindiDialogueVoice != config.hindiDialogueVoice
                 )
         ) {
             clearPrefetchCache()
@@ -1288,6 +1290,24 @@ class CloudTtsAudioEngine(
         chunkIndex: Int,
         engine: TTSEngineType,
     ): TtsChunkCache.CacheKey {
+        val primaryVoice = when (engine) {
+            TTSEngineType.GEMINI -> config.geminiVoice
+            else -> config.edgeVoice
+        }
+        val secondaryVoice = if (config.dualVoiceHindiDialogue) {
+            when (engine) {
+                TTSEngineType.GEMINI -> TtsVoiceCatalog.resolveSecondaryGeminiVoice(
+                    primaryVoiceId = primaryVoice,
+                    configuredSecondary = config.hindiDialogueVoice,
+                )
+                else -> TtsVoiceCatalog.resolveSecondaryEdgeVoice(
+                    primaryShortName = primaryVoice,
+                    configuredSecondary = config.hindiDialogueVoice,
+                ).shortName
+            }
+        } else {
+            ""
+        }
         val voiceKey = when (engine) {
             TTSEngineType.GEMINI -> {
                 val styleTag = if (config.geminiStylePrompt.isBlank()) {
@@ -1295,21 +1315,25 @@ class CloudTtsAudioEngine(
                 } else {
                     sha256Short(config.geminiStylePrompt)
                 }
-                "${config.geminiModel}_${config.geminiVoice}_$styleTag"
+                "${config.geminiModel}_${primaryVoice}_$styleTag"
             }
-            else -> config.edgeVoice
+            else -> primaryVoice
         }
-        val finalVoiceKey = if (config.dualVoiceHindiDialogue) {
-            "${voiceKey}_dv_${config.hindiDialogueVoice.replace(Regex("[^A-Za-z0-9._-]"), "_")}"
-        } else {
-            voiceKey
-        }
+        val finalVoiceKey = TtsChunkCache.voiceKeyForDualVoice(
+            baseVoiceKey = voiceKey,
+            dualVoiceEnabled = config.dualVoiceHindiDialogue,
+            primaryVoice = primaryVoice,
+            secondaryVoice = secondaryVoice,
+        )
         return TtsChunkCache.CacheKey(
             bookId = config.bookId,
             chapterIndex = chapterIndex,
             chunkIndex = chunkIndex,
             engine = engine.name,
             voice = finalVoiceKey,
+            dualVoiceEnabled = config.dualVoiceHindiDialogue,
+            primaryVoice = primaryVoice,
+            secondaryVoice = secondaryVoice,
         )
     }
 
@@ -1318,8 +1342,8 @@ class CloudTtsAudioEngine(
         config: Config,
     ): PcmAudio {
         val keys = config.resolvedGeminiApiKeys()
-        val spans = HinglishDialogueRouter.splitForDualVoice(text)
-        if (spans.none { it.isHindiDialogue }) {
+        val turns = HinglishDialogueRouter.splitNarratorCharacterTurns(text)
+        if (turns.none { it.isCharacter }) {
             return GeminiTtsClient.synthesizeWithRotation(
                 text = text,
                 apiKeys = keys,
@@ -1330,25 +1354,24 @@ class CloudTtsAudioEngine(
                 onStatus = { status -> listener?.onNonBlockingNotice(status) },
             )
         }
-        val pcms = ArrayList<PcmAudio>(spans.size)
-        for (span in spans) {
-            if (span.isHindiDialogue) {
-                pcms.add(synthesizeHindiSpanAudio(span.text, config))
-            } else {
-                pcms.add(
-                    GeminiTtsClient.synthesizeWithRotation(
-                        text = span.text,
-                        apiKeys = keys,
-                        model = config.geminiModel,
-                        voice = config.geminiVoice,
-                        stylePrompt = config.geminiStylePrompt,
-                        alternateModel = true,
-                        onStatus = { status -> listener?.onNonBlockingNotice(status) },
-                    )
-                )
-            }
-        }
-        return HinglishDialogueRouter.concatenatePcm(pcms)
+        val secondaryVoice = TtsVoiceCatalog.resolveSecondaryGeminiVoice(
+            primaryVoiceId = config.geminiVoice,
+            configuredSecondary = config.hindiDialogueVoice,
+        )
+        val script = HinglishDialogueRouter.formatMultiSpeakerScript(turns)
+        return GeminiTtsClient.synthesizeWithRotation(
+            text = script,
+            apiKeys = keys,
+            model = config.geminiModel,
+            voice = config.geminiVoice,
+            stylePrompt = config.geminiStylePrompt,
+            alternateModel = true,
+            speakerVoices = mapOf(
+                "Narrator" to config.geminiVoice,
+                "Character" to secondaryVoice,
+            ),
+            onStatus = { status -> listener?.onNonBlockingNotice(status) },
+        )
     }
 
     private suspend fun synthesizeDualVoiceEdgeChunk(
@@ -1356,73 +1379,23 @@ class CloudTtsAudioEngine(
         config: Config,
         primaryVoice: EdgeVoiceOption,
     ): EdgeSynthesisResult {
-        val spans = HinglishDialogueRouter.splitForDualVoice(text)
-        if (spans.none { it.isHindiDialogue }) {
+        val turns = HinglishDialogueRouter.splitNarratorCharacterTurns(text)
+        if (turns.none { it.isCharacter }) {
             return EdgeTtsClient.synthesizeWithBoundaries(
                 text = text,
                 voiceShortName = config.edgeVoice,
                 locale = primaryVoice.locale,
             )
         }
-        val pcms = ArrayList<PcmAudio>(spans.size)
-        val mergedBoundaries = ArrayList<EdgeBoundary>()
-        var elapsedMs = 0L
-        for (span in spans) {
-            if (span.isHindiDialogue) {
-                val pcm = synthesizeHindiSpanAudio(span.text, config)
-                pcms.add(pcm)
-                val bytesPerFrame = 2 * pcm.channelCount.coerceIn(1, 2)
-                val frames = (pcm.pcmBytes.size / bytesPerFrame).toLong()
-                val spanDurMs = ((frames * 1000L) / pcm.sampleRate.coerceAtLeast(8000)).coerceAtLeast(0L)
-                mergedBoundaries.add(EdgeBoundary(elapsedMs, spanDurMs, span.text, isWord = true))
-                elapsedMs += spanDurMs
-            } else {
-                val res = EdgeTtsClient.synthesizeWithBoundaries(
-                    text = span.text,
-                    voiceShortName = config.edgeVoice,
-                    locale = primaryVoice.locale,
-                )
-                pcms.add(res.audio)
-                for (b in res.boundaries) {
-                    mergedBoundaries.add(b.copy(offsetMs = elapsedMs + b.offsetMs))
-                }
-                val bytesPerFrame = 2 * res.audio.channelCount.coerceIn(1, 2)
-                val frames = (res.audio.pcmBytes.size / bytesPerFrame).toLong()
-                val spanDurMs = ((frames * 1000L) / res.audio.sampleRate.coerceAtLeast(8000)).coerceAtLeast(0L)
-                elapsedMs += spanDurMs
-            }
-        }
-        return EdgeSynthesisResult(
-            audio = HinglishDialogueRouter.concatenatePcm(pcms),
-            boundaries = mergedBoundaries,
+        val secondaryVoice = TtsVoiceCatalog.resolveSecondaryEdgeVoice(
+            primaryShortName = primaryVoice.shortName,
+            configuredSecondary = config.hindiDialogueVoice,
         )
-    }
-
-    private suspend fun synthesizeHindiSpanAudio(
-        text: String,
-        config: Config,
-    ): PcmAudio {
-        val targetVoice = config.hindiDialogueVoice.ifBlank { "hi-IN-SwaraNeural" }
-        val isEdge = TtsVoiceCatalog.isEdgeVoiceId(targetVoice)
-        val keys = config.resolvedGeminiApiKeys()
-        if (!isEdge && keys.isNotEmpty()) {
-            return GeminiTtsClient.synthesizeWithRotation(
-                text = text,
-                apiKeys = keys,
-                model = config.geminiModel,
-                voice = targetVoice,
-                stylePrompt = config.geminiStylePrompt,
-                alternateModel = true,
-                onStatus = { status -> listener?.onNonBlockingNotice(status) },
-            )
-        }
-        val edgeOption = TtsVoiceCatalog.edgeVoices.find { it.shortName == targetVoice }
-            ?: TtsVoiceCatalog.findEdgeVoice("hi-IN-SwaraNeural")
-        return EdgeTtsClient.synthesizeWithBoundaries(
-            text = text,
-            voiceShortName = edgeOption.shortName,
-            locale = edgeOption.locale,
-        ).audio
+        return EdgeTtsClient.synthesizeDualVoiceWithBoundaries(
+            turns = turns,
+            primaryVoice = primaryVoice,
+            secondaryVoice = secondaryVoice,
+        )
     }
 
     private fun sha256Short(text: String): String {

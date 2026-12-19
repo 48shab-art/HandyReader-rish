@@ -85,6 +85,7 @@ object GeminiTtsClient {
         voice: String,
         stylePrompt: String,
         alternateModel: Boolean = true,
+        speakerVoices: Map<String, String>? = null,
         onStatus: ((String) -> Unit)? = null,
     ): PcmAudio {
         val cleanedKeys = apiKeys.map { it.trim() }.filter { it.isNotEmpty() }.distinct()
@@ -152,6 +153,7 @@ object GeminiTtsClient {
                         model = candidateModel,
                         voice = voice,
                         stylePrompt = stylePrompt,
+                        speakerVoices = speakerVoices,
                     )
                     keyCooldownUntilMs.remove(candidateKey)
                     quotaListener?.onKeySuccess(candidateKey)
@@ -206,6 +208,7 @@ object GeminiTtsClient {
         model: String,
         voice: String,
         stylePrompt: String,
+        speakerVoices: Map<String, String>? = null,
     ): PcmAudio {
         val trimmedKey = apiKey.trim()
         if (trimmedKey.isEmpty()) {
@@ -228,6 +231,7 @@ object GeminiTtsClient {
             text = cleanText,
             voice = safeVoice,
             stylePrompt = stylePrompt.trim(),
+            speakerVoices = speakerVoices,
         )
 
         val request = Request.Builder()
@@ -360,6 +364,7 @@ object GeminiTtsClient {
         text: String,
         voice: String,
         stylePrompt: String,
+        speakerVoices: Map<String, String>? = null,
     ): JSONObject {
         val part = JSONObject().apply {
             put("text", text)
@@ -386,17 +391,45 @@ object GeminiTtsClient {
             put(
                 "speechConfig",
                 JSONObject().apply {
-                    put(
-                        "voiceConfig",
-                        JSONObject().apply {
-                            put(
-                                "prebuiltVoiceConfig",
+                    if (!speakerVoices.isNullOrEmpty()) {
+                        val speakerConfigs = JSONArray()
+                        for ((speakerName, speakerVoiceName) in speakerVoices) {
+                            speakerConfigs.put(
                                 JSONObject().apply {
-                                    put("voiceName", voice)
+                                    put("speaker", speakerName)
+                                    put(
+                                        "voiceConfig",
+                                        JSONObject().apply {
+                                            put(
+                                                "prebuiltVoiceConfig",
+                                                JSONObject().apply {
+                                                    put("voiceName", speakerVoiceName)
+                                                },
+                                            )
+                                        },
+                                    )
                                 },
                             )
-                        },
-                    )
+                        }
+                        put(
+                            "multiSpeakerVoiceConfig",
+                            JSONObject().apply {
+                                put("speakerVoiceConfigs", speakerConfigs)
+                            },
+                        )
+                    } else {
+                        put(
+                            "voiceConfig",
+                            JSONObject().apply {
+                                put(
+                                    "prebuiltVoiceConfig",
+                                    JSONObject().apply {
+                                        put("voiceName", voice)
+                                    },
+                                )
+                            },
+                        )
+                    }
                 },
             )
         }

@@ -37,6 +37,9 @@ class TtsChunkCache @Inject constructor(
         val chunkIndex: Int,
         val engine: String,
         val voice: String,
+        val dualVoiceEnabled: Boolean = false,
+        val primaryVoice: String = voice,
+        val secondaryVoice: String = "",
     )
 
     val rootDir: File by lazy {
@@ -343,7 +346,19 @@ class TtsChunkCache @Inject constructor(
         fun sanitizeSegment(raw: String): String {
             return raw.ifBlank { "default" }
                 .replace(Regex("[^a-zA-Z0-9._-]"), "_")
-                .take(64)
+                .take(160)
+        }
+
+        fun voiceKeyForDualVoice(
+            baseVoiceKey: String,
+            dualVoiceEnabled: Boolean,
+            primaryVoice: String,
+            secondaryVoice: String,
+        ): String {
+            if (!dualVoiceEnabled) return baseVoiceKey
+            val primaryTag = sanitizeSegment(primaryVoice)
+            val secondaryTag = sanitizeSegment(secondaryVoice)
+            return "${baseVoiceKey}_dv1_${primaryTag}_to_${secondaryTag}"
         }
 
         fun slotFileName(chunkIndex: Int): String {
