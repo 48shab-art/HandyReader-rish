@@ -446,7 +446,7 @@ fun HomeScreen(
     }
 
     val guideActive = shouldShowGuide && !guideFading
-    val defaultTab = if ((appPreferences?.lastOpenBookId ?: -1L) > 0L) 0 else 1
+    val defaultTab = if ((appPreferences?.lastBookId ?: -1L) > 0L) 0 else 1
 
     // Lowest priority among HomeScreen back handlers: return to default tab before exiting.
     BackHandler(enabled = selectedTabRow >= 0 && selectedTabRow != defaultTab) {
