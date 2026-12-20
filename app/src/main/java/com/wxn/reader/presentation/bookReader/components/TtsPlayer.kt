@@ -772,8 +772,8 @@ private fun ExpressiveListenCardContent(
                                 if (isPlaying) onPause() else if (!isPending) onPlay()
                             },
                             shape = RoundedCornerShape(playCornerRadius),
-                            color = MaterialTheme.colorScheme.primary,
-                            contentColor = MaterialTheme.colorScheme.onPrimary,
+                            color = MaterialTheme.colorScheme.tertiaryContainer,
+                            contentColor = MaterialTheme.colorScheme.onTertiaryContainer,
                             tonalElevation = 2.dp,
                             modifier = Modifier.size(width = playButtonWidth, height = 56.dp),
                         ) {
@@ -782,7 +782,7 @@ private fun ExpressiveListenCardContent(
                                     CircularProgressIndicator(
                                         modifier = Modifier.size(24.dp),
                                         strokeWidth = 2.5.dp,
-                                        color = MaterialTheme.colorScheme.onPrimary,
+                                        color = MaterialTheme.colorScheme.onTertiaryContainer,
                                     )
                                 } else {
                                     Icon(
@@ -792,7 +792,7 @@ private fun ExpressiveListenCardContent(
                                         } else {
                                             stringResource(R.string.tts_action_play)
                                         },
-                                        tint = MaterialTheme.colorScheme.onPrimary,
+                                        tint = MaterialTheme.colorScheme.onTertiaryContainer,
                                         modifier = Modifier.size(30.dp),
                                     )
                                 }
@@ -821,8 +821,8 @@ private fun ExpressiveListenCardContent(
                                 if (isPlaying) onPause() else if (!showLoadingRing) onPlay()
                             },
                             shape = CircleShape,
-                            color = MaterialTheme.colorScheme.primary,
-                            contentColor = MaterialTheme.colorScheme.onPrimary,
+                            color = MaterialTheme.colorScheme.tertiaryContainer,
+                            contentColor = MaterialTheme.colorScheme.onTertiaryContainer,
                             tonalElevation = 2.dp,
                             modifier = Modifier
                                 .weight(1f)
@@ -837,7 +837,7 @@ private fun ExpressiveListenCardContent(
                                     CircularProgressIndicator(
                                         modifier = Modifier.size(24.dp),
                                         strokeWidth = 2.5.dp,
-                                        color = MaterialTheme.colorScheme.onPrimary,
+                                        color = MaterialTheme.colorScheme.onTertiaryContainer,
                                     )
                                 } else {
                                     Icon(

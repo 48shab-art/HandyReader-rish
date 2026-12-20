@@ -127,7 +127,7 @@ fun LibraryInlineAddFab(
             targetValue = if (isExpanded) {
                 MaterialTheme.colorScheme.primary
             } else {
-                MaterialTheme.colorScheme.primaryContainer
+                MaterialTheme.colorScheme.tertiaryContainer
             },
             animationSpec = tween(220),
             label = "fabContainerColor",
@@ -136,7 +136,7 @@ fun LibraryInlineAddFab(
             targetValue = if (isExpanded) {
                 MaterialTheme.colorScheme.onPrimary
             } else {
-                MaterialTheme.colorScheme.onPrimaryContainer
+                MaterialTheme.colorScheme.onTertiaryContainer
             },
             animationSpec = tween(220),
             label = "fabContentColor",

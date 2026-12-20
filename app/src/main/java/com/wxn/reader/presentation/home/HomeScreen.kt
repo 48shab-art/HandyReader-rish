@@ -446,6 +446,21 @@ fun HomeScreen(
     }
 
     val guideActive = shouldShowGuide && !guideFading
+    val defaultTab = if ((appPreferences?.lastOpenBookId ?: -1L) > 0L) 0 else 1
+
+    // Lowest priority among HomeScreen back handlers: return to default tab before exiting.
+    BackHandler(enabled = selectedTabRow >= 0 && selectedTabRow != defaultTab) {
+        viewModel.updateCurrentTabRow(defaultTab)
+    }
+
+    BackHandler(enabled = selectedTabRow == 1 && selectionMode) {
+        viewModel.clearBookSelection()
+    }
+
+    BackHandler(enabled = selectedTabRow == 1 && searchMode) {
+        searchMode = false
+        viewModel.updateSearchQuery("")
+    }
 
     BackHandler(enabled = importProgress !is ImportProgressState.Idle) {
         when (importProgress) {

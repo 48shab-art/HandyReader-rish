@@ -1,12 +1,15 @@
 package com.wxn.reader.ui.theme
 
 import android.app.Activity
+import android.graphics.Color as AndroidColor
+import android.os.Build
 import androidx.activity.compose.LocalActivity
 import androidx.annotation.StringRes
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.material3.ColorScheme
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
@@ -88,7 +91,12 @@ fun ReadTheme(
 
         val context = LocalContext.current
         val targetScheme = remember(option, darkTheme, context) {
-            option.resolve(isDark = darkTheme, context = context)
+            val resolved = option.resolve(isDark = darkTheme, context = context)
+            if (option == ColorSchemeOption.DYNAMIC && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                applyExpressiveDualAccent(resolved, isDark = darkTheme)
+            } else {
+                resolved
+            }
         }
 
         val progress = remember { Animatable(1f) }
@@ -142,4 +150,135 @@ fun ReadTheme(
             )
         }
     }
+}
+
+/**
+ * Computes a lightweight 2-accent Expressive [ColorScheme] from the system dynamic `primary` seed
+ * on Android 12–15 while preserving clean neutral surfaces and WCAG AA contrast.
+ *
+ * `tertiary` and `tertiaryContainer` are rotated +100 degrees away from `primary` in HSV hue space
+ * so primary controls (nav pill, wavy scrubber) and contrasting accents (Library `+` FAB,
+ * Listen Play/Pause pill) remain visually distinct.
+ */
+private fun applyExpressiveDualAccent(scheme: ColorScheme, isDark: Boolean): ColorScheme {
+    val primaryHsv = FloatArray(3)
+    AndroidColor.colorToHSV(scheme.primary.toArgb(), primaryHsv)
+    // Preserve monochrome / grayscale wallpapers.
+    if (primaryHsv[1] < 0.08f) return scheme
+
+    val tertiaryHue = (primaryHsv[0] + 100f) % 360f
+
+    val boostedPrimary = if (!isDark) {
+        val candidate = hsvColor(
+            hue = primaryHsv[0],
+            sat = (primaryHsv[1] * 1.08f).coerceIn(0.45f, 0.90f),
+            value = primaryHsv[2].coerceIn(0.35f, 0.72f),
+        )
+        ensureMinContrast(candidate, scheme.onPrimary, minRatio = 4.5f)
+    } else {
+        hsvColor(
+            hue = primaryHsv[0],
+            sat = (primaryHsv[1] * 1.08f).coerceIn(0.42f, 0.85f),
+            value = primaryHsv[2].coerceIn(0.75f, 0.95f),
+        )
+    }
+    val onPrimary = ensureMinContrast(scheme.onPrimary, boostedPrimary, minRatio = 4.5f)
+
+    val tertiary: Color
+    val onTertiary: Color
+    val tertiaryContainer: Color
+    val onTertiaryContainer: Color
+
+    if (!isDark) {
+        val rawTertiary = hsvColor(
+            hue = tertiaryHue,
+            sat = (primaryHsv[1] * 1.12f).coerceIn(0.55f, 0.88f),
+            value = 0.56f,
+        )
+        tertiary = ensureMinContrast(rawTertiary, Color.White, minRatio = 4.5f)
+        onTertiary = ensureMinContrast(Color.White, tertiary, minRatio = 4.5f)
+
+        tertiaryContainer = hsvColor(
+            hue = tertiaryHue,
+            sat = (primaryHsv[1] * 0.42f).coerceIn(0.24f, 0.45f),
+            value = 0.94f,
+        )
+        val rawOnTertiaryContainer = hsvColor(
+            hue = tertiaryHue,
+            sat = 0.68f,
+            value = 0.22f,
+        )
+        onTertiaryContainer = ensureMinContrast(rawOnTertiaryContainer, tertiaryContainer, minRatio = 4.5f)
+    } else {
+        tertiary = hsvColor(
+            hue = tertiaryHue,
+            sat = (primaryHsv[1] * 0.95f).coerceIn(0.45f, 0.78f),
+            value = 0.88f,
+        )
+        val rawOnTertiary = hsvColor(
+            hue = tertiaryHue,
+            sat = 0.65f,
+            value = 0.16f,
+        )
+        onTertiary = ensureMinContrast(rawOnTertiary, tertiary, minRatio = 4.5f)
+
+        tertiaryContainer = hsvColor(
+            hue = tertiaryHue,
+            sat = (primaryHsv[1] * 0.75f).coerceIn(0.42f, 0.72f),
+            value = 0.34f,
+        )
+        val rawOnTertiaryContainer = hsvColor(
+            hue = tertiaryHue,
+            sat = 0.18f,
+            value = 0.95f,
+        )
+        onTertiaryContainer = ensureMinContrast(rawOnTertiaryContainer, tertiaryContainer, minRatio = 4.5f)
+    }
+
+    return scheme.copy(
+        primary = boostedPrimary,
+        onPrimary = onPrimary,
+        surfaceTint = boostedPrimary,
+        tertiary = tertiary,
+        onTertiary = onTertiary,
+        tertiaryContainer = tertiaryContainer,
+        onTertiaryContainer = onTertiaryContainer,
+    )
+}
+
+private fun hsvColor(hue: Float, sat: Float, value: Float): Color =
+    Color(AndroidColor.HSVToColor(floatArrayOf(hue, sat.coerceIn(0f, 1f), value.coerceIn(0f, 1f))))
+
+private fun ensureMinContrast(fg: Color, bg: Color, minRatio: Float): Color {
+    if (contrastRatio(fg, bg) >= minRatio) return fg
+    val hsv = FloatArray(3)
+    AndroidColor.colorToHSV(fg.toArgb(), hsv)
+    val goLighter = contrastRatio(Color.White, bg) >= contrastRatio(Color.Black, bg)
+
+    var low = if (goLighter) hsv[2] else 0f
+    var high = if (goLighter) 1f else hsv[2]
+    var best: Color? = null
+
+    repeat(16) {
+        val mid = (low + high) / 2f
+        val candidate = hsvColor(hsv[0], hsv[1], mid)
+        if (contrastRatio(candidate, bg) >= minRatio) {
+            best = candidate
+            if (goLighter) high = mid else low = mid
+        } else {
+            if (goLighter) low = mid else high = mid
+        }
+    }
+    if (best != null) return best!!
+
+    val fallback = if (goLighter) Color.White else Color.Black
+    return if (contrastRatio(fallback, bg) >= contrastRatio(fg, bg)) fallback else fg
+}
+
+private fun contrastRatio(fg: Color, bg: Color): Float {
+    val l1 = luminance(fg)
+    val l2 = luminance(bg)
+    val lighter = maxOf(l1, l2)
+    val darker = minOf(l1, l2)
+    return (lighter + 0.05f) / (darker + 0.05f)
 }
