@@ -1,5 +1,9 @@
 package com.wxn.reader.presentation.settings.components
 
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
+import android.widget.Toast
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateContentSize
@@ -10,6 +14,7 @@ import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -29,8 +34,10 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.automirrored.rounded.MenuBook
@@ -76,12 +83,15 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
@@ -786,6 +796,11 @@ fun AudioEnginesVoicesScreen(
             val pronunciationRules = remember(prefs.customPronunciationsJson) {
                 TtsTextPreprocessor.parsePronunciations(prefs.customPronunciationsJson)
             }
+            val context = LocalContext.current
+            var tapCount by remember { mutableIntStateOf(0) }
+            var lastTapTimeMs by remember { mutableLongStateOf(0L) }
+            var showPrepassLogDialog by remember { mutableStateOf(false) }
+            var prepassLogText by remember { mutableStateOf("") }
             AudioSettingsCard(title = stringResource(R.string.tts_custom_pronunciation_title)) {
                 Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                     Row(
@@ -798,6 +813,23 @@ fun AudioEnginesVoicesScreen(
                                 text = stringResource(R.string.tts_devanagari_hinglish_title),
                                 style = MaterialTheme.typography.bodyLarge,
                                 fontWeight = FontWeight.Medium,
+                                modifier = Modifier.clickable(
+                                    interactionSource = remember { MutableInteractionSource() },
+                                    indication = null,
+                                ) {
+                                    val now = System.currentTimeMillis()
+                                    if (now - lastTapTimeMs > 2500L) {
+                                        tapCount = 1
+                                    } else {
+                                        tapCount += 1
+                                    }
+                                    lastTapTimeMs = now
+                                    if (tapCount >= 5) {
+                                        tapCount = 0
+                                        prepassLogText = TtsTextPreprocessor.readLastPrepassLog(context)
+                                        showPrepassLogDialog = true
+                                    }
+                                },
                             )
                             Text(
                                 text = stringResource(R.string.tts_devanagari_hinglish_desc),
@@ -889,6 +921,38 @@ fun AudioEnginesVoicesScreen(
                         }
                     }
                 }
+            }
+            if (showPrepassLogDialog) {
+                AlertDialog(
+                    onDismissRequest = { showPrepassLogDialog = false },
+                    title = { Text("Last Hinglish Pre-pass Log") },
+                    text = {
+                        Column(
+                            modifier = Modifier.verticalScroll(rememberScrollState()),
+                        ) {
+                            Text(
+                                text = prepassLogText,
+                                style = MaterialTheme.typography.bodySmall,
+                            )
+                        }
+                    },
+                    confirmButton = {
+                        TextButton(
+                            onClick = {
+                                val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                                clipboard.setPrimaryClip(ClipData.newPlainText("Hinglish Pre-pass Log", prepassLogText))
+                                Toast.makeText(context, "Copied to clipboard", Toast.LENGTH_SHORT).show()
+                            },
+                        ) {
+                            Text("Copy")
+                        }
+                    },
+                    dismissButton = {
+                        TextButton(onClick = { showPrepassLogDialog = false }) {
+                            Text("Close")
+                        }
+                    },
+                )
             }
         }
     }

@@ -4,6 +4,7 @@ import android.content.Context
 import com.wxn.base.util.Logger
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
 import okhttp3.Call
@@ -117,37 +118,89 @@ object TtsTextPreprocessor {
         if (trimmed.isEmpty() || apiKeys.isEmpty()) return text
 
         val cacheDir = File(context.filesDir, "hinglish_cache").apply { mkdirs() }
-        val cacheKey = sha256Hex("v2:$trimmed")
+        val cacheKey = sha256Hex("v3:$trimmed")
         val cacheFile = File(cacheDir, "$cacheKey.txt")
         if (cacheFile.exists() && cacheFile.length() > 0L) {
             val cached = runCatching { cacheFile.readText(Charsets.UTF_8) }.getOrNull()
-            if (!cached.isNullOrBlank()) return cached
+            if (!cached.isNullOrBlank()) {
+                saveLastPrepassLog(context, "CACHE HIT", trimmed, cached)
+                return cached
+            }
         }
 
         val apiKey = apiKeys.firstOrNull { it.isNotBlank() }?.trim() ?: return text
-        return try {
-            val converted = withContext(Dispatchers.IO) {
-                callGeminiHinglishConversion(trimmed, apiKey)
+        var lastError: Throwable? = null
+        for (attempt in 0..1) {
+            if (attempt > 0) {
+                delay(1000L)
             }
-            if (converted.isNotBlank()) {
-                runCatching { cacheFile.writeText(converted, Charsets.UTF_8) }
-                converted
-            } else {
-                text
+            try {
+                val converted = withContext(Dispatchers.IO) {
+                    callGeminiHinglishConversion(trimmed, apiKey)
+                }
+                if (converted.isNotBlank()) {
+                    runCatching { cacheFile.writeText(converted, Charsets.UTF_8) }
+                    val status = if (attempt == 0) "FRESH API" else "FRESH API (RETRY)"
+                    saveLastPrepassLog(context, status, trimmed, converted)
+                    return converted
+                }
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (t: Throwable) {
+                lastError = t
             }
-        } catch (ce: CancellationException) {
-            throw ce
-        } catch (t: Throwable) {
-            Logger.w("TtsTextPreprocessor: Devanagari pre-pass skipped (${t.message})")
-            text
         }
+
+        val errorMsg = lastError?.message ?: "Empty response"
+        Logger.w("TtsTextPreprocessor: Devanagari pre-pass skipped ($errorMsg)")
+        saveLastPrepassLog(context, "FALLBACK (ERROR: $errorMsg)", trimmed, text)
+        return text
+    }
+
+    private fun saveLastPrepassLog(
+        context: Context,
+        status: String,
+        original: String,
+        converted: String,
+    ) {
+        runCatching {
+            val dir = File(context.filesDir, "hinglish_cache").apply { mkdirs() }
+            val logFile = File(dir, "last_prepass.txt")
+            val content = buildString {
+                append("Status: ").append(status).append("\n\n")
+                append("=== ORIGINAL ===\n").append(original).append("\n\n")
+                append("=== CONVERTED (SENT TO TTS) ===\n").append(converted)
+            }
+            logFile.writeText(content, Charsets.UTF_8)
+        }
+    }
+
+    fun readLastPrepassLog(context: Context): String {
+        return runCatching {
+            val logFile = File(context.filesDir, "hinglish_cache/last_prepass.txt")
+            if (logFile.exists()) {
+                logFile.readText(Charsets.UTF_8)
+            } else {
+                "No Devanagari Hinglish pre-pass log recorded yet."
+            }
+        }.getOrElse { "Failed to read pre-pass log: ${it.message}" }
     }
 
     private suspend fun callGeminiHinglishConversion(text: String, apiKey: String): String {
         val prompt = """
-            Convert any Romanized Hindi/Hinglish words, phrases, and Indian personal or place names (e.g., Rishab, Savita, Arjun, Mumbai, Varanasi) into natural Devanagari script so a multilingual TTS pronounces them accurately—EVEN when they appear inside pure English narration sentences.
-            Keep all other English words, punctuation, numbers, and sentence structure completely unchanged.
-            Return ONLY the converted text with no explanations or markdown.
+            You are a phonetic preprocessor for a multilingual TTS engine. Convert the following text so Indian names, places, and Hindi/Urdu words are pronounced naturally while English remains untouched.
+
+            Convert into natural phonetic Devanagari (with accurate vowels, aspirations, and nuktas such as क़, ख़, ग़, ज़, फ़, ड़, ढ़):
+            1. ALL Romanized Hindi/Urdu dialogue, including short 1-2 word fillers and interjections (e.g., arre, haan, yaar, chalo, bas, theek hai, acha, kya, nahi), leaving ZERO leftover Romanized Hindi.
+            2. ALL Indian place names, including small towns, villages, neighborhoods, landmarks, and fictional Indian names (e.g., Mafatnagar, Koday, Bhuj, Dahisara, Mumbai, Varanasi).
+            3. ALL Indian personal names and honorifics/kinship terms (e.g., Rishab, Savita, didi, mausi, bhai, kakaji, ji).
+            4. ALL intentional Romanized Hindi or cultural words embedded inside English narration prose (e.g., chauk, bori, galli, dupatta, aangan, chawl, parathe, maidan).
+
+            Keep completely UNTOUCHED:
+            - Genuine English words (judge lookalikes such as "to", "mat", "bus", "main", "bar" strictly by sentence grammar and context).
+            - All punctuation, numbers, and exact paragraph breaks (\n\n).
+
+            Return ONLY the converted text with no explanations, quotes, or markdown.
 
             Text:
             $text
@@ -175,7 +228,7 @@ object TtsTextPreprocessor {
         }
 
         val request = Request.Builder()
-            .url("https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent")
+            .url("https://generativelanguage.googleapis.com/v1beta/models/gemini-3.5-flash-lite:generateContent")
             .header("x-goog-api-key", apiKey)
             .header("Content-Type", "application/json")
             .post(payload.toString().toRequestBody(jsonMediaType))
