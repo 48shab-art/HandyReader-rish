@@ -124,10 +124,10 @@ jobs:
       - name: Grant Execute Permission for Gradlew
         run: chmod +x gradlew
 
-      - name: Build Debug APK
+      - name: Run Unit Tests & Build Debug APK
         run: |
           set -o pipefail
-          ./gradlew :app:assembleDebug --stacktrace 2>&1 | tee gradle_build.log
+          ./gradlew :app:testDebugUnitTest :app:assembleDebug --stacktrace 2>&1 | tee gradle_build.log
 
       - name: Verify Debug Keystore & APK Signing
         run: |

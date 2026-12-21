@@ -8,10 +8,10 @@ enum class TTSEngineType(val engineCode: Int) {
     OFFLINE_NEURAL_AI(1); // Legacy Offline Neural AI TTS (sherpa-onnx)
 
     companion object {
-        val selectableEngines: List<TTSEngineType> = listOf(GEMINI, EDGE_TTS, SYSTEM)
+        val selectableEngines: List<TTSEngineType> = listOf(GEMINI, EDGE_TTS, OFFLINE_NEURAL_AI, SYSTEM)
 
         fun fromString(value: String?): TTSEngineType {
-            return entries.find { it.name == value } ?: SYSTEM
+            return entries.find { it.name == value } ?: EDGE_TTS
         }
 
         fun fromCode(code: Int): TTSEngineType {

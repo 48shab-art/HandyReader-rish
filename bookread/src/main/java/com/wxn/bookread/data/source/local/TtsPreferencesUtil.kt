@@ -64,13 +64,13 @@ class TtsPreferencesUtil @Inject constructor(
             speed = 1.0f,
             pitch = 1.0f,
 
-            ttsEngineType = TTSEngineType.SYSTEM,
+            ttsEngineType = TTSEngineType.EDGE_TTS,
             selectedTTSModel = null,
             selectedSpeaker = 0,
             isFirstAiTtsSelection = true,
             geminiModel = TtsPreferences.DEFAULT_GEMINI_MODEL,
             geminiVoice = TtsPreferences.DEFAULT_GEMINI_VOICE,
-            geminiStylePrompt = "",
+            geminiStylePrompt = TtsPreferences.DEFAULT_GEMINI_STYLE_PROMPT,
             edgeVoice = TtsPreferences.DEFAULT_EDGE_VOICE,
             fallbackPolicy = TtsFallbackPolicy.AUTO_SWITCH_EDGE,
             dualVoiceHindiDialogue = false,
@@ -83,7 +83,7 @@ class TtsPreferencesUtil @Inject constructor(
             nowPlayingLastSheetMode = "COVER",
             autoGenerateEditorialCovers = true,
             audioPoolMaxMb = TtsPreferences.DEFAULT_AUDIO_POOL_MAX_MB,
-            devanagariHinglishAudio = false,
+            devanagariHinglishAudio = true,
             customPronunciationsJson = "",
             autoScrollWithNarration = true,
             highlightSyncOffsetSec = 0.0f,
@@ -106,8 +106,12 @@ class TtsPreferencesUtil @Inject constructor(
             }
         }
 
-        val strType: String = preferences[ENGINE_TYPE].orEmpty()
-        val engineType = TTSEngineType.fromString(strType)
+        val strType: String? = preferences[ENGINE_TYPE]
+        val engineType = if (strType.isNullOrBlank()) {
+            defaultPreferences.ttsEngineType
+        } else {
+            TTSEngineType.fromString(strType)
+        }
 
         TtsPreferences(
             localeCode = locale,

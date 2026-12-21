@@ -140,6 +140,12 @@ abstract class TTSController(
     @OptIn(UnstableApi::class)
     open fun stopReadPageNew() {
         Logger.i("PageViewController::stopReadPageNew")
+        speakingStatus = SpeekBookStatus(highlightStyle = ttsStateHolder.state.value.highlightStyle)
+        syncTtsPlayStatus(TtsPlaybackStatus.IDLE)
+        ttsStateHolder.stopPlaying()
+        scope.launchMain {
+            refreshView()
+        }
         ttsServiceController.stop(context)
     }
 
@@ -226,7 +232,9 @@ abstract class TTSController(
             if (statusChanged) {
                 syncTtsPlayStatus(state.ttsPlayerStatus)
             }
-            refreshView()
+            scope.launchMain {
+                refreshView()
+            }
         }
 
         // 错误处理
@@ -249,11 +257,18 @@ abstract class TTSController(
         }
 
         // 进度更新
-        state.currentLocator?.let { locator ->
+        if (state.ttsPlayerStatus == TtsPlaybackStatus.IDLE) {
+            if (speakingStatus.readBookLocator != null) {
+                speakingStatus = SpeekBookStatus(highlightStyle = state.highlightStyle)
+                scope.launchMain { refreshView() }
+            }
+        } else state.currentLocator?.let { locator ->
             Logger.d("PageViewController::handleTtsStateChange::locator update[$locator]")
             if (locator.chapterIndex !=  durChapterIndex ||
                 locator.startParagraphIndex != speakingStatus.readBookLocator?.startParagraphIndex ||
-                locator.startTextOffset != speakingStatus.readBookLocator?.startTextOffset
+                locator.startTextOffset != speakingStatus.readBookLocator?.startTextOffset ||
+                locator.endTextOffset != speakingStatus.readBookLocator?.endTextOffset ||
+                state.currentSentenceIndex != speakingStatus.playSentenceIndex
             ) {
 
                 val newSentenceIndex = state.currentSentenceIndex
@@ -261,7 +276,9 @@ abstract class TTSController(
                     readBookLocator = locator,
                     playSentenceIndex = newSentenceIndex
                 )
-                refreshView()
+                scope.launchMain {
+                    refreshView()
+                }
                 updateReadingPosition(locator)
                 scope.launch {
                     updateReadingTime()

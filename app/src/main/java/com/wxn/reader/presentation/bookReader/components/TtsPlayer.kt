@@ -112,6 +112,7 @@ import com.wxn.base.bean.TtsPlaybackStatus
 import com.wxn.bookread.data.model.preference.TtsPreferences
 import com.wxn.bookread.ext.fmtToTime
 import com.wxn.reader.R
+import com.wxn.reader.domain.model.TTSModelData
 import com.wxn.reader.navigation.LocalNavController
 import com.wxn.reader.navigation.Screens
 import com.wxn.reader.presentation.bookReader.util.TtsPlayerPanelStatus
@@ -120,10 +121,14 @@ import com.wxn.reader.ui.theme.M3Motion
 import com.wxn.reader.ui.theme.Slider
 import com.wxn.reader.util.LanguageInfo
 import com.wxn.reader.util.format
+import com.wxn.reader.util.tts.GeminiModelCapacity
+import com.wxn.reader.util.tts.GeminiTtsClient
 import com.wxn.reader.util.tts.TtsNavigator
 import com.wxn.reader.util.tts.TtsVoiceCatalog
+import com.wxn.reader.util.tts.TtsVoicePreviewPlayer
 import com.wxn.reader.util.tts.offline.OfflineChapterDownloadState
 import com.wxn.reader.util.tts.offline.OfflineTtsMode
+import com.wxn.reader.util.tts.offline.ScopedChapterDownloadStatus
 import kotlinx.coroutines.delay
 import kotlin.math.abs
 import kotlin.math.round
@@ -159,6 +164,9 @@ fun TtsPlayer(
     val playingPreviewVoiceId by viewModel.playingPreviewVoiceId.collectAsStateWithLifecycle()
     val loadingPreviewVoiceId by viewModel.loadingPreviewVoiceId.collectAsStateWithLifecycle()
     val previewError by viewModel.previewError.collectAsStateWithLifecycle()
+    val availablePreviewKeys by viewModel.availablePreviewKeys.collectAsStateWithLifecycle()
+    val geminiModelCapacity by viewModel.geminiModelCapacity.collectAsStateWithLifecycle()
+    val localTtsModels by viewModel.localTTSModels.collectAsStateWithLifecycle()
     val ttsErrorBanner by viewModel.ttsErrorBanner.collectAsStateWithLifecycle()
 
     LaunchedEffect(geminiApiKey) {
@@ -166,13 +174,25 @@ fun TtsPlayer(
             viewModel.refreshGeminiVoices()
         }
     }
+    LaunchedEffect(ttsPanelStatus) {
+        if (ttsPanelStatus == TtsPlayerPanelStatus.PanelShowSettings ||
+            ttsPanelStatus == TtsPlayerPanelStatus.PanelShowVoiceSelect
+        ) {
+            viewModel.loadLocalTtsModels()
+            viewModel.loadLocalTtsSpeakers()
+        }
+    }
     val currentBook by viewModel.book.collectAsStateWithLifecycle()
     val curChapterIndex by viewModel.curChapterIndex.collectAsStateWithLifecycle()
-    val offlineStatuses by remember(currentBook?.id) {
-        viewModel.observeOfflineChapterStatuses()
+    val scopedStatuses by remember(currentBook?.id) {
+        viewModel.observeScopedOfflineChapterStatuses()
     }.collectAsStateWithLifecycle(initialValue = emptyMap())
+    val downloadedVoiceTags by remember(currentBook?.id) {
+        viewModel.observeDownloadedVoiceTags()
+    }.collectAsStateWithLifecycle(initialValue = emptySet())
     val activeChapterIdx = if (ttsState.speakingSentences.isNotEmpty()) ttsState.currentChapterIndex else curChapterIndex
-    val activeChapterOfflineState = offlineStatuses[activeChapterIdx] ?: OfflineChapterDownloadState.NotDownloaded
+    val activeScopedStatus = scopedStatuses[activeChapterIdx] ?: ScopedChapterDownloadStatus()
+    val activeChapterOfflineState = activeScopedStatus.activeState
     val activeChapterTitle = ttsState.chapterTitle.ifBlank { viewModel.getChapterName(activeChapterIdx) }
 
     var showDownloadQualityDialog by remember { mutableStateOf(false) }
@@ -231,14 +251,19 @@ fun TtsPlayer(
         label = "ttsCardBottomClearance",
     )
 
-    val preferredEngine = ttsPrefs?.ttsEngineType ?: TTSEngineType.SYSTEM
+    val preferredEngine = ttsPrefs?.ttsEngineType ?: TTSEngineType.EDGE_TTS
     val activeEngine = if (ttsState.ttsPlayerStatus != TtsPlaybackStatus.IDLE) {
         TTSEngineType.fromCode(ttsState.activeEngineType)
     } else {
         preferredEngine
     }
+    val liveGeminiModel = if (ttsState.ttsPlayerStatus != TtsPlaybackStatus.IDLE && ttsState.activeGeminiModel.isNotBlank()) {
+        ttsState.activeGeminiModel
+    } else {
+        ttsPrefs?.geminiModel ?: TtsPreferences.DEFAULT_GEMINI_MODEL
+    }
     val engineBadgeLabel = when (activeEngine) {
-        TTSEngineType.GEMINI -> stringResource(R.string.tts_engine_gemini)
+        TTSEngineType.GEMINI -> GeminiTtsClient.shortModelLabel(liveGeminiModel)
         TTSEngineType.EDGE_TTS -> stringResource(R.string.tts_engine_edge)
         TTSEngineType.SYSTEM -> stringResource(R.string.tts_engine_system_short)
         TTSEngineType.OFFLINE_NEURAL_AI -> stringResource(R.string.tts_engine_offline_ai)
@@ -351,9 +376,13 @@ fun TtsPlayer(
                         speed = speed,
                         engineBadgeLabel = engineBadgeLabel,
                         isCloudEngine = activeEngine == TTSEngineType.GEMINI || activeEngine == TTSEngineType.EDGE_TTS,
+                        showDualVoiceToggle = activeEngine == TTSEngineType.EDGE_TTS,
                         dualVoiceEnabled = ttsPrefs?.dualVoiceHindiDialogue ?: false,
                         errorBanner = ttsErrorBanner,
                         nonBlockingNotice = ttsState.nonBlockingNotice,
+                        isDailyGeminiLimitReached = ttsState.isDailyGeminiLimitReached,
+                        playingSavedVoiceLabel = ttsState.playingSavedVoiceLabel,
+                        activeTargetVoiceLabel = ttsState.activeTargetVoiceLabel,
                         onScrubFinished = { target -> viewModel.seekTtsToProgress(target) },
                         onPlay = onPlay,
                         onPause = onPause,
@@ -362,6 +391,8 @@ fun TtsPlayer(
                         onSkipNext = onSkipToNextUtterance,
                         onSpeedChange = onSpeedChange,
                         onToggleDualVoice = { viewModel.toggleDualVoice() },
+                        onSwitchToEdge = { viewModel.switchToEdgeFromGeminiLimit() },
+                        onSwitchToActiveVoice = { viewModel.switchToActiveVoiceFromSaved() },
                         onOpenSettings = {
                             viewModel.setTtsPanelStatus(TtsPlayerPanelStatus.PanelShowSettings)
                         },
@@ -424,9 +455,14 @@ fun TtsPlayer(
                                 geminiVoices = geminiVoicesList,
                                 selectedGeminiVoice = ttsPrefs?.geminiVoice ?: TtsPreferences.DEFAULT_GEMINI_VOICE,
                                 selectedEdgeVoice = ttsPrefs?.edgeVoice ?: TtsPreferences.DEFAULT_EDGE_VOICE,
+                                localTtsModels = localTtsModels,
+                                selectedOfflineModel = ttsPrefs?.selectedTTSModel.orEmpty(),
+                                selectedOfflineSpeaker = ttsPrefs?.selectedSpeaker ?: 0,
                                 playingPreviewVoiceId = playingPreviewVoiceId,
                                 loadingPreviewVoiceId = loadingPreviewVoiceId,
                                 previewError = previewError,
+                                availablePreviewKeys = availablePreviewKeys,
+                                downloadedVoiceTags = downloadedVoiceTags,
                                 onDismissPreviewError = { viewModel.clearVoicePreviewError() },
                                 onToggleGeminiPreview = { voice ->
                                     viewModel.toggleGeminiVoicePreview(
@@ -438,6 +474,9 @@ fun TtsPlayer(
                                 onToggleEdgePreview = { voice ->
                                     viewModel.toggleEdgeVoicePreview(voice)
                                 },
+                                onToggleOfflinePreview = { modelName, speakerId ->
+                                    viewModel.toggleOfflineNeuralPreview(modelName, speakerId)
+                                },
                                 onSelectGeminiVoice = { voiceId ->
                                     viewModel.updateGeminiVoice(voiceId)
                                     viewModel.setTtsPanelStatus(TtsPlayerPanelStatus.PanelShowSettings)
@@ -445,6 +484,19 @@ fun TtsPlayer(
                                 onSelectEdgeVoice = { shortName ->
                                     viewModel.updateEdgeVoice(shortName)
                                     viewModel.setTtsPanelStatus(TtsPlayerPanelStatus.PanelShowSettings)
+                                },
+                                onSelectOfflineModel = { model ->
+                                    viewModel.selectTtsModel(model) {
+                                        viewModel.setTtsPanelStatus(TtsPlayerPanelStatus.PanelShowSettings)
+                                    }
+                                },
+                                onSelectOfflineSpeaker = { speakerId ->
+                                    viewModel.selectSpeaker(speakerId)
+                                    viewModel.setTtsPanelStatus(TtsPlayerPanelStatus.PanelShowSettings)
+                                },
+                                onOpenOfflineModels = {
+                                    viewModel.setTtsPanelStatus(TtsPlayerPanelStatus.PanelShowPlayer)
+                                    navController.navigate(Screens.TTSModelsListPageScreen.route)
                                 },
                                 onBack = {
                                     viewModel.setTtsPanelStatus(TtsPlayerPanelStatus.PanelShowSettings)
@@ -466,6 +518,8 @@ fun TtsPlayer(
                         else -> {
                             TtsSettingsCardContent(
                                 ttsPrefs = ttsPrefs,
+                                ttsState = ttsState,
+                                geminiModelCapacity = geminiModelCapacity,
                                 speed = speed,
                                 playTimes = playTimes,
                                 language = language,
@@ -487,6 +541,9 @@ fun TtsPlayer(
                                 onEngineSelect = { engineType ->
                                     viewModel.updateTTSEngineType(engineType)
                                 },
+                                onGeminiModelSelect = { modelId ->
+                                    viewModel.updateGeminiModel(modelId)
+                                },
                                 onPlayerButtonStyleChange = { style -> viewModel.updatePlayerButtonStyle(style) },
                                 onHighlightStyleChange = { style -> viewModel.updateTtsHighlightStyle(style) },
                                 onAutoScrollChange = { enabled -> viewModel.setAutoScrollWithNarration(enabled) },
@@ -498,6 +555,10 @@ fun TtsPlayer(
                                 },
                                 onOpenLanguagePicker = {
                                     viewModel.setTtsPanelStatus(TtsPlayerPanelStatus.PanelShowLanguageSelect)
+                                },
+                                onOpenOfflineModels = {
+                                    viewModel.setTtsPanelStatus(TtsPlayerPanelStatus.PanelShowPlayer)
+                                    navController.navigate(Screens.TTSModelsListPageScreen.route)
                                 },
                                 onOpenAllAudioSettings = {
                                     viewModel.setTtsPanelStatus(TtsPlayerPanelStatus.PanelShowPlayer)
@@ -518,6 +579,7 @@ fun TtsPlayer(
         OfflineChapterQualityDialog(
             chapterTitle = activeChapterTitle,
             hasGeminiKey = geminiApiKey.isNotBlank(),
+            enginePercentages = activeScopedStatus.enginePercentages,
             onSelectMode = { mode ->
                 viewModel.downloadOfflineChapter(activeChapterIdx, mode)
             },
@@ -581,9 +643,13 @@ private fun ExpressiveListenCardContent(
     speed: Float,
     engineBadgeLabel: String,
     isCloudEngine: Boolean,
+    showDualVoiceToggle: Boolean = isCloudEngine,
     dualVoiceEnabled: Boolean,
     errorBanner: MainReadViewModel.TtsErrorBanner?,
     nonBlockingNotice: String? = null,
+    isDailyGeminiLimitReached: Boolean = false,
+    playingSavedVoiceLabel: String? = null,
+    activeTargetVoiceLabel: String? = null,
     onScrubFinished: (Float) -> Unit,
     onPlay: () -> Unit,
     onPause: () -> Unit,
@@ -592,6 +658,8 @@ private fun ExpressiveListenCardContent(
     onSkipNext: () -> Unit,
     onSpeedChange: (Float) -> Unit,
     onToggleDualVoice: () -> Unit,
+    onSwitchToEdge: () -> Unit = {},
+    onSwitchToActiveVoice: () -> Unit = {},
     onOpenSettings: () -> Unit,
     onDismissError: () -> Unit,
 ) {
@@ -666,22 +734,81 @@ private fun ExpressiveListenCardContent(
             }
         }
 
-        // Brief non-blocking notice (e.g. silent Edge fallback or STRICT_LOCK 429 fetcher pause)
+        // 4-second interactive "Playing saved (Voice) · Switch to [Active]" pill
+        AnimatedVisibility(visible = !playingSavedVoiceLabel.isNullOrBlank() && !activeTargetVoiceLabel.isNullOrBlank()) {
+            if (!playingSavedVoiceLabel.isNullOrBlank() && !activeTargetVoiceLabel.isNullOrBlank()) {
+                Surface(
+                    onClick = onSwitchToActiveVoice,
+                    shape = CircleShape,
+                    color = MaterialTheme.colorScheme.tertiaryContainer,
+                    contentColor = MaterialTheme.colorScheme.onTertiaryContainer,
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 14.dp, vertical = 7.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                    ) {
+                        Text(
+                            text = stringResource(
+                                R.string.tts_playing_saved_switch_pill,
+                                playingSavedVoiceLabel,
+                                activeTargetVoiceLabel,
+                            ),
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.Medium,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f),
+                        )
+                        Icon(
+                            imageVector = Icons.Rounded.ChevronRight,
+                            contentDescription = null,
+                            modifier = Modifier.size(16.dp),
+                        )
+                    }
+                }
+            }
+        }
+
+        // Brief non-blocking notice (plain-English daily limit handoff or cooldown notice)
         AnimatedVisibility(visible = nonBlockingNotice != null && errorBanner == null) {
             if (nonBlockingNotice != null) {
                 Surface(
                     shape = RoundedCornerShape(14.dp),
-                    color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.88f),
+                    color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.92f),
                     contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
                     modifier = Modifier.fillMaxWidth(),
                 ) {
-                    Text(
-                        text = nonBlockingNotice,
-                        style = MaterialTheme.typography.labelSmall,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
-                    )
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 12.dp, vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Text(
+                            text = nonBlockingNotice,
+                            style = MaterialTheme.typography.labelSmall,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f),
+                        )
+                        if (isDailyGeminiLimitReached) {
+                            TextButton(
+                                onClick = onSwitchToEdge,
+                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+                            ) {
+                                Text(
+                                    text = stringResource(R.string.tts_continue_on_edge),
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = FontWeight.SemiBold,
+                                )
+                            }
+                        }
+                    }
                 }
             }
         }
@@ -847,10 +974,10 @@ private fun ExpressiveListenCardContent(
                                     )
                                 }
                                 Text(
-                                    text = if (isPlaying) {
-                                        stringResource(R.string.tts_action_pause).uppercase()
-                                    } else {
-                                        stringResource(R.string.tts_action_play).uppercase()
+                                    text = when {
+                                        showLoadingRing -> stringResource(R.string.tts_loading)
+                                        isPlaying -> stringResource(R.string.tts_action_pause).uppercase()
+                                        else -> stringResource(R.string.tts_action_play).uppercase()
                                     },
                                     style = MaterialTheme.typography.titleMedium,
                                     fontWeight = FontWeight.Bold,
@@ -926,7 +1053,7 @@ private fun ExpressiveListenCardContent(
                 onSpeedChange = onSpeedChange,
             )
 
-            if (isCloudEngine) {
+            if (showDualVoiceToggle) {
                 DualVoiceTogglePill(
                     enabled = dualVoiceEnabled,
                     onClick = onToggleDualVoice,
@@ -1089,12 +1216,15 @@ private fun ListenUtilityPill(
 @Composable
 private fun TtsSettingsCardContent(
     ttsPrefs: TtsPreferences?,
+    ttsState: com.wxn.reader.service.TtsState,
+    geminiModelCapacity: Map<String, GeminiModelCapacity>,
     speed: Float,
     playTimes: Float,
     language: LanguageInfo?,
     activeChapterOfflineState: OfflineChapterDownloadState,
     onDownloadChapterClick: () -> Unit,
     onEngineSelect: (TTSEngineType) -> Unit,
+    onGeminiModelSelect: (String) -> Unit,
     onPlayerButtonStyleChange: (PlayerButtonStyle) -> Unit,
     onHighlightStyleChange: (TtsHighlightStyle) -> Unit,
     onAutoScrollChange: (Boolean) -> Unit,
@@ -1103,10 +1233,11 @@ private fun TtsSettingsCardContent(
     onPlayTimeChange: (Float) -> Unit,
     onOpenVoicePicker: () -> Unit,
     onOpenLanguagePicker: () -> Unit,
+    onOpenOfflineModels: () -> Unit,
     onOpenAllAudioSettings: () -> Unit,
     onBack: () -> Unit,
 ) {
-    val activeEngine = ttsPrefs?.ttsEngineType ?: TTSEngineType.SYSTEM
+    val activeEngine = ttsPrefs?.ttsEngineType ?: TTSEngineType.EDGE_TTS
 
     var speedPreview by remember(speed) { mutableFloatStateOf(speed) }
     val displaySpeed = (round(speedPreview * 100) / 100f)
@@ -1155,9 +1286,10 @@ private fun TtsSettingsCardContent(
 
         // Compact horizontal Engine / Voice quick-switch strip
         val engineEntries = listOf(
-            TTSEngineType.GEMINI to stringResource(R.string.tts_engine_gemini),
-            TTSEngineType.EDGE_TTS to stringResource(R.string.tts_engine_edge),
-            TTSEngineType.SYSTEM to stringResource(R.string.tts_engine_system_short),
+            TTSEngineType.GEMINI to "Gemini",
+            TTSEngineType.EDGE_TTS to "Edge",
+            TTSEngineType.OFFLINE_NEURAL_AI to "Offline AI",
+            TTSEngineType.SYSTEM to "System",
         )
         SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
             engineEntries.forEachIndexed { index, (engine, label) ->
@@ -1171,9 +1303,107 @@ private fun TtsSettingsCardContent(
                 ) {
                     Text(
                         text = label,
-                        style = MaterialTheme.typography.labelMedium,
+                        style = MaterialTheme.typography.labelSmall,
                         maxLines = 1,
                         softWrap = false,
+                    )
+                }
+            }
+        }
+
+        if (activeEngine == TTSEngineType.GEMINI) {
+            Spacer(modifier = Modifier.height(8.dp))
+            val selectedModel = ttsPrefs?.geminiModel ?: TtsPreferences.DEFAULT_GEMINI_MODEL
+            val liveModel = if (ttsState.ttsPlayerStatus != TtsPlaybackStatus.IDLE && ttsState.activeGeminiModel.isNotBlank()) {
+                ttsState.activeGeminiModel
+            } else {
+                selectedModel
+            }
+            val modelEntries = listOf(
+                GeminiTtsClient.MODEL_FLASH_LITE to "Flash-Lite",
+                GeminiTtsClient.MODEL_FLASH to "Flash",
+            )
+            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        text = stringResource(R.string.tts_gemini_model_label),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    Text(
+                        text = "Live: ${GeminiTtsClient.shortModelLabel(liveModel)}",
+                        style = MaterialTheme.typography.labelSmall,
+                        fontWeight = FontWeight.SemiBold,
+                        color = MaterialTheme.colorScheme.primary,
+                    )
+                }
+                SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
+                    modelEntries.forEachIndexed { index, (modelId, label) ->
+                        val cap = geminiModelCapacity[modelId]
+                        val dotColor = when {
+                            cap == null -> MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.4f)
+                            cap.readyKeyCount > 0 -> Color(0xFF2E7D32)
+                            cap.isCooling -> Color(0xFFF57C00)
+                            else -> MaterialTheme.colorScheme.error
+                        }
+                        SegmentedButton(
+                            selected = selectedModel == modelId || liveModel == modelId,
+                            onClick = { onGeminiModelSelect(modelId) },
+                            shape = SegmentedButtonDefaults.itemShape(
+                                index = index,
+                                count = modelEntries.size,
+                            ),
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(7.dp)
+                                        .background(dotColor, CircleShape),
+                                )
+                                Text(
+                                    text = label,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    maxLines = 1,
+                                    softWrap = false,
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        } else if (activeEngine == TTSEngineType.OFFLINE_NEURAL_AI) {
+            Spacer(modifier = Modifier.height(6.dp))
+            Surface(
+                onClick = onOpenOfflineModels,
+                shape = RoundedCornerShape(12.dp),
+                color = MaterialTheme.colorScheme.tertiaryContainer.copy(alpha = 0.55f),
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 12.dp, vertical = 7.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Text(
+                        text = stringResource(R.string.tts_manage_offline_models),
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.onTertiaryContainer,
+                        fontWeight = FontWeight.Medium,
+                    )
+                    Icon(
+                        imageVector = Icons.Rounded.ChevronRight,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.onTertiaryContainer,
+                        modifier = Modifier.size(16.dp),
                     )
                 }
             }
@@ -1185,16 +1415,19 @@ private fun TtsSettingsCardContent(
         val voiceTitle = when (activeEngine) {
             TTSEngineType.GEMINI -> TtsVoiceCatalog.findGeminiVoice(ttsPrefs?.geminiVoice).displayName
             TTSEngineType.EDGE_TTS -> TtsVoiceCatalog.findEdgeVoice(ttsPrefs?.edgeVoice).displayName
+            TTSEngineType.OFFLINE_NEURAL_AI -> ttsPrefs?.selectedTTSModel?.takeIf { it.isNotBlank() }
+                ?: stringResource(R.string.tts_no_offline_model_selected)
             else -> language?.displayName ?: stringResource(R.string.tts_engine_system)
         }
         val voiceSubtitle = when (activeEngine) {
             TTSEngineType.GEMINI -> TtsVoiceCatalog.findGeminiVoice(ttsPrefs?.geminiVoice).styleHint
             TTSEngineType.EDGE_TTS -> TtsVoiceCatalog.findEdgeVoice(ttsPrefs?.edgeVoice).regionLabel
+            TTSEngineType.OFFLINE_NEURAL_AI -> "Speaker ${(ttsPrefs?.selectedSpeaker ?: 0) + 1} · On-Device"
             else -> stringResource(R.string.language)
         }
         Surface(
             onClick = {
-                if (activeEngine == TTSEngineType.GEMINI || activeEngine == TTSEngineType.EDGE_TTS) {
+                if (activeEngine != TTSEngineType.SYSTEM) {
                     onOpenVoicePicker()
                 } else {
                     onOpenLanguagePicker()
@@ -1672,14 +1905,23 @@ private fun VoicePickerCardContent(
     geminiVoices: List<com.wxn.reader.util.tts.GeminiVoiceOption>,
     selectedGeminiVoice: String,
     selectedEdgeVoice: String,
+    localTtsModels: List<TTSModelData> = emptyList(),
+    selectedOfflineModel: String = "",
+    selectedOfflineSpeaker: Int = 0,
     playingPreviewVoiceId: String?,
     loadingPreviewVoiceId: String?,
     previewError: String?,
+    availablePreviewKeys: Set<String> = emptySet(),
+    downloadedVoiceTags: Set<String> = emptySet(),
     onDismissPreviewError: () -> Unit,
     onToggleGeminiPreview: (com.wxn.reader.util.tts.GeminiVoiceOption) -> Unit,
     onToggleEdgePreview: (com.wxn.reader.util.tts.EdgeVoiceOption) -> Unit,
+    onToggleOfflinePreview: (String, Int) -> Unit = { _, _ -> },
     onSelectGeminiVoice: (String) -> Unit,
     onSelectEdgeVoice: (String) -> Unit,
+    onSelectOfflineModel: (TTSModelData) -> Unit = {},
+    onSelectOfflineSpeaker: (Int) -> Unit = {},
+    onOpenOfflineModels: () -> Unit = {},
     onBack: () -> Unit,
 ) {
     val maxPickerHeight = (LocalConfiguration.current.screenHeightDp * 0.62f).dp.coerceIn(280.dp, 480.dp)
@@ -1714,10 +1956,10 @@ private fun VoicePickerCardContent(
             }
 
             Text(
-                text = if (activeEngine == TTSEngineType.GEMINI) {
-                    stringResource(R.string.tts_gemini_voice_label)
-                } else {
-                    stringResource(R.string.tts_edge_voice_label)
+                text = when (activeEngine) {
+                    TTSEngineType.GEMINI -> stringResource(R.string.tts_gemini_voice_label)
+                    TTSEngineType.OFFLINE_NEURAL_AI -> stringResource(R.string.tts_engine_offline_ai)
+                    else -> stringResource(R.string.tts_edge_voice_label)
                 },
                 style = MaterialTheme.typography.titleMedium,
                 fontWeight = FontWeight.SemiBold,
@@ -1822,6 +2064,10 @@ private fun VoicePickerCardContent(
                 items(filteredGemini, key = { it.id }) { voice ->
                     val isSelected = selectedGeminiVoice == voice.id
                     val previewKey = "gemini:${voice.id}"
+                    val hasSample = availablePreviewKeys.contains(
+                        TtsVoicePreviewPlayer.clipKey(TTSEngineType.GEMINI, voice.id)
+                    )
+                    val isDownloaded = downloadedVoiceTags.contains("GEMINI:${voice.id}")
                     val subtitle = buildString {
                         if (voice.gender != "Neutral") {
                             append(voice.gender).append(" · ")
@@ -1830,16 +2076,111 @@ private fun VoicePickerCardContent(
                             append(voice.languageCode).append(" · ")
                         }
                         append(voice.styleHint)
+                        append(" · ")
+                        append(
+                            if (hasSample) {
+                                stringResource(R.string.tts_preview_from_your_book)
+                            } else {
+                                stringResource(R.string.tts_preview_no_sample_yet)
+                            }
+                        )
                     }
                     VoiceOptionRow(
                         title = voice.displayName,
                         subtitle = subtitle,
+                        badge = if (isDownloaded) "✓ Downloaded" else null,
                         selected = isSelected,
                         isPlayingPreview = playingPreviewVoiceId == previewKey,
                         isLoadingPreview = loadingPreviewVoiceId == previewKey,
-                        onTogglePreview = { onToggleGeminiPreview(voice) },
+                        hasSampleClip = hasSample,
+                        onTogglePreview = if (hasSample) ({ onToggleGeminiPreview(voice) }) else null,
                         onClick = { onSelectGeminiVoice(voice.id) },
                     )
+                }
+            } else if (activeEngine == TTSEngineType.OFFLINE_NEURAL_AI) {
+                if (localTtsModels.isEmpty()) {
+                    item {
+                        Surface(
+                            onClick = onOpenOfflineModels,
+                            shape = RoundedCornerShape(14.dp),
+                            color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(14.dp),
+                                verticalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                Text(
+                                    text = stringResource(R.string.tts_no_offline_model_downloaded),
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    fontWeight = FontWeight.Medium,
+                                )
+                                Text(
+                                    text = stringResource(R.string.tts_manage_offline_models),
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = MaterialTheme.colorScheme.primary,
+                                )
+                            }
+                        }
+                    }
+                } else {
+                    items(localTtsModels, key = { it.id }) { model ->
+                        val isModelSelected = selectedOfflineModel == model.name
+                        val spkId = if (isModelSelected) selectedOfflineSpeaker else 0
+                        val voiceKey = "${model.name}_spk$spkId"
+                        val hasSample = availablePreviewKeys.contains(
+                            TtsVoicePreviewPlayer.clipKey(TTSEngineType.OFFLINE_NEURAL_AI, voiceKey)
+                        )
+                        val isDownloaded = downloadedVoiceTags.contains("OFFLINE_NEURAL_AI:$voiceKey")
+                        VoiceOptionRow(
+                            title = model.name,
+                            subtitle = "${model.locale} · ${model.speakers_num} voice(s) · " + if (hasSample) {
+                                stringResource(R.string.tts_preview_from_your_book)
+                            } else {
+                                stringResource(R.string.tts_preview_no_sample_yet)
+                            },
+                            badge = if (isDownloaded) "✓ Downloaded" else "On-Device",
+                            selected = isModelSelected,
+                            isPlayingPreview = playingPreviewVoiceId == "offline:$voiceKey",
+                            isLoadingPreview = loadingPreviewVoiceId == "offline:$voiceKey",
+                            hasSampleClip = hasSample,
+                            onTogglePreview = if (hasSample) ({ onToggleOfflinePreview(model.name, spkId) }) else null,
+                            onClick = { onSelectOfflineModel(model) },
+                        )
+                    }
+                    val activeModelData = localTtsModels.firstOrNull { it.name == selectedOfflineModel }
+                    if (activeModelData != null && activeModelData.speakers.size > 1) {
+                        items(activeModelData.speakers, key = { "spk_${activeModelData.name}_${it.id}" }) { spk ->
+                            val voiceKey = "${activeModelData.name}_spk${spk.id}"
+                            val hasSample = availablePreviewKeys.contains(
+                                TtsVoicePreviewPlayer.clipKey(TTSEngineType.OFFLINE_NEURAL_AI, voiceKey)
+                            )
+                            val isDownloaded = downloadedVoiceTags.contains("OFFLINE_NEURAL_AI:$voiceKey")
+                            VoiceOptionRow(
+                                title = spk.name.ifBlank { "Speaker ${spk.id + 1}" },
+                                subtitle = "${activeModelData.name} · " + if (hasSample) {
+                                    stringResource(R.string.tts_preview_from_your_book)
+                                } else {
+                                    stringResource(R.string.tts_preview_no_sample_yet)
+                                },
+                                badge = if (isDownloaded) "✓ Downloaded" else null,
+                                selected = selectedOfflineSpeaker == spk.id,
+                                isPlayingPreview = playingPreviewVoiceId == "offline:$voiceKey",
+                                isLoadingPreview = loadingPreviewVoiceId == "offline:$voiceKey",
+                                hasSampleClip = hasSample,
+                                onTogglePreview = if (hasSample) ({ onToggleOfflinePreview(activeModelData.name, spk.id) }) else null,
+                                onClick = { onSelectOfflineSpeaker(spk.id) },
+                            )
+                        }
+                    }
+                    item {
+                        TextButton(
+                            onClick = onOpenOfflineModels,
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Text(stringResource(R.string.tts_manage_offline_models))
+                        }
+                    }
                 }
             } else {
                 val filtered = when (edgeFilter) {
@@ -1852,15 +2193,29 @@ private fun VoicePickerCardContent(
                 items(filtered, key = { it.shortName }) { voice ->
                     val isSelected = selectedEdgeVoice == voice.shortName
                     val previewKey = "edge:${voice.shortName}"
-                    val isMultilingual = com.wxn.reader.util.tts.TtsVoiceCatalog.isMultilingualEdgeVoice(voice.shortName)
+                    val hasSample = availablePreviewKeys.contains(
+                        TtsVoicePreviewPlayer.clipKey(TTSEngineType.EDGE_TTS, voice.shortName)
+                    )
+                    val isDownloaded = downloadedVoiceTags.contains("EDGE_TTS:${voice.shortName}")
+                    val isMultilingual = TtsVoiceCatalog.isMultilingualEdgeVoice(voice.shortName)
+                    val badge = when {
+                        isDownloaded -> "✓ Downloaded"
+                        isMultilingual -> "Multilingual · EN/HI"
+                        else -> null
+                    }
                     VoiceOptionRow(
                         title = voice.displayName,
-                        subtitle = "${voice.regionLabel} · ${voice.gender}",
-                        badge = if (isMultilingual) "Multilingual · EN/HI" else null,
+                        subtitle = "${voice.regionLabel} · ${voice.gender} · " + if (hasSample) {
+                            stringResource(R.string.tts_preview_from_your_book)
+                        } else {
+                            stringResource(R.string.tts_preview_no_sample_yet)
+                        },
+                        badge = badge,
                         selected = isSelected,
                         isPlayingPreview = playingPreviewVoiceId == previewKey,
                         isLoadingPreview = loadingPreviewVoiceId == previewKey,
-                        onTogglePreview = { onToggleEdgePreview(voice) },
+                        hasSampleClip = hasSample,
+                        onTogglePreview = if (hasSample) ({ onToggleEdgePreview(voice) }) else null,
                         onClick = { onSelectEdgeVoice(voice.shortName) },
                     )
                 }
@@ -1877,6 +2232,7 @@ private fun VoiceOptionRow(
     selected: Boolean,
     isPlayingPreview: Boolean = false,
     isLoadingPreview: Boolean = false,
+    hasSampleClip: Boolean = false,
     onTogglePreview: (() -> Unit)? = null,
     onClick: () -> Unit,
 ) {
@@ -1941,7 +2297,7 @@ private fun VoiceOptionRow(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                if (onTogglePreview != null) {
+                if (onTogglePreview != null && hasSampleClip) {
                     Surface(
                         onClick = onTogglePreview,
                         shape = CircleShape,

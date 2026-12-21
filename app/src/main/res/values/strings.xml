@@ -1227,4 +1227,17 @@
     <string name="tts_rebuild_chapter_started">Rebuilding chapter audio…</string>
     <string name="tts_rebuild_chapter_done">Chapter audio rebuilt</string>
     <string name="tts_rebuild_chapter_failed">Rebuild failed: %1$s</string>
+    <string name="tts_loading">Loading…</string>
+    <string name="tts_continue_on_edge">Continue on Edge</string>
+    <string name="tts_playing_saved_switch_pill">Playing saved (%1$s) · Switch to %2$s</string>
+    <string name="tts_saved_other_voices">Saved: %1$s</string>
+    <string name="tts_preview_from_your_book">From your book</string>
+    <string name="tts_preview_no_sample_yet">Hear in chapter (no sample yet)</string>
+    <string name="tts_manage_offline_models">Manage Offline Neural Models</string>
+    <string name="tts_no_offline_model_selected">Select Offline Neural model</string>
+    <string name="tts_no_offline_model_downloaded">No on-device neural model downloaded yet</string>
+    <string name="tts_offline_speakers_label">On-device voices</string>
+    <string name="tts_gemini_capacity_title">Gemini Capacity</string>
+    <string name="tts_gemini_resets_label">Resets 1:30 PM</string>
+    <string name="tts_view_last_prepass">View Last Pre-Pass</string>
 </resources>

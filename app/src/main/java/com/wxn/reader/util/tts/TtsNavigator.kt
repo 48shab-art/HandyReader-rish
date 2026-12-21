@@ -20,6 +20,8 @@ import com.wxn.reader.service.TtsEngineStatus
 import com.wxn.reader.ui.theme.stringResource
 import com.wxn.reader.util.LanguageUtil
 import com.wxn.reader.util.tts.offline.OfflineTtsRepository
+import com.wxn.reader.util.tts.offline.TtsDownloadPriorityCoordinator
+import net.gotev.speech.engine.SherpaOnnxEngine
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.TimeoutCancellationException
@@ -52,6 +54,8 @@ class TtsNavigator(
     private val chunkCache: TtsChunkCache? = null,
     private val offlineRepo: OfflineTtsRepository? = null,
     private val resumeStore: TtsResumeStore? = null,
+    private val voicePreviewPlayer: TtsVoicePreviewPlayer? = null,
+    private val priorityCoordinator: TtsDownloadPriorityCoordinator? = null,
 ) : ITtsNavigator, DefaultLifecycleObserver {
 
     private data class EngineConfig(
@@ -111,6 +115,8 @@ class TtsNavigator(
         ) {}
         fun onNonBlockingNotice(message: String) {}
         fun onActiveEngineChanged(engine: TTSEngineType) {}
+        fun onActiveModelChanged(model: String) {}
+        fun onDailyLimitReached(reached: Boolean) {}
         fun onBufferingChanged(isBuffering: Boolean) {}
     }
 
@@ -206,6 +212,14 @@ class TtsNavigator(
 
         override fun onActiveEngineChanged(engine: TTSEngineType) {
             callback?.onActiveEngineChanged(engine)
+        }
+
+        override fun onActiveModelChanged(model: String) {
+            callback?.onActiveModelChanged(model)
+        }
+
+        override fun onDailyLimitReached(reached: Boolean) {
+            callback?.onDailyLimitReached(reached)
         }
 
         override fun onBufferingChanged(isBuffering: Boolean) {
@@ -1097,6 +1111,8 @@ class TtsNavigator(
                             chunkCache = chunkCache,
                             offlineRepo = offlineRepo,
                             resumeStore = resumeStore,
+                            voicePreviewPlayer = voicePreviewPlayer,
+                            priorityCoordinator = priorityCoordinator,
                         ).also { cloudEngine = it }
                         engine.setListener(cloudListener)
                         // Pause active playback cleanly before swapping engine config
@@ -1173,6 +1189,26 @@ class TtsNavigator(
 
                             if (engineType == 1) {
                                 if (validTtsConfig(engineType, modelConfig)) {
+                                    SherpaOnnxEngine.onAudioGenerated = { samples, sampleRate, modelName, spk ->
+                                        val voiceKey = "${modelName}_spk${spk}"
+                                        if (voicePreviewPlayer != null &&
+                                            sampleRate > 0 &&
+                                            samples.size >= sampleRate * 2 &&
+                                            !voicePreviewPlayer.hasBookPreviewClip(TTSEngineType.OFFLINE_NEURAL_AI, voiceKey)
+                                        ) {
+                                            val pcmBytes = ByteArray(samples.size * 2)
+                                            for (i in samples.indices) {
+                                                val s = (samples[i].coerceIn(-1f, 1f) * 32767f).toInt().toShort()
+                                                pcmBytes[i * 2] = (s.toInt() and 0xFF).toByte()
+                                                pcmBytes[i * 2 + 1] = ((s.toInt() ushr 8) and 0xFF).toByte()
+                                            }
+                                            voicePreviewPlayer.saveBookPreviewClipIfMissing(
+                                                engine = TTSEngineType.OFFLINE_NEURAL_AI,
+                                                voiceId = voiceKey,
+                                                audio = PcmAudio(pcmBytes = pcmBytes, sampleRate = sampleRate, channels = 1),
+                                            )
+                                        }
+                                    }
                                     speech = Speech.init(context, engineType, modelConfig, speed, pitch, language, speakerIndex) { status ->
                                         handleInitResult(newDeferred, status, "SherpaOnnx") //  通知等待者
                                         releaseEngineIfShutdownRequested()
@@ -1217,6 +1253,26 @@ class TtsNavigator(
 
                             if (engineType == 1) {
                                 if (validTtsConfig(engineType, modelConfig)) {
+                                    SherpaOnnxEngine.onAudioGenerated = { samples, sampleRate, modelName, spk ->
+                                        val voiceKey = "${modelName}_spk${spk}"
+                                        if (voicePreviewPlayer != null &&
+                                            sampleRate > 0 &&
+                                            samples.size >= sampleRate * 2 &&
+                                            !voicePreviewPlayer.hasBookPreviewClip(TTSEngineType.OFFLINE_NEURAL_AI, voiceKey)
+                                        ) {
+                                            val pcmBytes = ByteArray(samples.size * 2)
+                                            for (i in samples.indices) {
+                                                val s = (samples[i].coerceIn(-1f, 1f) * 32767f).toInt().toShort()
+                                                pcmBytes[i * 2] = (s.toInt() and 0xFF).toByte()
+                                                pcmBytes[i * 2 + 1] = ((s.toInt() ushr 8) and 0xFF).toByte()
+                                            }
+                                            voicePreviewPlayer.saveBookPreviewClipIfMissing(
+                                                engine = TTSEngineType.OFFLINE_NEURAL_AI,
+                                                voiceId = voiceKey,
+                                                audio = PcmAudio(pcmBytes = pcmBytes, sampleRate = sampleRate, channels = 1),
+                                            )
+                                        }
+                                    }
                                     speech = Speech.init(context, engineType, modelConfig, speed, pitch, language, speakerIndex) { status ->
                                         handleInitResult(newDeferred, status, "SherpaOnnx") //  通知等待者
                                         releaseEngineIfShutdownRequested()

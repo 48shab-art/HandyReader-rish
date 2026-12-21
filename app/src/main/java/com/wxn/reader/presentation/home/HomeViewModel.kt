@@ -88,6 +88,7 @@ import com.wxn.reader.util.TtsServiceController
 import kotlinx.coroutines.flow.firstOrNull
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Job
 import android.database.sqlite.SQLiteFullException
 import android.net.Uri
 
@@ -158,9 +159,16 @@ class HomeViewModel
         ttsServiceController.setSpeed(context, clamped)
     }
 
+    private var seekDebounceJob: Job? = null
+
     @OptIn(UnstableApi::class)
     fun seekTtsToProgress(progress: Float) {
-        ttsServiceController.seekToProgress(context, progress.coerceIn(0f, 1f))
+        val clamped = progress.coerceIn(0f, 1f)
+        seekDebounceJob?.cancel()
+        seekDebounceJob = viewModelScope.launch {
+            delay(500L)
+            ttsServiceController.seekToProgress(context, clamped)
+        }
     }
 
     @OptIn(UnstableApi::class)

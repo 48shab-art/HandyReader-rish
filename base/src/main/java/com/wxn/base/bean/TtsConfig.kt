@@ -43,18 +43,23 @@ data class TtsConfig(
     val language: String,   //通用参数, 设置 语言/地区
 
     val geminiApiKey: String = "",
-    val geminiModel: String = "gemini-3.8-flash-tts",
+    val geminiModel: String = "gemini-3.8-flash-lite-tts",
     val geminiVoice: String = "Kore",
-    val geminiStylePrompt: String = "",
-    val edgeVoice: String = "en-US-AriaNeural",
+    val geminiStylePrompt: String = DEFAULT_GEMINI_STYLE_PROMPT,
+    val edgeVoice: String = "en-US-AvaMultilingualNeural",
     val bookId: Long = 0L,
     val fallbackPolicy: TtsFallbackPolicy = TtsFallbackPolicy.AUTO_SWITCH_EDGE,
     val dualVoiceHindiDialogue: Boolean = false,
     val hindiDialogueVoice: String = "hi-IN-SwaraNeural",
     val geminiApiKeys: List<String> = emptyList(),
-    val devanagariHinglishAudio: Boolean = false,
+    val devanagariHinglishAudio: Boolean = true,
     val customPronunciationsJson: String = "",
     val audioPoolMaxMb: Int = 500,
     val highlightSyncOffsetMs: Long = 0L,
-) : Parcelable
+) : Parcelable {
+    companion object {
+        const val DEFAULT_GEMINI_STYLE_PROMPT =
+            "Warm, natural neutral urban Indian English narrator; smooth Hindi, steady register."
+    }
+}
 

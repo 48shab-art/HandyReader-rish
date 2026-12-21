@@ -245,7 +245,14 @@ fun MiniNowPlayingBar(
         ttsState.engineType
     }
     val engineLabel = when (TTSEngineType.fromCode(liveEngineCode)) {
-        TTSEngineType.GEMINI -> stringResource(R.string.tts_engine_gemini)
+        TTSEngineType.GEMINI -> {
+            val liveModel = if (ttsState.ttsPlayerStatus != TtsPlaybackStatus.IDLE && ttsState.activeGeminiModel.isNotBlank()) {
+                ttsState.activeGeminiModel
+            } else {
+                ttsState.geminiModel
+            }
+            com.wxn.reader.util.tts.GeminiTtsClient.shortModelLabel(liveModel)
+        }
         TTSEngineType.EDGE_TTS -> stringResource(R.string.tts_engine_edge)
         TTSEngineType.SYSTEM -> stringResource(R.string.tts_engine_system_short)
         TTSEngineType.OFFLINE_NEURAL_AI -> stringResource(R.string.tts_engine_offline_ai)

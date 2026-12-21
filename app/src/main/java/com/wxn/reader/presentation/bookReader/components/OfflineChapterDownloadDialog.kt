@@ -30,6 +30,7 @@ import com.wxn.reader.util.tts.offline.OfflineTtsMode
 fun OfflineChapterQualityDialog(
     chapterTitle: String,
     hasGeminiKey: Boolean,
+    enginePercentages: Map<OfflineTtsMode, Int> = emptyMap(),
     onSelectMode: (OfflineTtsMode) -> Unit,
     onDismiss: () -> Unit,
 ) {
@@ -87,6 +88,10 @@ fun OfflineChapterQualityDialog(
                                 style = MaterialTheme.typography.labelSmall,
                             )
                         }
+                        val geminiPct = enginePercentages[OfflineTtsMode.HIGH_QUALITY_GEMINI] ?: 0
+                        if (geminiPct > 0) {
+                            OfflineEnginePctBadge(pct = geminiPct)
+                        }
                     }
                 }
 
@@ -120,6 +125,10 @@ fun OfflineChapterQualityDialog(
                                 text = stringResource(R.string.tts_download_fast_edge_desc),
                                 style = MaterialTheme.typography.labelSmall,
                             )
+                        }
+                        val edgePct = enginePercentages[OfflineTtsMode.FAST_EDGE] ?: 0
+                        if (edgePct > 0) {
+                            OfflineEnginePctBadge(pct = edgePct)
                         }
                     }
                 }
@@ -155,6 +164,10 @@ fun OfflineChapterQualityDialog(
                                 style = MaterialTheme.typography.labelSmall,
                             )
                         }
+                        val neuralPct = enginePercentages[OfflineTtsMode.OFFLINE_NEURAL_AI] ?: 0
+                        if (neuralPct > 0) {
+                            OfflineEnginePctBadge(pct = neuralPct)
+                        }
                     }
                 }
             }
@@ -166,6 +179,22 @@ fun OfflineChapterQualityDialog(
             }
         },
     )
+}
+
+@Composable
+private fun OfflineEnginePctBadge(pct: Int) {
+    Surface(
+        shape = RoundedCornerShape(999.dp),
+        color = MaterialTheme.colorScheme.surface.copy(alpha = 0.72f),
+        contentColor = MaterialTheme.colorScheme.onSurface,
+    ) {
+        Text(
+            text = "${pct.coerceIn(1, 100)}%",
+            style = MaterialTheme.typography.labelSmall,
+            fontWeight = FontWeight.Bold,
+            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+        )
+    }
 }
 
 fun formatOfflineBytesCompact(bytes: Long): String {

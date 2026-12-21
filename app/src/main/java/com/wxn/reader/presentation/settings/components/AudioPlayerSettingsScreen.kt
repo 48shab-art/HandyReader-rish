@@ -14,7 +14,6 @@ import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -25,8 +24,10 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.asPaddingValues
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -118,9 +119,15 @@ import com.wxn.reader.presentation.settings.viewmodels.DownloadedAudioBookItem
 import com.wxn.reader.presentation.sharedComponents.BookCover
 import com.wxn.reader.presentation.sharedComponents.ExpressiveSubPageScaffold
 import com.wxn.reader.util.tts.EdgeVoiceOption
+import com.wxn.reader.util.tts.GeminiKeyHealth
+import com.wxn.reader.util.tts.GeminiKeyStatus
+import com.wxn.reader.util.tts.GeminiModelCapacity
+import com.wxn.reader.util.tts.GeminiTtsClient
+import com.wxn.reader.util.tts.GeminiTtsCredentialStore
 import com.wxn.reader.util.tts.GeminiVoiceOption
 import com.wxn.reader.util.tts.TtsTextPreprocessor
 import com.wxn.reader.util.tts.TtsVoiceCatalog
+import com.wxn.reader.util.tts.TtsVoicePreviewPlayer
 import com.wxn.reader.util.tts.offline.OfflineTtsMode
 
 /**
@@ -173,11 +180,16 @@ fun AudioEnginesVoicesScreen(
     val ttsPrefs by viewModel.ttsPreferences.collectAsStateWithLifecycle()
     val savedApiKey by viewModel.geminiApiKey.collectAsStateWithLifecycle()
     val savedApiKeys by viewModel.geminiApiKeys.collectAsStateWithLifecycle()
-    val geminiKeyHealth by viewModel.geminiKeyHealth.collectAsStateWithLifecycle()
+    val geminiBucketHealth by viewModel.geminiBucketHealth.collectAsStateWithLifecycle()
+    val geminiModelCapacity by viewModel.geminiModelCapacity.collectAsStateWithLifecycle()
     val regionalGeminiVoices by viewModel.regionalGeminiVoices.collectAsStateWithLifecycle()
     val playingPreviewId by viewModel.playingPreviewVoiceId.collectAsStateWithLifecycle()
     val loadingPreviewId by viewModel.loadingPreviewVoiceId.collectAsStateWithLifecycle()
+    val availablePreviewKeys by viewModel.availablePreviewKeys.collectAsStateWithLifecycle()
     val previewError by viewModel.previewError.collectAsStateWithLifecycle()
+    val availablePreviewKeys by viewModel.availablePreviewKeys.collectAsStateWithLifecycle()
+    val downloadedVoiceTags by viewModel.downloadedVoiceTags.collectAsStateWithLifecycle()
+    val downloadedOfflineModels by viewModel.downloadedOfflineModels.collectAsStateWithLifecycle()
 
     LaunchedEffect(savedApiKey) {
         viewModel.refreshGeminiKeyHealth()
@@ -300,79 +312,207 @@ fun AudioEnginesVoicesScreen(
                         }
                     }
 
-                    // Multi-key pool (up to 5 Gemini API keys with automatic rotation on HTTP 429)
-                    if (savedApiKeys.isNotEmpty()) {
-                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                            Text(
-                                text = "Saved API keys (${savedApiKeys.size}/${com.wxn.reader.util.tts.GeminiTtsCredentialStore.MAX_KEYS}) · resets 1:30 PM IST",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
-                            savedApiKeys.forEachIndexed { idx, storedKey ->
-                                val health = geminiKeyHealth[storedKey]
-                                    ?: com.wxn.reader.util.tts.GeminiKeyHealth()
-                                val (statusLabel, badgeBg, badgeFg) = when (health.status) {
-                                    com.wxn.reader.util.tts.GeminiKeyStatus.READY -> Triple(
-                                        "Ready",
-                                        MaterialTheme.colorScheme.primaryContainer,
-                                        MaterialTheme.colorScheme.onPrimaryContainer,
-                                    )
-                                    com.wxn.reader.util.tts.GeminiKeyStatus.COOLING -> Triple(
-                                        "Cooling",
-                                        MaterialTheme.colorScheme.secondaryContainer,
-                                        MaterialTheme.colorScheme.onSecondaryContainer,
-                                    )
-                                    com.wxn.reader.util.tts.GeminiKeyStatus.CAP_HIT -> Triple(
-                                        "Cap Hit",
-                                        MaterialTheme.colorScheme.errorContainer,
-                                        MaterialTheme.colorScheme.onErrorContainer,
+                    // M3 Expressive "Gemini Capacity" Bento Card (outer 28dp tonal card, zero 1dp outlines)
+                    Surface(
+                        shape = RoundedCornerShape(28.dp),
+                        color = MaterialTheme.colorScheme.surfaceContainer,
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(14.dp),
+                            verticalArrangement = Arrangement.spacedBy(12.dp),
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Text(
+                                    text = stringResource(R.string.tts_gemini_capacity_title),
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontWeight = FontWeight.SemiBold,
+                                )
+                                Surface(
+                                    shape = CircleShape,
+                                    color = MaterialTheme.colorScheme.secondaryContainer,
+                                    contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
+                                ) {
+                                    Text(
+                                        text = stringResource(R.string.tts_gemini_resets_label),
+                                        style = MaterialTheme.typography.labelSmall,
+                                        fontWeight = FontWeight.Medium,
+                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
                                     )
                                 }
-                                Surface(
-                                    shape = RoundedCornerShape(12.dp),
-                                    color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                            }
+
+                            // Two tappable 16dp side-by-side Flash-Lite and Flash tiles
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            ) {
+                                listOf(
+                                    GeminiTtsClient.MODEL_FLASH_LITE to "Flash-Lite",
+                                    GeminiTtsClient.MODEL_FLASH to "Flash",
+                                ).forEach { (modelId, shortTitle) ->
+                                    val cap = geminiModelCapacity[modelId]
+                                    val isSelected = prefs.geminiModel == modelId
+                                    val fuelFraction = (cap?.remainingFuelFraction ?: if (savedApiKeys.isEmpty()) 0f else 1f)
+                                        .coerceIn(0f, 1f)
+                                    val badgeText = when {
+                                        savedApiKeys.isEmpty() -> "No Key"
+                                        cap?.isCapHit == true -> "Resting"
+                                        cap?.isCooling == true -> "Cooling"
+                                        isSelected -> "Active"
+                                        else -> "Ready"
+                                    }
+                                    val tileBg = if (isSelected) {
+                                        MaterialTheme.colorScheme.primaryContainer
+                                    } else {
+                                        MaterialTheme.colorScheme.surfaceContainerHigh
+                                    }
+                                    val tileFg = if (isSelected) {
+                                        MaterialTheme.colorScheme.onPrimaryContainer
+                                    } else {
+                                        MaterialTheme.colorScheme.onSurface
+                                    }
+                                    val barFillColor = when {
+                                        savedApiKeys.isEmpty() || cap?.isCapHit == true -> MaterialTheme.colorScheme.outlineVariant
+                                        isSelected -> MaterialTheme.colorScheme.primary
+                                        else -> MaterialTheme.colorScheme.tertiary
+                                    }
+                                    Surface(
+                                        onClick = { viewModel.updateGeminiModel(modelId) },
+                                        shape = RoundedCornerShape(16.dp),
+                                        color = tileBg,
+                                        contentColor = tileFg,
+                                        modifier = Modifier.weight(1f),
+                                    ) {
+                                        Column(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .padding(12.dp),
+                                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                                        ) {
+                                            Row(
+                                                modifier = Modifier.fillMaxWidth(),
+                                                horizontalArrangement = Arrangement.SpaceBetween,
+                                                verticalAlignment = Alignment.CenterVertically,
+                                            ) {
+                                                Text(
+                                                    text = shortTitle,
+                                                    style = MaterialTheme.typography.labelLarge,
+                                                    fontWeight = FontWeight.SemiBold,
+                                                )
+                                                Surface(
+                                                    shape = CircleShape,
+                                                    color = MaterialTheme.colorScheme.surface.copy(alpha = 0.65f),
+                                                ) {
+                                                    Text(
+                                                        text = badgeText,
+                                                        style = MaterialTheme.typography.labelSmall,
+                                                        modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp),
+                                                    )
+                                                }
+                                            }
+                                            val readyCount = cap?.readyKeyCount ?: savedApiKeys.size
+                                            val totalCount = cap?.totalKeyCount ?: savedApiKeys.size
+                                            Text(
+                                                text = if (totalCount > 0) "$readyCount/$totalCount keys" else "0 keys",
+                                                style = MaterialTheme.typography.headlineSmall,
+                                                fontWeight = FontWeight.Bold,
+                                            )
+                                            Box(
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .height(10.dp)
+                                                    .clip(CircleShape)
+                                                    .background(MaterialTheme.colorScheme.surface.copy(alpha = 0.55f)),
+                                            ) {
+                                                Box(
+                                                    modifier = Modifier
+                                                        .fillMaxWidth(fuelFraction)
+                                                        .fillMaxHeight()
+                                                        .clip(CircleShape)
+                                                        .background(barFillColor),
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+
+                            // Compact Key 1 / Key 2 / Key 3 pills with micro fuel bars underneath
+                            if (savedApiKeys.isNotEmpty()) {
+                                FlowRow(
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    verticalArrangement = Arrangement.spacedBy(8.dp),
                                     modifier = Modifier.fillMaxWidth(),
                                 ) {
-                                    Row(
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .padding(horizontal = 12.dp, vertical = 6.dp),
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                    ) {
-                                        Column(modifier = Modifier.weight(1f)) {
-                                            Text(
-                                                text = "Key ${idx + 1}: ${com.wxn.reader.util.tts.GeminiTtsCredentialStore.maskKey(storedKey)}",
-                                                style = MaterialTheme.typography.bodySmall,
-                                                fontWeight = FontWeight.Medium,
-                                            )
-                                            Text(
-                                                text = "${health.callsToday} ${if (health.callsToday == 1) "call" else "calls"} today",
-                                                style = MaterialTheme.typography.labelSmall,
-                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                            )
+                                    savedApiKeys.forEachIndexed { idx, storedKey ->
+                                        val liteHealth = geminiBucketHealth[storedKey to GeminiTtsClient.MODEL_FLASH_LITE]
+                                            ?: GeminiKeyHealth()
+                                        val flashHealth = geminiBucketHealth[storedKey to GeminiTtsClient.MODEL_FLASH]
+                                            ?: GeminiKeyHealth()
+                                        val keyFuel = ((liteHealth.remainingFuelFraction + flashHealth.remainingFuelFraction) / 2f)
+                                            .coerceIn(0f, 1f)
+                                        val bothCapHit = liteHealth.status == GeminiKeyStatus.CAP_HIT &&
+                                            flashHealth.status == GeminiKeyStatus.CAP_HIT
+                                        val keyStateLabel = when {
+                                            bothCapHit -> "Resting"
+                                            liteHealth.status == GeminiKeyStatus.COOLING ||
+                                                flashHealth.status == GeminiKeyStatus.COOLING -> "Cooling"
+                                            else -> "Ready"
                                         }
                                         Surface(
-                                            shape = CircleShape,
-                                            color = badgeBg,
-                                            contentColor = badgeFg,
+                                            shape = RoundedCornerShape(14.dp),
+                                            color = MaterialTheme.colorScheme.surfaceContainerLow,
                                         ) {
-                                            Text(
-                                                text = statusLabel,
-                                                style = MaterialTheme.typography.labelSmall,
-                                                fontWeight = FontWeight.SemiBold,
-                                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
-                                            )
-                                        }
-                                        IconButton(
-                                            onClick = { viewModel.removeGeminiApiKey(storedKey) },
-                                            modifier = Modifier.size(28.dp),
-                                        ) {
-                                            Icon(
-                                                imageVector = Icons.Outlined.DeleteOutline,
-                                                contentDescription = "Remove key",
-                                                modifier = Modifier.size(16.dp),
-                                            )
+                                            Column(
+                                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
+                                                verticalArrangement = Arrangement.spacedBy(4.dp),
+                                            ) {
+                                                Row(
+                                                    verticalAlignment = Alignment.CenterVertically,
+                                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                                ) {
+                                                    Text(
+                                                        text = "Key ${idx + 1} · ${GeminiTtsCredentialStore.maskKey(storedKey)} · $keyStateLabel",
+                                                        style = MaterialTheme.typography.labelSmall,
+                                                        fontWeight = FontWeight.Medium,
+                                                    )
+                                                    IconButton(
+                                                        onClick = { viewModel.removeGeminiApiKey(storedKey) },
+                                                        modifier = Modifier.size(18.dp),
+                                                    ) {
+                                                        Icon(
+                                                            imageVector = Icons.Outlined.DeleteOutline,
+                                                            contentDescription = "Remove key",
+                                                            modifier = Modifier.size(14.dp),
+                                                        )
+                                                    }
+                                                }
+                                                Box(
+                                                    modifier = Modifier
+                                                        .width(120.dp)
+                                                        .height(4.dp)
+                                                        .clip(CircleShape)
+                                                        .background(MaterialTheme.colorScheme.surfaceContainerHighest),
+                                                ) {
+                                                    Box(
+                                                        modifier = Modifier
+                                                            .fillMaxWidth(keyFuel)
+                                                            .fillMaxHeight()
+                                                            .clip(CircleShape)
+                                                            .background(
+                                                                if (bothCapHit) MaterialTheme.colorScheme.outlineVariant
+                                                                else MaterialTheme.colorScheme.primary
+                                                            ),
+                                                    )
+                                                }
+                                            }
                                         }
                                     }
                                 }
@@ -565,16 +705,28 @@ fun AudioEnginesVoicesScreen(
                                 filteredVoices.forEach { voice ->
                                     val isSelected = prefs.geminiVoice == voice.id
                                     val previewKey = "gemini:${voice.id}"
+                                    val hasSample = availablePreviewKeys.contains(
+                                        TtsVoicePreviewPlayer.clipKey(TTSEngineType.GEMINI, voice.id)
+                                    )
+                                    val isDownloaded = downloadedVoiceTags.contains("GEMINI:${voice.id}")
                                     val labelSuffix = if (voice.languageCode != "en-US") {
                                         "${voice.languageCode} · ${voice.styleHint}"
                                     } else {
                                         voice.styleHint
                                     }
+                                    val badgeText = when {
+                                        isDownloaded && hasSample -> "✓ Downloaded · From your book"
+                                        isDownloaded -> "✓ Downloaded"
+                                        hasSample -> stringResource(R.string.tts_preview_from_your_book)
+                                        else -> stringResource(R.string.tts_preview_no_sample_yet)
+                                    }
                                     VoiceChipWithPreview(
                                         label = "${voice.displayName} · $labelSuffix",
+                                        badge = badgeText,
                                         selected = isSelected,
                                         isPlayingPreview = playingPreviewId == previewKey,
                                         isLoadingPreview = loadingPreviewId == previewKey,
+                                        hasSampleClip = hasSample,
                                         onSelect = { viewModel.updateGeminiVoice(voice.id) },
                                         onTogglePreview = {
                                             viewModel.toggleGeminiVoicePreview(
@@ -707,13 +859,30 @@ fun AudioEnginesVoicesScreen(
                         TtsVoiceCatalog.edgeVoices.forEach { edgeVoice ->
                             val isSelected = prefs.edgeVoice == edgeVoice.shortName
                             val previewKey = "edge:${edgeVoice.shortName}"
+                            val hasSample = availablePreviewKeys.contains(
+                                TtsVoicePreviewPlayer.clipKey(TTSEngineType.EDGE_TTS, edgeVoice.shortName)
+                            )
+                            val isDownloaded = downloadedVoiceTags.contains("EDGE_TTS:${edgeVoice.shortName}")
                             val isMultilingual = TtsVoiceCatalog.isMultilingualEdgeVoice(edgeVoice.shortName)
+                            val badge = buildString {
+                                if (isDownloaded) append("✓ Downloaded")
+                                if (isMultilingual) {
+                                    if (isNotEmpty()) append(" · ")
+                                    append("Multilingual")
+                                }
+                                if (isNotEmpty()) append(" · ")
+                                append(
+                                    if (hasSample) stringResource(R.string.tts_preview_from_your_book)
+                                    else stringResource(R.string.tts_preview_no_sample_yet)
+                                )
+                            }
                             VoiceChipWithPreview(
                                 label = "${edgeVoice.displayName} (${edgeVoice.locale})",
-                                badge = if (isMultilingual) "Multilingual · EN/HI" else null,
+                                badge = badge,
                                 selected = isSelected,
                                 isPlayingPreview = playingPreviewId == previewKey,
                                 isLoadingPreview = loadingPreviewId == previewKey,
+                                hasSampleClip = hasSample,
                                 onSelect = { viewModel.updateEdgeVoice(edgeVoice.shortName) },
                                 onTogglePreview = { viewModel.toggleEdgeVoicePreview(edgeVoice) },
                             )
@@ -723,10 +892,82 @@ fun AudioEnginesVoicesScreen(
             }
         }
 
-                    TTSEngineType.SYSTEM,
                     TTSEngineType.OFFLINE_NEURAL_AI -> {
-                        AudioSettingsCard(title = stringResource(R.string.tts_engine_system_short)) {
-                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        AudioSettingsCard(title = stringResource(R.string.tts_engine_offline_ai)) {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    if (downloadedOfflineModels.isEmpty()) {
+                        Text(
+                            text = stringResource(R.string.tts_no_offline_model_downloaded),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    } else {
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            downloadedOfflineModels.forEach { model ->
+                                val isModelSelected = prefs.selectedTTSModel == model.name
+                                val spkId = if (isModelSelected) prefs.selectedSpeaker else 0
+                                val voiceKey = "${model.name}_spk$spkId"
+                                val hasSample = availablePreviewKeys.contains(
+                                    TtsVoicePreviewPlayer.clipKey(TTSEngineType.OFFLINE_NEURAL_AI, voiceKey)
+                                )
+                                val isDownloaded = downloadedVoiceTags.contains("OFFLINE_NEURAL_AI:$voiceKey")
+                                VoiceChipWithPreview(
+                                    label = "${model.name} (${model.locale})",
+                                    badge = when {
+                                        isDownloaded && hasSample -> "✓ Downloaded · From your book"
+                                        isDownloaded -> "✓ Downloaded"
+                                        hasSample -> stringResource(R.string.tts_preview_from_your_book)
+                                        else -> stringResource(R.string.tts_preview_no_sample_yet)
+                                    },
+                                    selected = isModelSelected,
+                                    isPlayingPreview = playingPreviewId == "offline:$voiceKey",
+                                    isLoadingPreview = loadingPreviewId == "offline:$voiceKey",
+                                    hasSampleClip = hasSample,
+                                    onSelect = { viewModel.selectOfflineNeuralModel(model.name) },
+                                    onTogglePreview = { viewModel.toggleOfflineNeuralPreview(model.name, spkId) },
+                                )
+                            }
+                        }
+                        val activeModel = downloadedOfflineModels.firstOrNull { it.name == prefs.selectedTTSModel }
+                        if (activeModel != null && activeModel.speakers.size > 1) {
+                            Text(
+                                text = stringResource(R.string.tts_offline_speakers_label),
+                                style = MaterialTheme.typography.labelMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                            FlowRow(
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                activeModel.speakers.forEach { spk ->
+                                    val voiceKey = "${activeModel.name}_spk${spk.id}"
+                                    val hasSample = availablePreviewKeys.contains(
+                                        TtsVoicePreviewPlayer.clipKey(TTSEngineType.OFFLINE_NEURAL_AI, voiceKey)
+                                    )
+                                    VoiceChipWithPreview(
+                                        label = spk.name.ifBlank { "Speaker ${spk.id + 1}" },
+                                        badge = if (hasSample) {
+                                            stringResource(R.string.tts_preview_from_your_book)
+                                        } else {
+                                            stringResource(R.string.tts_preview_no_sample_yet)
+                                        },
+                                        selected = prefs.selectedSpeaker == spk.id,
+                                        isPlayingPreview = playingPreviewId == "offline:$voiceKey",
+                                        isLoadingPreview = loadingPreviewId == "offline:$voiceKey",
+                                        hasSampleClip = hasSample,
+                                        onSelect = { viewModel.selectOfflineNeuralSpeaker(spk.id) },
+                                        onTogglePreview = { viewModel.toggleOfflineNeuralPreview(activeModel.name, spk.id) },
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f))
+
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -738,7 +979,7 @@ fun AudioEnginesVoicesScreen(
                         Icon(
                             Icons.Outlined.RecordVoiceOver,
                             contentDescription = null,
-                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            tint = MaterialTheme.colorScheme.primary,
                             modifier = Modifier.size(20.dp),
                         )
                         Spacer(modifier = Modifier.width(12.dp))
@@ -753,9 +994,13 @@ fun AudioEnginesVoicesScreen(
                             tint = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
                     }
+                }
+            }
+        }
 
-                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f))
-
+                    TTSEngineType.SYSTEM -> {
+                        AudioSettingsCard(title = stringResource(R.string.tts_engine_system)) {
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -797,8 +1042,6 @@ fun AudioEnginesVoicesScreen(
                 TtsTextPreprocessor.parsePronunciations(prefs.customPronunciationsJson)
             }
             val context = LocalContext.current
-            var tapCount by remember { mutableIntStateOf(0) }
-            var lastTapTimeMs by remember { mutableLongStateOf(0L) }
             var showPrepassLogDialog by remember { mutableStateOf(false) }
             var prepassLogText by remember { mutableStateOf("") }
             AudioSettingsCard(title = stringResource(R.string.tts_custom_pronunciation_title)) {
@@ -813,23 +1056,6 @@ fun AudioEnginesVoicesScreen(
                                 text = stringResource(R.string.tts_devanagari_hinglish_title),
                                 style = MaterialTheme.typography.bodyLarge,
                                 fontWeight = FontWeight.Medium,
-                                modifier = Modifier.clickable(
-                                    interactionSource = remember { MutableInteractionSource() },
-                                    indication = null,
-                                ) {
-                                    val now = System.currentTimeMillis()
-                                    if (now - lastTapTimeMs > 2500L) {
-                                        tapCount = 1
-                                    } else {
-                                        tapCount += 1
-                                    }
-                                    lastTapTimeMs = now
-                                    if (tapCount >= 5) {
-                                        tapCount = 0
-                                        prepassLogText = TtsTextPreprocessor.readLastPrepassLog(context)
-                                        showPrepassLogDialog = true
-                                    }
-                                },
                             )
                             Text(
                                 text = stringResource(R.string.tts_devanagari_hinglish_desc),
@@ -841,6 +1067,15 @@ fun AudioEnginesVoicesScreen(
                             checked = prefs.devanagariHinglishAudio,
                             onCheckedChange = { viewModel.updateDevanagariHinglishAudio(it) },
                         )
+                    }
+                    FilledTonalButton(
+                        onClick = {
+                            prepassLogText = TtsTextPreprocessor.readLastPrepassLog(context)
+                            showPrepassLogDialog = true
+                        },
+                        shape = RoundedCornerShape(12.dp),
+                    ) {
+                        Text(stringResource(R.string.tts_view_last_prepass))
                     }
 
                     HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f))
@@ -967,6 +1202,7 @@ fun AudioPlayerHighlightsScreen(
     val regionalGeminiVoices by viewModel.regionalGeminiVoices.collectAsStateWithLifecycle()
     val playingPreviewId by viewModel.playingPreviewVoiceId.collectAsStateWithLifecycle()
     val loadingPreviewId by viewModel.loadingPreviewVoiceId.collectAsStateWithLifecycle()
+    val availablePreviewKeys by viewModel.availablePreviewKeys.collectAsStateWithLifecycle()
 
     AudioSubPageContainer(
         title = stringResource(R.string.audio_player_highlights_title),
@@ -1027,11 +1263,12 @@ fun AudioPlayerHighlightsScreen(
             }
         }
 
-        item {
-            val hindiOptions = remember(regionalGeminiVoices) {
-                TtsVoiceCatalog.hindiDialogueVoices(regionalGeminiVoices)
-            }
-            AudioSettingsCard(title = stringResource(R.string.tts_dual_voice_hindi_title)) {
+        if (prefs.ttsEngineType != TTSEngineType.GEMINI) {
+            item {
+                val hindiOptions = remember(regionalGeminiVoices) {
+                    TtsVoiceCatalog.hindiDialogueVoices(regionalGeminiVoices)
+                }
+                AudioSettingsCard(title = stringResource(R.string.tts_dual_voice_hindi_title)) {
                 Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
@@ -1078,11 +1315,23 @@ fun AudioPlayerHighlightsScreen(
                                     } else {
                                         "gemini:${option.id}"
                                     }
+                                    val hasSample = availablePreviewKeys.contains(
+                                        TtsVoicePreviewPlayer.clipKey(
+                                            if (option.isEdgeVoice) TTSEngineType.EDGE_TTS else TTSEngineType.GEMINI,
+                                            option.id,
+                                        )
+                                    )
                                     VoiceChipWithPreview(
                                         label = "${option.label} · ${option.subtitle}",
+                                        badge = if (hasSample) {
+                                            stringResource(R.string.tts_preview_from_your_book)
+                                        } else {
+                                            stringResource(R.string.tts_preview_no_sample_yet)
+                                        },
                                         selected = isSelected,
                                         isPlayingPreview = playingPreviewId == previewKey,
                                         isLoadingPreview = loadingPreviewId == previewKey,
+                                        hasSampleClip = hasSample,
                                         onSelect = { viewModel.updateHindiDialogueVoice(option.id) },
                                         onTogglePreview = {
                                             if (option.isEdgeVoice) {
@@ -1104,6 +1353,7 @@ fun AudioPlayerHighlightsScreen(
                     }
                 }
             }
+        }
         }
 
         item {
@@ -1768,6 +2018,7 @@ private fun VoiceChipWithPreview(
     selected: Boolean,
     isPlayingPreview: Boolean,
     isLoadingPreview: Boolean,
+    hasSampleClip: Boolean = false,
     onSelect: () -> Unit,
     onTogglePreview: () -> Unit,
 ) {
@@ -1834,37 +2085,39 @@ private fun VoiceChipWithPreview(
                     }
                 }
             }
-            Surface(
-                onClick = onTogglePreview,
-                shape = CircleShape,
-                color = if (isPlayingPreview) {
-                    MaterialTheme.colorScheme.primary
-                } else {
-                    MaterialTheme.colorScheme.surfaceContainerHighest
-                },
-                contentColor = if (isPlayingPreview) {
-                    MaterialTheme.colorScheme.onPrimary
-                } else {
-                    MaterialTheme.colorScheme.primary
-                },
-                modifier = Modifier.size(28.dp),
-            ) {
-                Box(contentAlignment = Alignment.Center) {
-                    when {
-                        isLoadingPreview -> CircularProgressIndicator(
-                            strokeWidth = 2.dp,
-                            modifier = Modifier.size(14.dp),
-                        )
-                        isPlayingPreview -> Icon(
-                            imageVector = Icons.Rounded.Stop,
-                            contentDescription = stringResource(R.string.tts_voice_stop_preview_cd),
-                            modifier = Modifier.size(15.dp),
-                        )
-                        else -> Icon(
-                            imageVector = Icons.Rounded.PlayArrow,
-                            contentDescription = stringResource(R.string.tts_voice_preview_cd),
-                            modifier = Modifier.size(16.dp),
-                        )
+            if (hasSampleClip) {
+                Surface(
+                    onClick = onTogglePreview,
+                    shape = CircleShape,
+                    color = if (isPlayingPreview) {
+                        MaterialTheme.colorScheme.primary
+                    } else {
+                        MaterialTheme.colorScheme.surfaceContainerHighest
+                    },
+                    contentColor = if (isPlayingPreview) {
+                        MaterialTheme.colorScheme.onPrimary
+                    } else {
+                        MaterialTheme.colorScheme.primary
+                    },
+                    modifier = Modifier.size(28.dp),
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        when {
+                            isLoadingPreview -> CircularProgressIndicator(
+                                strokeWidth = 2.dp,
+                                modifier = Modifier.size(14.dp),
+                            )
+                            isPlayingPreview -> Icon(
+                                imageVector = Icons.Rounded.Stop,
+                                contentDescription = stringResource(R.string.tts_voice_stop_preview_cd),
+                                modifier = Modifier.size(15.dp),
+                            )
+                            else -> Icon(
+                                imageVector = Icons.Rounded.PlayArrow,
+                                contentDescription = stringResource(R.string.tts_voice_preview_cd),
+                                modifier = Modifier.size(16.dp),
+                            )
+                        }
                     }
                 }
             }

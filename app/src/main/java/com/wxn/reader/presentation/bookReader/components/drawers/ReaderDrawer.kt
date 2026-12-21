@@ -76,6 +76,8 @@ import com.wxn.reader.presentation.bookReader.components.formatOfflineBytesCompa
 import com.wxn.reader.presentation.mainReader.MainReadViewModel
 import com.wxn.reader.presentation.sharedComponents.FloatingMenuCard
 import com.wxn.reader.util.tts.offline.OfflineChapterDownloadState
+import com.wxn.reader.util.tts.offline.SavedChapterVoiceInfo
+import com.wxn.reader.util.tts.offline.ScopedChapterDownloadStatus
 import kotlinx.coroutines.launch
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -354,8 +356,8 @@ fun ChaptersPager(
     val curChapterIndex by viewModel.curChapterIndex.collectAsStateWithLifecycle()
     val currentBook by viewModel.book.collectAsStateWithLifecycle()
     val geminiApiKey by viewModel.geminiApiKey.collectAsStateWithLifecycle()
-    val offlineStatuses by remember(currentBook?.id) {
-        viewModel.observeOfflineChapterStatuses()
+    val scopedStatuses by remember(currentBook?.id) {
+        viewModel.observeScopedOfflineChapterStatuses()
     }.collectAsStateWithLifecycle(initialValue = emptyMap())
     val listState = rememberLazyListState()
 
@@ -408,12 +410,13 @@ fun ChaptersPager(
             items = tableOfContents,
             key = { index, chapter -> "${chapter.chapterIndex}_$index" },
         ) { index, chapter ->
-            val downloadState = offlineStatuses[chapter.chapterIndex]
-                ?: OfflineChapterDownloadState.NotDownloaded
+            val scopedStatus = scopedStatuses[chapter.chapterIndex] ?: ScopedChapterDownloadStatus()
+            val downloadState = scopedStatus.activeState
             ChapterItem(
                 chapter = chapter,
                 isCurrentChapter = index == activeListIndex,
                 downloadState = downloadState,
+                otherSavedVoices = scopedStatus.otherSavedVoices,
                 onClick = { onChapterSelect(chapter) },
                 onDownloadAction = {
                     when (downloadState) {
@@ -434,9 +437,11 @@ fun ChaptersPager(
     }
 
     pendingDownloadChapter?.let { targetChapter ->
+        val percentages = scopedStatuses[targetChapter.chapterIndex]?.enginePercentages ?: emptyMap()
         OfflineChapterQualityDialog(
             chapterTitle = targetChapter.chapterName,
             hasGeminiKey = geminiApiKey.isNotBlank(),
+            enginePercentages = percentages,
             onSelectMode = { mode ->
                 viewModel.downloadOfflineChapter(targetChapter.chapterIndex, mode)
             },
@@ -503,6 +508,7 @@ fun ChapterItem(
     chapter: BookChapter,
     isCurrentChapter: Boolean,
     downloadState: OfflineChapterDownloadState = OfflineChapterDownloadState.NotDownloaded,
+    otherSavedVoices: List<SavedChapterVoiceInfo> = emptyList(),
     onClick: () -> Unit,
     onDownloadAction: () -> Unit = {},
 ) {
@@ -588,6 +594,16 @@ fun ChapterItem(
                         maxLines = 1,
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.72f),
+                    )
+                }
+                if (otherSavedVoices.isNotEmpty()) {
+                    val savedNames = otherSavedVoices.joinToString(", ") { it.displayName }
+                    Text(
+                        text = stringResource(R.string.tts_saved_other_voices, savedNames),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.70f),
                     )
                 }
             }

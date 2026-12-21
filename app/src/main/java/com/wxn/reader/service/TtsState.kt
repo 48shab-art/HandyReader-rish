@@ -34,10 +34,11 @@ data class TtsState(
     val modelSpeaker: Int = 0,
 
     // Cloud TTS config (Gemini 3.8 & Edge TTS)
-    val geminiModel: String = "gemini-3.8-flash-tts",
+    val geminiModel: String = "gemini-3.8-flash-lite-tts",
+    val activeGeminiModel: String = "gemini-3.8-flash-lite-tts",
     val geminiVoice: String = "Kore",
-    val geminiStylePrompt: String = "",
-    val edgeVoice: String = "en-US-AriaNeural",
+    val geminiStylePrompt: String = "Warm, natural neutral urban Indian English narrator; smooth Hindi, steady register.",
+    val edgeVoice: String = "en-US-AvaMultilingualNeural",
     val fallbackPolicy: TtsFallbackPolicy = TtsFallbackPolicy.AUTO_SWITCH_EDGE,
     val dualVoiceHindiDialogue: Boolean = false,
     val hindiDialogueVoice: String = "hi-IN-SwaraNeural",
@@ -75,6 +76,9 @@ data class TtsState(
     // 错误信息与非阻塞提示
     val error: TtsError? = null,
     val nonBlockingNotice: String? = null,
+    val isDailyGeminiLimitReached: Boolean = false,
+    val playingSavedVoiceLabel: String? = null,
+    val activeTargetVoiceLabel: String? = null,
 
     // 服务状态
     val serviceStatus: TtsServiceStatus = TtsServiceStatus.IDLE,

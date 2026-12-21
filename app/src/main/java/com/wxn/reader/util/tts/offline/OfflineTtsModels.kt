@@ -15,6 +15,30 @@ enum class OfflineTtsMode {
     }
 }
 
+data class VoicePoolIdentity(
+    val engine: String,
+    val model: String,
+    val voice: String,
+    val displayLabel: String = voice,
+)
+
+data class SavedChapterVoiceInfo(
+    val engine: String,
+    val model: String,
+    val voice: String,
+    val displayName: String,
+    val isPinned: Boolean,
+    val cachedPercent: Int,
+    val sizeBytes: Long,
+    val totalDurationMs: Long,
+)
+
+data class ScopedChapterDownloadStatus(
+    val activeState: OfflineChapterDownloadState = OfflineChapterDownloadState.NotDownloaded,
+    val otherSavedVoices: List<SavedChapterVoiceInfo> = emptyList(),
+    val enginePercentages: Map<OfflineTtsMode, Int> = emptyMap(),
+)
+
 sealed class OfflineChapterDownloadState {
     data object NotDownloaded : OfflineChapterDownloadState()
     data class Partial(
@@ -67,6 +91,7 @@ data class ManifestChunk(
     val firstParagraphIndex: Int,
     val lastParagraphIndex: Int,
     val textLength: Int,
+    val contentHash: String = "",
     val wordTimings: List<ManifestWordTiming> = emptyList(),
     val sentenceTimings: List<ManifestSentenceTiming> = emptyList(),
 )
@@ -115,6 +140,9 @@ data class OfflineChapterManifest(
                     put("firstParagraphIndex", c.firstParagraphIndex)
                     put("lastParagraphIndex", c.lastParagraphIndex)
                     put("textLength", c.textLength)
+                    if (c.contentHash.isNotEmpty()) {
+                        put("contentHash", c.contentHash)
+                    }
                     if (c.wordTimings.isNotEmpty()) {
                         val wtArr = JSONArray()
                         for (wt in c.wordTimings) {
@@ -163,7 +191,7 @@ data class OfflineChapterManifest(
         }
 
         return JSONObject().apply {
-            put("version", 2)
+            put("version", 3)
             put("bookId", bookId)
             put("chapterIndex", chapterIndex)
             put("chapterTitle", chapterTitle)
@@ -230,6 +258,7 @@ data class OfflineChapterManifest(
                             firstParagraphIndex = obj.getInt("firstParagraphIndex"),
                             lastParagraphIndex = obj.getInt("lastParagraphIndex"),
                             textLength = obj.optInt("textLength", 0),
+                            contentHash = obj.optString("contentHash", ""),
                             wordTimings = wordTimings,
                             sentenceTimings = sentenceTimings,
                         )

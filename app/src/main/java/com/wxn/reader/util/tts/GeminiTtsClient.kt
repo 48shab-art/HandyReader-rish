@@ -3,6 +3,8 @@ package com.wxn.reader.util.tts
 import android.util.Base64
 import com.wxn.base.util.Logger
 import com.wxn.bookread.data.model.preference.TtsPreferences
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.suspendCancellableCoroutine
 import okhttp3.Call
 import okhttp3.Callback
@@ -13,14 +15,13 @@ import okhttp3.RequestBody.Companion.toRequestBody
 import okhttp3.Response
 import org.json.JSONArray
 import org.json.JSONObject
+import java.io.ByteArrayOutputStream
 import java.io.IOException
 import java.time.ZonedDateTime
 import java.time.format.DateTimeFormatter
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
-import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.delay
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
 
@@ -35,17 +36,26 @@ class TtsSynthesisException(
     cause: Throwable? = null,
 ) : Exception(userMessage, cause)
 
+data class GeminiSynthesisResult(
+    val audio: PcmAudio,
+    val modelUsed: String,
+    val apiKeyUsed: String,
+)
+
 /**
  * Gemini 3.8 TTS REST client targeting the v1beta generateContent & voices endpoints.
- * Passes the optional Narrator Style Prompt strictly via structured
- * `annotations: [{"type": "speech_metadata", "style": ...}]` so stage directions are never spoken aloud.
+ * - Uses independent `(apiKey, model)` quota buckets (2 buckets per key: Flash-Lite + Flash;
+ *   6 buckets for 3 keys) with automatic rollover between models and keys.
+ * - Passes Narrator Style strictly via `annotations: [{"type": "speech_metadata", "style": ...}]`
+ *   so stage directions are never spoken aloud.
+ * - Emits calm plain-English notices instead of raw 429 HTTP codes.
  */
 object GeminiTtsClient {
 
     interface QuotaListener {
-        fun onKeyCalled(apiKey: String)
-        fun onKeySuccess(apiKey: String)
-        fun onKeyRateLimited(apiKey: String, cooldownUntilMs: Long, isDailyCap: Boolean)
+        fun onKeyCalled(apiKey: String, model: String)
+        fun onKeySuccess(apiKey: String, model: String)
+        fun onKeyRateLimited(apiKey: String, model: String, cooldownUntilMs: Long, isDailyCap: Boolean)
     }
 
     @Volatile
@@ -53,13 +63,14 @@ object GeminiTtsClient {
 
     private val jsonMediaType = "application/json; charset=utf-8".toMediaType()
     private val keyCursor = java.util.concurrent.atomic.AtomicInteger(0)
-    private val lastKeyRequestAtMs = ConcurrentHashMap<String, Long>()
-    private val keyCooldownUntilMs = ConcurrentHashMap<String, Long>()
+    private val lastBucketRequestAtMs = ConcurrentHashMap<Pair<String, String>, Long>()
+    private val bucketCooldownUntilMs = ConcurrentHashMap<Pair<String, String>, Long>()
+    private val bucketDailyCapWindow = ConcurrentHashMap<Pair<String, String>, String>()
 
     const val MODEL_FLASH = "gemini-3.8-flash-tts"
     const val MODEL_FLASH_LITE = "gemini-3.8-flash-lite-tts"
     const val MIN_KEY_SPACING_MS = 22_000L
-    const val MAX_RETRIES_PER_CHUNK = 2
+    const val MAX_RETRIES_PER_CHUNK = 4
     private const val DEFAULT_429_COOLDOWN_MS = 25_000L
 
     private val client: OkHttpClient by lazy {
@@ -70,12 +81,50 @@ object GeminiTtsClient {
             .build()
     }
 
-    private fun alternateModelFor(model: String): String? {
+    internal fun resetBucketStateForTests() {
+        lastBucketRequestAtMs.clear()
+        bucketCooldownUntilMs.clear()
+        bucketDailyCapWindow.clear()
+    }
+
+    fun shortModelLabel(model: String): String {
         return when (model.trim()) {
-            MODEL_FLASH -> MODEL_FLASH_LITE
+            MODEL_FLASH -> "Gemini Flash"
+            MODEL_FLASH_LITE -> "Gemini Flash-Lite"
+            else -> model.ifBlank { "Gemini Flash-Lite" }
+        }
+    }
+
+    internal fun alternateModelFor(model: String): String? {
+        return when (model.trim()) {
             MODEL_FLASH_LITE -> MODEL_FLASH
+            MODEL_FLASH -> MODEL_FLASH_LITE
             else -> null
         }
+    }
+
+    internal fun buildOrderedBuckets(
+        apiKeys: List<String>,
+        preferredModel: String,
+        alternateModel: Boolean = true,
+    ): List<Pair<String, String>> {
+        val cleanedKeys = apiKeys.map { it.trim() }.filter { it.isNotEmpty() }.distinct()
+        if (cleanedKeys.isEmpty()) return emptyList()
+        val safeModel = preferredModel.trim().ifEmpty { TtsPreferences.DEFAULT_GEMINI_MODEL }
+        val models = if (alternateModel) {
+            listOfNotNull(safeModel, alternateModelFor(safeModel))
+        } else {
+            listOf(safeModel)
+        }
+        val startIdx = (keyCursor.getAndIncrement() and 0x7FFFFFFF) % cleanedKeys.size
+        val orderedKeys = List(cleanedKeys.size) { i -> cleanedKeys[(startIdx + i) % cleanedKeys.size] }
+        val buckets = ArrayList<Pair<String, String>>(models.size * orderedKeys.size)
+        for (m in models) {
+            for (k in orderedKeys) {
+                buckets.add(k to m)
+            }
+        }
+        return buckets
     }
 
     suspend fun synthesizeWithRotation(
@@ -88,118 +137,154 @@ object GeminiTtsClient {
         speakerVoices: Map<String, String>? = null,
         onStatus: ((String) -> Unit)? = null,
     ): PcmAudio {
+        return synthesizeWithRotationDetailed(
+            text = text,
+            apiKeys = apiKeys,
+            model = model,
+            voice = voice,
+            stylePrompt = stylePrompt,
+            alternateModel = alternateModel,
+            speakerVoices = speakerVoices,
+            onStatus = onStatus,
+        ).audio
+    }
+
+    suspend fun synthesizeWithRotationDetailed(
+        text: String,
+        apiKeys: List<String>,
+        model: String,
+        voice: String,
+        stylePrompt: String,
+        alternateModel: Boolean = true,
+        speakerVoices: Map<String, String>? = null,
+        onStatus: ((String) -> Unit)? = null,
+    ): GeminiSynthesisResult {
         val cleanedKeys = apiKeys.map { it.trim() }.filter { it.isNotEmpty() }.distinct()
         if (cleanedKeys.isEmpty()) {
             throw TtsSynthesisException(
-                userMessage = "Gemini API key is missing. Add it in TTS Settings.",
+                userMessage = "Add a Gemini API key in Engines & Voices, or continue with Edge.",
                 isApiKeyIssue = true,
             )
         }
-        val safeModel = model.trim().ifEmpty { TtsPreferences.DEFAULT_GEMINI_MODEL }
-        val models = if (alternateModel) {
-            listOfNotNull(safeModel, alternateModelFor(safeModel))
-        } else {
-            listOf(safeModel)
+
+        val allBuckets = buildOrderedBuckets(cleanedKeys, model, alternateModel)
+        val now = System.currentTimeMillis()
+        val curWindow = GeminiTtsCredentialStore.currentQuotaWindowId(now)
+
+        val nonDailyExhausted = allBuckets.filter { bucketDailyCapWindow[it] != curWindow }
+        if (nonDailyExhausted.isEmpty()) {
+            throw TtsSynthesisException(
+                userMessage = DAILY_LIMIT_NOTICE,
+                httpStatusCode = 429,
+                isDailyQuotaExhausted = true,
+            )
         }
 
-        val startIdx = (keyCursor.getAndIncrement() and 0x7FFFFFFF) % cleanedKeys.size
-        val orderedKeys = List(cleanedKeys.size) { i -> cleanedKeys[(startIdx + i) % cleanedKeys.size] }
-
-        val now = System.currentTimeMillis()
-        val availableKeys = orderedKeys.filter { (keyCooldownUntilMs[it] ?: 0L) <= now }
-        if (availableKeys.isEmpty()) {
-            val minWaitMs = orderedKeys.minOf { ((keyCooldownUntilMs[it] ?: now) - now).coerceAtLeast(1_000L) }
+        val availableBuckets = nonDailyExhausted.filter { (bucketCooldownUntilMs[it] ?: 0L) <= now }
+        if (availableBuckets.isEmpty()) {
+            val minWaitMs = nonDailyExhausted.minOf {
+                ((bucketCooldownUntilMs[it] ?: now) - now).coerceAtLeast(1_000L)
+            }
             val waitSec = ((minWaitMs + 999L) / 1000L).coerceAtLeast(1L)
             throw TtsSynthesisException(
-                userMessage = "Gemini rate limit (429) — all keys cooling down (${waitSec}s).",
+                userMessage = "Gemini is catching its breath (${waitSec}s)…",
                 httpStatusCode = 429,
                 retryAfterMs = minWaitMs,
             )
         }
 
-        // Prefer keys that have already cleared the 22s minimum spacing window
-        val readyNow = availableKeys.filter {
-            (now - (lastKeyRequestAtMs[it] ?: 0L)) >= MIN_KEY_SPACING_MS
+        // Prefer buckets that have already cleared the 22s spacing window
+        val readyNow = availableBuckets.filter {
+            (now - (lastBucketRequestAtMs[it] ?: 0L)) >= MIN_KEY_SPACING_MS
         }
-        val coolingSpacing = availableKeys.filterNot { it in readyNow }
-        val prioritizedKeys = readyNow + coolingSpacing
+        val coolingSpacing = availableBuckets.filterNot { it in readyNow }
+        val prioritizedBuckets = readyNow + coolingSpacing
 
         var lastError: TtsSynthesisException? = null
         var saw429 = false
         var all429Daily = true
         var retriesUsed = 0
 
-        for (candidateModel in models) {
-            for (candidateKey in prioritizedKeys) {
-                val curNow = System.currentTimeMillis()
-                val cooldownUntil = keyCooldownUntilMs[candidateKey] ?: 0L
-                if (cooldownUntil > curNow) continue
+        for (bucket in prioritizedBuckets) {
+            val (candidateKey, candidateModel) = bucket
+            val curNow = System.currentTimeMillis()
+            val curCooldown = bucketCooldownUntilMs[bucket] ?: 0L
+            if (curCooldown > curNow || bucketDailyCapWindow[bucket] == curWindow) continue
 
-                val lastReq = lastKeyRequestAtMs[candidateKey] ?: 0L
-                val elapsed = curNow - lastReq
-                if (lastReq > 0L && elapsed < MIN_KEY_SPACING_MS) {
-                    val waitMs = MIN_KEY_SPACING_MS - elapsed
-                    val waitSec = ((waitMs + 999L) / 1000L).coerceAtLeast(1L)
-                    onStatus?.invoke("Gemini spacing (${waitSec}s)…")
-                    delay(waitMs)
+            val lastReq = lastBucketRequestAtMs[bucket] ?: 0L
+            val elapsed = curNow - lastReq
+            if (lastReq > 0L && elapsed < MIN_KEY_SPACING_MS) {
+                val waitMs = MIN_KEY_SPACING_MS - elapsed
+                val waitSec = ((waitMs + 999L) / 1000L).coerceAtLeast(1L)
+                onStatus?.invoke("Preparing ${shortModelLabel(candidateModel)} (${waitSec}s)…")
+                delay(waitMs)
+            }
+
+            lastBucketRequestAtMs[bucket] = System.currentTimeMillis()
+            quotaListener?.onKeyCalled(candidateKey, candidateModel)
+            try {
+                val audio = synthesize(
+                    text = text,
+                    apiKey = candidateKey,
+                    model = candidateModel,
+                    voice = voice,
+                    stylePrompt = stylePrompt,
+                    speakerVoices = speakerVoices,
+                )
+                bucketCooldownUntilMs.remove(bucket)
+                quotaListener?.onKeySuccess(candidateKey, candidateModel)
+                return GeminiSynthesisResult(
+                    audio = audio,
+                    modelUsed = candidateModel,
+                    apiKeyUsed = candidateKey,
+                )
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (e: TtsSynthesisException) {
+                lastError = e
+                val is429 = e.httpStatusCode == 429
+                val canRotate = is429 || (e.isApiKeyIssue && cleanedKeys.size > 1)
+                if (!canRotate) {
+                    throw e
                 }
-
-                lastKeyRequestAtMs[candidateKey] = System.currentTimeMillis()
-                quotaListener?.onKeyCalled(candidateKey)
-                try {
-                    val audio = synthesize(
-                        text = text,
+                if (is429) {
+                    saw429 = true
+                    if (e.isDailyQuotaExhausted) {
+                        bucketDailyCapWindow[bucket] = curWindow
+                    } else {
+                        all429Daily = false
+                    }
+                    val cooldownMs = (e.retryAfterMs ?: DEFAULT_429_COOLDOWN_MS)
+                        .coerceAtLeast(MIN_KEY_SPACING_MS)
+                    val cooldownUntil = System.currentTimeMillis() + cooldownMs
+                    bucketCooldownUntilMs[bucket] = cooldownUntil
+                    quotaListener?.onKeyRateLimited(
                         apiKey = candidateKey,
                         model = candidateModel,
-                        voice = voice,
-                        stylePrompt = stylePrompt,
-                        speakerVoices = speakerVoices,
+                        cooldownUntilMs = cooldownUntil,
+                        isDailyCap = e.isDailyQuotaExhausted,
                     )
-                    keyCooldownUntilMs.remove(candidateKey)
-                    quotaListener?.onKeySuccess(candidateKey)
-                    return audio
-                } catch (ce: CancellationException) {
-                    throw ce
-                } catch (e: TtsSynthesisException) {
-                    lastError = e
-                    val is429 = e.httpStatusCode == 429
-                    val canRotate = is429 || (e.isApiKeyIssue && cleanedKeys.size > 1)
-                    if (!canRotate) {
-                        throw e
-                    }
-                    if (is429) {
-                        saw429 = true
-                        if (!e.isDailyQuotaExhausted) {
-                            all429Daily = false
-                        }
-                        val cooldownMs = (e.retryAfterMs ?: DEFAULT_429_COOLDOWN_MS)
-                            .coerceAtLeast(MIN_KEY_SPACING_MS)
-                        val cooldownUntil = System.currentTimeMillis() + cooldownMs
-                        keyCooldownUntilMs[candidateKey] = cooldownUntil
-                        quotaListener?.onKeyRateLimited(candidateKey, cooldownUntil, e.isDailyQuotaExhausted)
-                    }
-                    retriesUsed++
-                    if (retriesUsed > MAX_RETRIES_PER_CHUNK) {
-                        Logger.w("GeminiTtsClient reached max $MAX_RETRIES_PER_CHUNK retries on chunk; stopping cleanly.")
-                        throw lastError
-                    }
-                    val masked = GeminiTtsCredentialStore.maskKey(candidateKey)
-                    val reason = if (is429) "HTTP 429" else "HTTP ${e.httpStatusCode ?: "key"}"
-                    Logger.w("GeminiTtsClient rotating from $candidateModel/$masked ($reason, retry $retriesUsed/$MAX_RETRIES_PER_CHUNK)")
-                    onStatus?.invoke("Rotating key/model after $reason…")
                 }
+                retriesUsed++
+                if (retriesUsed > minOf(MAX_RETRIES_PER_CHUNK, prioritizedBuckets.size)) {
+                    Logger.w("GeminiTtsClient reached max retries ($retriesUsed) on chunk; stopping cleanly.")
+                    throw lastError
+                }
+                val masked = GeminiTtsCredentialStore.maskKey(candidateKey)
+                Logger.w("GeminiTtsClient rotating from $candidateModel/$masked (retry $retriesUsed)")
+                onStatus?.invoke("Switching Gemini model slot…")
             }
         }
 
         if (saw429 && all429Daily) {
             throw TtsSynthesisException(
-                userMessage = "Daily quota reached across ${cleanedKeys.size} key(s) (HTTP 429).",
+                userMessage = DAILY_LIMIT_NOTICE,
                 httpStatusCode = 429,
                 isDailyQuotaExhausted = true,
                 retryAfterMs = lastError?.retryAfterMs,
             )
         }
-        throw lastError ?: TtsSynthesisException("Gemini TTS synthesis failed.")
+        throw lastError ?: TtsSynthesisException("Gemini is temporarily busy. Tap Play to retry or continue on Edge.")
     }
 
     suspend fun synthesize(
@@ -213,7 +298,7 @@ object GeminiTtsClient {
         val trimmedKey = apiKey.trim()
         if (trimmedKey.isEmpty()) {
             throw TtsSynthesisException(
-                userMessage = "Gemini API key is missing. Add it in TTS Settings.",
+                userMessage = "Add a Gemini API key in Engines & Voices, or continue with Edge.",
                 isApiKeyIssue = true,
             )
         }
@@ -225,12 +310,13 @@ object GeminiTtsClient {
 
         val safeModel = model.trim().ifEmpty { TtsPreferences.DEFAULT_GEMINI_MODEL }
         val safeVoice = voice.trim().ifEmpty { TtsPreferences.DEFAULT_GEMINI_VOICE }
+        val effectiveStyle = stylePrompt.trim().ifEmpty { TtsPreferences.DEFAULT_GEMINI_STYLE_PROMPT }
         val url = "https://generativelanguage.googleapis.com/v1beta/models/$safeModel:generateContent"
 
         val payload = buildRequestPayload(
             text = cleanText,
             voice = safeVoice,
-            stylePrompt = stylePrompt.trim(),
+            stylePrompt = effectiveStyle,
             speakerVoices = speakerVoices,
         )
 
@@ -250,7 +336,7 @@ object GeminiTtsClient {
         } catch (t: Throwable) {
             Logger.w("GeminiTtsClient synthesize error: ${t.message}")
             throw TtsSynthesisException(
-                userMessage = "Network error reaching Gemini TTS. Check internet or switch to Edge TTS.",
+                userMessage = "Couldn't reach Gemini right now. Check internet or continue on Edge.",
                 isNetworkIssue = true,
                 cause = t,
             )
@@ -268,7 +354,7 @@ object GeminiTtsClient {
         } catch (t: Throwable) {
             Logger.w("GeminiTtsClient audio decode error: ${t.message}")
             throw TtsSynthesisException(
-                userMessage = "Failed to decode Gemini TTS audio: ${t.message ?: "Unknown error"}",
+                userMessage = "Failed to decode Gemini audio: ${t.message ?: "Unknown error"}",
                 cause = t,
             )
         }
@@ -335,16 +421,17 @@ object GeminiTtsClient {
             val displayName = obj.optString("displayName")
                 .ifBlank { cleanId.substringAfterLast('-') }
                 .trim()
-            val gender = obj.optString("ssmlGender")
+            val genderRaw = obj.optString("ssmlGender")
                 .ifBlank { obj.optString("gender") }
                 .lowercase()
                 .replaceFirstChar { it.uppercase() }
+            val resolvedGender = genderRaw.takeIf { it.isNotBlank() && it != "Unspecified" } ?: "Neutral"
             val styleHint = obj.optString("description")
                 .ifBlank {
                     listOfNotNull(
                         primaryLang.takeIf { it.equals("en-IN", true) || it.equals("hi-IN", true) }
                             ?.let { if (it.equals("hi-IN", true)) "Hindi (India)" else "English (India)" },
-                        gender.takeIf { it.isNotBlank() && it != "Unspecified" },
+                        resolvedGender.takeIf { it != "Neutral" },
                     ).joinToString(" · ").ifBlank { "Gemini Voice" }
                 }
 
@@ -354,6 +441,7 @@ object GeminiTtsClient {
                     displayName = displayName,
                     styleHint = styleHint,
                     languageCode = primaryLang,
+                    gender = resolvedGender,
                 )
             )
         }
@@ -464,7 +552,7 @@ object GeminiTtsClient {
                     Logger.w("GeminiTtsClient network failure: ${e.message}")
                     continuation.resumeWithException(
                         TtsSynthesisException(
-                            userMessage = "Network error reaching Gemini TTS. Check internet or switch to System TTS.",
+                            userMessage = "Couldn't reach Gemini right now. Check internet or continue on Edge.",
                             isNetworkIssue = true,
                             cause = e,
                         ),
@@ -512,14 +600,14 @@ object GeminiTtsClient {
         return when {
             code == 401 || code == 403 || (code == 400 && (lower.contains("api key") || lower.contains("api_key"))) -> {
                 TtsSynthesisException(
-                    userMessage = "Invalid or unauthorized Gemini API key (HTTP $code). Check TTS Settings.",
+                    userMessage = "Gemini API key was rejected. Check Engines & Voices.",
                     isApiKeyIssue = true,
                     httpStatusCode = code,
                 )
             }
             code == 404 -> {
                 TtsSynthesisException(
-                    userMessage = "Gemini model '$model' is unavailable on v1beta (HTTP 404).",
+                    userMessage = "${shortModelLabel(model)} is currently unavailable.",
                     httpStatusCode = code,
                 )
             }
@@ -530,11 +618,10 @@ object GeminiTtsClient {
                     lower.contains("quota exceeded for quota metric") ||
                     lower.contains("free_tier_requests")
                 val msg = if (isDaily) {
-                    val suffix = apiMsg.take(120).ifBlank { "quota exhausted" }
-                    "Daily quota reached (HTTP 429): $suffix"
+                    DAILY_LIMIT_NOTICE
                 } else {
-                    val suffix = apiMsg.take(120).ifBlank { "rate limit hit" }
-                    "Gemini rate limit (HTTP 429): $suffix"
+                    val waitSec = (((retryAfterMs ?: DEFAULT_429_COOLDOWN_MS) + 999L) / 1000L).coerceAtLeast(1L)
+                    "Gemini is catching its breath (${waitSec}s)…"
                 }
                 TtsSynthesisException(
                     userMessage = msg,
@@ -544,9 +631,9 @@ object GeminiTtsClient {
                 )
             }
             else -> {
-                val detail = apiMsg.ifBlank { "HTTP $code" }
+                val detail = apiMsg.ifBlank { "service error ($code)" }
                 TtsSynthesisException(
-                    userMessage = "HTTP $code: $detail",
+                    userMessage = "Gemini couldn't complete that clip: $detail",
                     httpStatusCode = code,
                     isNetworkIssue = code >= 500,
                 )
@@ -556,25 +643,26 @@ object GeminiTtsClient {
 
     private fun parseAudioResponse(responseBody: String): PcmAudio {
         if (responseBody.isBlank()) {
-            throw TtsSynthesisException("Empty response from Gemini TTS.")
+            throw TtsSynthesisException("Empty response from Gemini.")
         }
         val root = try {
             JSONObject(responseBody)
         } catch (e: Exception) {
-            throw TtsSynthesisException("Invalid JSON response from Gemini TTS.", cause = e)
+            throw TtsSynthesisException("Invalid response from Gemini.", cause = e)
         }
 
         val candidates = root.optJSONArray("candidates")
-            ?: throw TtsSynthesisException("Gemini TTS returned no audio candidates.")
+            ?: throw TtsSynthesisException("Gemini returned no audio candidates.")
         if (candidates.length() == 0) {
-            throw TtsSynthesisException("Gemini TTS returned no audio candidates.")
+            throw TtsSynthesisException("Gemini returned no audio candidates.")
         }
 
         val parts = candidates.optJSONObject(0)
             ?.optJSONObject("content")
             ?.optJSONArray("parts")
-            ?: throw TtsSynthesisException("Gemini TTS response missing audio parts.")
+            ?: throw TtsSynthesisException("Gemini response missing audio parts.")
 
+        val decodedParts = ArrayList<PcmAudio>()
         for (i in 0 until parts.length()) {
             val part = parts.optJSONObject(i) ?: continue
             val inlineData = part.optJSONObject("inlineData") ?: part.optJSONObject("inline_data")
@@ -584,11 +672,27 @@ object GeminiTtsClient {
                     val mimeType = inlineData.optString("mimeType")
                         .ifEmpty { inlineData.optString("mime_type") }
                     val rawBytes = Base64.decode(b64, Base64.DEFAULT)
-                    return PcmAudioDecoder.decodeWavOrPcm(rawBytes, mimeType)
+                    decodedParts.add(PcmAudioDecoder.decodeWavOrPcm(rawBytes, mimeType))
                 }
             }
         }
 
-        throw TtsSynthesisException("Gemini TTS response did not include playable audio.")
+        if (decodedParts.isEmpty()) {
+            throw TtsSynthesisException("Gemini response did not include playable audio.")
+        }
+        if (decodedParts.size == 1) {
+            return decodedParts.first()
+        }
+        val first = decodedParts.first()
+        val combined = ByteArrayOutputStream()
+        for (p in decodedParts) {
+            if (p.sampleRate == first.sampleRate && p.channelCount == first.channelCount) {
+                combined.write(p.pcmBytes)
+            }
+        }
+        return first.copy(pcmBytes = combined.toByteArray())
     }
+
+    const val DAILY_LIMIT_NOTICE =
+        "Daily Gemini limit reached (resets 1:30 PM IST) - continue on Edge?"
 }

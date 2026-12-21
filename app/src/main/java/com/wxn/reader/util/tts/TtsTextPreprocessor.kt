@@ -113,6 +113,7 @@ object TtsTextPreprocessor {
         context: Context,
         text: String,
         apiKeys: List<String>,
+        writeLog: Boolean = true,
     ): String {
         val trimmed = text.trim()
         if (trimmed.isEmpty() || apiKeys.isEmpty()) return text
@@ -123,7 +124,7 @@ object TtsTextPreprocessor {
         if (cacheFile.exists() && cacheFile.length() > 0L) {
             val cached = runCatching { cacheFile.readText(Charsets.UTF_8) }.getOrNull()
             if (!cached.isNullOrBlank()) {
-                saveLastPrepassLog(context, "CACHE HIT", trimmed, cached)
+                if (writeLog) saveLastPrepassLog(context, "CACHE HIT", trimmed, cached)
                 return cached
             }
         }
@@ -141,7 +142,7 @@ object TtsTextPreprocessor {
                 if (converted.isNotBlank()) {
                     runCatching { cacheFile.writeText(converted, Charsets.UTF_8) }
                     val status = if (attempt == 0) "FRESH API" else "FRESH API (RETRY)"
-                    saveLastPrepassLog(context, status, trimmed, converted)
+                    if (writeLog) saveLastPrepassLog(context, status, trimmed, converted)
                     return converted
                 }
             } catch (ce: CancellationException) {
@@ -153,7 +154,7 @@ object TtsTextPreprocessor {
 
         val errorMsg = lastError?.message ?: "Empty response"
         Logger.w("TtsTextPreprocessor: Devanagari pre-pass skipped ($errorMsg)")
-        saveLastPrepassLog(context, "FALLBACK (ERROR: $errorMsg)", trimmed, text)
+        if (writeLog) saveLastPrepassLog(context, "FALLBACK (ERROR: $errorMsg)", trimmed, text)
         return text
     }
 

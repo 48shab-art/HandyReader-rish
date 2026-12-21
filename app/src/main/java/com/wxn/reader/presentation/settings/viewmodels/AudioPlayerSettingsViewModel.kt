@@ -12,8 +12,12 @@ import com.wxn.base.bean.TtsFallbackPolicy
 import com.wxn.base.bean.TtsHighlightStyle
 import com.wxn.bookread.data.model.preference.TtsPreferences
 import com.wxn.bookread.data.source.local.TtsPreferencesUtil
+import com.wxn.reader.domain.model.TTSModelData
 import com.wxn.reader.domain.repository.BooksRepository
+import com.wxn.reader.domain.repository.TTSModelsRepository
 import com.wxn.reader.util.tts.EdgeVoiceOption
+import com.wxn.reader.util.tts.GeminiKeyHealth
+import com.wxn.reader.util.tts.GeminiModelCapacity
 import com.wxn.reader.util.tts.GeminiTtsCredentialStore
 import com.wxn.reader.util.tts.GeminiVoiceOption
 import com.wxn.reader.util.tts.PronunciationRule
@@ -51,6 +55,7 @@ class AudioPlayerSettingsViewModel @Inject constructor(
     private val offlineTtsRepository: OfflineTtsRepository,
     private val chunkCache: TtsChunkCache,
     private val booksRepository: BooksRepository,
+    private val ttsModelsRepository: TTSModelsRepository,
     private val voicePreviewPlayer: TtsVoicePreviewPlayer,
     application: Application,
 ) : AndroidViewModel(application) {
@@ -60,8 +65,13 @@ class AudioPlayerSettingsViewModel @Inject constructor(
 
     val geminiApiKey: StateFlow<String> = geminiCredentialStore.apiKeyFlow
     val geminiApiKeys: StateFlow<List<String>> = geminiCredentialStore.apiKeysFlow
-    val geminiKeyHealth: StateFlow<Map<String, com.wxn.reader.util.tts.GeminiKeyHealth>> =
+    val geminiKeyHealth: StateFlow<Map<String, GeminiKeyHealth>> =
         geminiCredentialStore.keyHealthFlow
+    val geminiBucketHealth: StateFlow<Map<Pair<String, String>, GeminiKeyHealth>> =
+        geminiCredentialStore.bucketHealthFlow
+    val geminiModelCapacity: StateFlow<Map<String, GeminiModelCapacity>> =
+        geminiCredentialStore.modelCapacityFlow
+    val activeLiveGeminiModel: StateFlow<String> = geminiCredentialStore.activeLiveModelFlow
 
     fun refreshGeminiKeyHealth() {
         geminiCredentialStore.refreshKeyHealth()
@@ -71,6 +81,11 @@ class AudioPlayerSettingsViewModel @Inject constructor(
     val playingPreviewVoiceId: StateFlow<String?> = voicePreviewPlayer.playingVoiceId
     val loadingPreviewVoiceId: StateFlow<String?> = voicePreviewPlayer.loadingVoiceId
     val previewError: StateFlow<String?> = voicePreviewPlayer.previewError
+    val availablePreviewKeys: StateFlow<Set<String>> = voicePreviewPlayer.availablePreviewKeys
+    val downloadedVoiceTags: StateFlow<Set<String>> = offlineTtsRepository.observeDownloadedVoiceTags(-1L)
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptySet())
+    val downloadedOfflineModels: StateFlow<List<TTSModelData>> = ttsModelsRepository.getDownloadedModels()
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
 
     val unpinnedCacheSizeBytes: StateFlow<Long> = offlineTtsRepository.observeUnpinnedCacheSizeBytes()
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), 0L)
@@ -135,6 +150,18 @@ class AudioPlayerSettingsViewModel @Inject constructor(
 
     fun toggleEdgeVoicePreview(voice: EdgeVoiceOption) {
         voicePreviewPlayer.toggleEdgePreview(voice)
+    }
+
+    fun toggleOfflineNeuralPreview(modelName: String, speakerId: Int) {
+        voicePreviewPlayer.toggleOfflineNeuralPreview("${modelName}_spk${speakerId}")
+    }
+
+    fun selectOfflineNeuralModel(modelName: String) {
+        updatePrefs { it.copy(selectedTTSModel = modelName, selectedSpeaker = 0) }
+    }
+
+    fun selectOfflineNeuralSpeaker(speakerId: Int) {
+        updatePrefs { it.copy(selectedSpeaker = speakerId) }
     }
 
     fun clearPreviewError() {

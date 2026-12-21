@@ -136,9 +136,14 @@ import com.wxn.reader.util.LanguageUtil
 import com.wxn.reader.util.DictionaryHelper
 import com.wxn.reader.util.EditorialCoverGenerator
 import com.wxn.reader.util.TranslatorHelper
+import com.wxn.reader.util.tts.BookVoiceMemory
 import com.wxn.reader.util.tts.EdgeVoiceOption
+import com.wxn.reader.util.tts.GeminiKeyHealth
+import com.wxn.reader.util.tts.GeminiModelCapacity
 import com.wxn.reader.util.tts.GeminiTtsCredentialStore
 import com.wxn.reader.util.tts.GeminiVoiceOption
+import com.wxn.reader.util.tts.PerBookVoiceStore
+import com.wxn.reader.util.tts.TtsChunkCache
 import com.wxn.reader.util.tts.TtsNavigator
 import com.wxn.reader.util.tts.TtsVoiceCatalog
 import com.wxn.reader.util.tts.TtsVoicePreviewPlayer
@@ -148,6 +153,10 @@ import com.wxn.reader.util.tts.offline.OfflineChapterDownloadState
 import com.wxn.reader.util.tts.offline.OfflineTtsDownloadManager
 import com.wxn.reader.util.tts.offline.OfflineTtsMode
 import com.wxn.reader.util.tts.offline.OfflineTtsRepository
+import com.wxn.reader.util.tts.offline.SavedChapterVoiceInfo
+import com.wxn.reader.util.tts.offline.ScopedChapterDownloadStatus
+import com.wxn.reader.util.tts.offline.TtsDownloadPriorityCoordinator
+import com.wxn.reader.util.tts.offline.VoicePoolIdentity
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -256,6 +265,7 @@ class MainReadViewModel @Inject constructor(
     private val offlineTtsDownloadManager: OfflineTtsDownloadManager,
     private val offlineTtsRepository: OfflineTtsRepository,
     private val ttsVoicePreviewPlayer: TtsVoicePreviewPlayer,
+    private val perBookVoiceStore: PerBookVoiceStore,
 
     private val translateRepository: TranslateRepository,
 
@@ -1097,10 +1107,15 @@ class MainReadViewModel @Inject constructor(
     val ttsPlayTimes: StateFlow<Float> = _ttsPlayTimes.asStateFlow()
 
     val geminiApiKey: StateFlow<String> = geminiTtsCredentialStore.apiKeyFlow
+    val geminiBucketHealth: StateFlow<Map<Pair<String, String>, GeminiKeyHealth>> =
+        geminiTtsCredentialStore.bucketHealthFlow
+    val geminiModelCapacity: StateFlow<Map<String, GeminiModelCapacity>> =
+        geminiTtsCredentialStore.modelCapacityFlow
     val regionalGeminiVoices: StateFlow<List<GeminiVoiceOption>> = TtsVoiceCatalog.regionalGeminiVoicesFlow
     val playingPreviewVoiceId: StateFlow<String?> = ttsVoicePreviewPlayer.playingVoiceId
     val loadingPreviewVoiceId: StateFlow<String?> = ttsVoicePreviewPlayer.loadingVoiceId
     val previewError: StateFlow<String?> = ttsVoicePreviewPlayer.previewError
+    val availablePreviewKeys: StateFlow<Set<String>> = ttsVoicePreviewPlayer.availablePreviewKeys
     val ttsState: StateFlow<TtsState> = pageController.ttsStateHolder.state
 
     data class TtsErrorBanner(
@@ -1210,6 +1225,7 @@ class MainReadViewModel @Inject constructor(
                     loadedBook
                 }
                 _book.value = theBook
+                restorePerBookVoiceMemory(theBook.id)
                 // CR-1 修复：此处不设 LOAD_SUCCESS。章节由 resetBook 回调异步加载，
                 // 过早设 LOAD_SUCCESS 会让封面 overlay 消失、暴露尚未就绪的 ReaderView → 空白屏闪现。
                 // LOAD_SUCCESS 统一由 resetBook 回调（成功）或此处 else/catch（失败）设置。
@@ -1516,6 +1532,9 @@ class MainReadViewModel @Inject constructor(
                 _ttsSpeed.value = pref.speed
                 _ttsLanguage.value = LanguageInfo.fromCode(pref.localeCode)
                 _ttsPrefs.value = pref
+                if (pref.ttsEngineType == TTSEngineType.OFFLINE_NEURAL_AI && _localTTSModels.value.isEmpty()) {
+                    loadLocalTtsModels()
+                }
             }
         }
 
@@ -4307,40 +4326,152 @@ class MainReadViewModel @Inject constructor(
         }
     }
 
-    private fun ttsPlay() {
+    private var voiceSwitchDebounceJob: Job? = null
+    private var savedVoicePillJob: Job? = null
+    private var perBookVoiceRestored = false
+
+    private fun restorePerBookVoiceMemory(bookId: Long) {
+        if (perBookVoiceRestored || bookId <= 0L) return
+        perBookVoiceRestored = true
+        val currentState = pageController.ttsStateHolder.state.value
+        if (currentState.ttsPlayerStatus.isPlaying && currentState.bookId > 0L && currentState.bookId != bookId) {
+            return
+        }
+        val memory = perBookVoiceStore.get(bookId) ?: return
+        viewModelScope.launchIO {
+            val prefs = ttsPreferencesUtil.ttsPreferencesFlow.firstOrNull() ?: return@launchIO
+            val updated = prefs.copy(
+                ttsEngineType = memory.engineType,
+                geminiModel = memory.geminiModel.ifBlank { prefs.geminiModel },
+                geminiVoice = memory.geminiVoice.ifBlank { prefs.geminiVoice },
+                edgeVoice = memory.edgeVoice.ifBlank { prefs.edgeVoice },
+                selectedTTSModel = memory.offlineModelName.ifBlank { prefs.selectedTTSModel },
+                selectedSpeaker = if (memory.offlineModelName.isNotBlank()) memory.offlineSpeakerId else prefs.selectedSpeaker,
+            )
+            if (updated != prefs) {
+                ttsPreferencesUtil.updatePreferences(updated)
+            }
+        }
+    }
+
+    private fun persistPerBookVoiceMemory(prefs: TtsPreferences) {
+        val bookId = _book.value?.id ?: _currentBookId.value ?: return
+        if (bookId <= 0L) return
+        perBookVoiceStore.save(
+            BookVoiceMemory(
+                bookId = bookId,
+                engineType = prefs.ttsEngineType,
+                geminiModel = prefs.geminiModel,
+                geminiVoice = prefs.geminiVoice,
+                edgeVoice = prefs.edgeVoice,
+                offlineModelName = prefs.selectedTTSModel.orEmpty(),
+                offlineSpeakerId = prefs.selectedSpeaker,
+            )
+        )
+    }
+
+    private fun identityFor(prefs: TtsPreferences, engine: TTSEngineType = prefs.ttsEngineType): VoicePoolIdentity {
+        return when (engine) {
+            TTSEngineType.GEMINI -> VoicePoolIdentity(
+                engine = TTSEngineType.GEMINI.name,
+                model = prefs.geminiModel.ifBlank { TtsPreferences.DEFAULT_GEMINI_MODEL },
+                voice = prefs.geminiVoice.ifBlank { TtsPreferences.DEFAULT_GEMINI_VOICE },
+                displayLabel = prefs.geminiVoice.ifBlank { TtsPreferences.DEFAULT_GEMINI_VOICE },
+            )
+            TTSEngineType.OFFLINE_NEURAL_AI -> {
+                val model = prefs.selectedTTSModel.orEmpty().ifBlank { "default" }
+                VoicePoolIdentity(
+                    engine = TTSEngineType.OFFLINE_NEURAL_AI.name,
+                    model = model,
+                    voice = "spk${prefs.selectedSpeaker}",
+                    displayLabel = model,
+                )
+            }
+            TTSEngineType.EDGE_TTS,
+            TTSEngineType.SYSTEM -> {
+                val v = prefs.edgeVoice.ifBlank { TtsPreferences.DEFAULT_EDGE_VOICE }
+                VoicePoolIdentity(
+                    engine = TTSEngineType.EDGE_TTS.name,
+                    model = "default",
+                    voice = v,
+                    displayLabel = TtsVoiceCatalog.edgeVoiceByShortName(v)?.shortDisplayLabel ?: v,
+                )
+            }
+        }
+    }
+
+    private fun ttsPlay(forceActiveVoice: Boolean = false) {
         setTtsPanelStatus(TtsPlayerPanelStatus.PanelShowPlayer) //显示TtsPlayer面板
         _showMenu.value = false  //隐藏其他菜单
         _ttsErrorBanner.value = null
+        savedVoicePillJob?.cancel()
+        pageController.ttsStateHolder.showSavedVoicePill(null, null)
 
-        val currentEngine = _ttsPrefs.value?.ttsEngineType ?: TTSEngineType.SYSTEM
+        val currentPrefs = _ttsPrefs.value
+        val currentEngine = currentPrefs?.ttsEngineType ?: TTSEngineType.EDGE_TTS
         val activeBookId = _book.value?.id ?: _currentBookId.value ?: 0L
         val activeChapterIdx = pageController.durChapterIndex
-        val isOfflineDownloaded = activeBookId > 0L &&
-            offlineTtsDownloadManager.isChapterDownloaded(
-                bookId = activeBookId,
-                chapterIndex = activeChapterIdx,
-                engine = currentEngine.name,
-            )
-        if (currentEngine == TTSEngineType.GEMINI &&
-            geminiTtsCredentialStore.getApiKey().isBlank() &&
-            !isOfflineDownloaded
-        ) {
-            _ttsPlayStatus.value = TtsPlaybackStatus.PAUSED
-            _ttsErrorBanner.value = TtsErrorBanner(
-                message = context.getString(R.string.tts_error_gemini_api_key_missing),
-                isApiKeyMissing = true,
-            )
-            return
+
+        // "Play Downloaded First": when active voice has 0% on disk and another voice is downloaded
+        // for this chapter, play the saved voice from disk immediately (0 API tickets).
+        val savedFallbackVoice: SavedChapterVoiceInfo? = if (!forceActiveVoice && activeBookId > 0L && currentPrefs != null) {
+            val activeIdentity = identityFor(currentPrefs)
+            val activeStatus = offlineTtsDownloadManager.getChapterStatus(activeBookId, activeChapterIdx, activeIdentity)
+            val hasActiveCache = activeStatus is OfflineChapterDownloadState.Downloaded ||
+                activeStatus is OfflineChapterDownloadState.Partial
+            if (!hasActiveCache) {
+                offlineTtsDownloadManager.findPlayableSavedVoiceForChapter(
+                    bookId = activeBookId,
+                    chapterIndex = activeChapterIdx,
+                    exclude = activeIdentity,
+                )
+            } else {
+                null
+            }
+        } else {
+            null
         }
 
-        Logger.i("MainReadViewModel::ttsPlay")
+        if (savedFallbackVoice == null && currentEngine == TTSEngineType.GEMINI &&
+            geminiTtsCredentialStore.getApiKey().isBlank()
+        ) {
+            val isOfflineDownloaded = activeBookId > 0L && currentPrefs != null &&
+                offlineTtsDownloadManager.isChapterDownloaded(
+                    bookId = activeBookId,
+                    chapterIndex = activeChapterIdx,
+                    engine = TTSEngineType.GEMINI.name,
+                    voice = currentPrefs.geminiVoice,
+                    model = currentPrefs.geminiModel,
+                )
+            if (!isOfflineDownloaded) {
+                _ttsPlayStatus.value = TtsPlaybackStatus.PAUSED
+                _ttsErrorBanner.value = TtsErrorBanner(
+                    message = context.getString(R.string.tts_error_gemini_api_key_missing),
+                    isApiKeyMissing = true,
+                )
+                return
+            }
+        }
+
+        Logger.i("MainReadViewModel::ttsPlay (savedFallback=${savedFallbackVoice?.displayName})")
         _ttsPlayStatus.value = TtsPlaybackStatus.PENDING_PLAYING
         pageController.startTtsService()
         viewModelScope.launchIO {
             _book.value?.let { book ->
                 pageController.setTtsBookInfo(book)
             }
-            val ttsConfig = getTtsConfig()
+            val ttsConfig = getTtsConfig(overrideSaved = savedFallbackVoice)
+            if (savedFallbackVoice != null && currentPrefs != null) {
+                val activeLabel = identityFor(currentPrefs).displayLabel
+                pageController.ttsStateHolder.showSavedVoicePill(
+                    savedLabel = savedFallbackVoice.displayName,
+                    targetLabel = activeLabel,
+                )
+                savedVoicePillJob = viewModelScope.launch {
+                    delay(4000L)
+                    pageController.ttsStateHolder.showSavedVoicePill(null, null)
+                }
+            }
 
             //防止定时器,暂停/或者修改其他配置时被重置了
             val currentPlayTime = _ttsPlayTimes.value
@@ -4408,10 +4539,14 @@ class MainReadViewModel @Inject constructor(
         _showTimerExpired.value = true
     }
 
-    private suspend fun getTtsConfig(): TtsConfig {
+    private suspend fun getTtsConfig(overrideSaved: SavedChapterVoiceInfo? = null): TtsConfig {
         val ttsPref = ttsPreferencesUtil.ttsPreferencesFlow.firstOrNull()
 
-        val ttsEngineType = ttsPref?.ttsEngineType ?: TTSEngineType.SYSTEM
+        val ttsEngineType = if (overrideSaved != null) {
+            TTSEngineType.fromString(overrideSaved.engine)
+        } else {
+            ttsPref?.ttsEngineType ?: TTSEngineType.EDGE_TTS
+        }
         val engineType = ttsEngineType.engineCode
 
         var speed = ttsPref?.speed ?: 1.0f
@@ -4434,8 +4569,16 @@ class MainReadViewModel @Inject constructor(
             }
         }
 
-        val engineModel = ttsPref?.selectedTTSModel.orEmpty()
-        val speaker = ttsPref?.selectedSpeaker
+        val engineModel = if (overrideSaved != null && ttsEngineType == TTSEngineType.OFFLINE_NEURAL_AI) {
+            overrideSaved.model
+        } else {
+            ttsPref?.selectedTTSModel.orEmpty()
+        }
+        val speaker = if (overrideSaved != null && ttsEngineType == TTSEngineType.OFFLINE_NEURAL_AI) {
+            overrideSaved.voice.removePrefix("spk").toIntOrNull() ?: 0
+        } else {
+            ttsPref?.selectedSpeaker
+        }
 
         var modelType = ""
         var modelLocale = ""
@@ -4520,16 +4663,28 @@ class MainReadViewModel @Inject constructor(
             pitch = pitch,
             language = if (engineType == 1 && engineModel.isNotEmpty()) modelLocale else lang,
             geminiApiKey = geminiTtsCredentialStore.getApiKey(),
-            geminiModel = ttsPref?.geminiModel ?: TtsPreferences.DEFAULT_GEMINI_MODEL,
-            geminiVoice = ttsPref?.geminiVoice ?: TtsPreferences.DEFAULT_GEMINI_VOICE,
+            geminiModel = if (overrideSaved != null && ttsEngineType == TTSEngineType.GEMINI) {
+                overrideSaved.model.ifBlank { TtsPreferences.DEFAULT_GEMINI_MODEL }
+            } else {
+                ttsPref?.geminiModel ?: TtsPreferences.DEFAULT_GEMINI_MODEL
+            },
+            geminiVoice = if (overrideSaved != null && ttsEngineType == TTSEngineType.GEMINI) {
+                overrideSaved.voice.ifBlank { TtsPreferences.DEFAULT_GEMINI_VOICE }
+            } else {
+                ttsPref?.geminiVoice ?: TtsPreferences.DEFAULT_GEMINI_VOICE
+            },
             geminiStylePrompt = ttsPref?.geminiStylePrompt.orEmpty(),
-            edgeVoice = ttsPref?.edgeVoice ?: TtsPreferences.DEFAULT_EDGE_VOICE,
+            edgeVoice = if (overrideSaved != null && ttsEngineType == TTSEngineType.EDGE_TTS) {
+                overrideSaved.voice.ifBlank { TtsPreferences.DEFAULT_EDGE_VOICE }
+            } else {
+                ttsPref?.edgeVoice ?: TtsPreferences.DEFAULT_EDGE_VOICE
+            },
             bookId = _book.value?.id ?: 0L,
             fallbackPolicy = ttsPref?.fallbackPolicy ?: TtsFallbackPolicy.AUTO_SWITCH_EDGE,
-            dualVoiceHindiDialogue = ttsPref?.dualVoiceHindiDialogue ?: false,
+            dualVoiceHindiDialogue = if (ttsEngineType == TTSEngineType.GEMINI) false else (ttsPref?.dualVoiceHindiDialogue ?: false),
             hindiDialogueVoice = ttsPref?.hindiDialogueVoice ?: TtsPreferences.DEFAULT_HINDI_VOICE,
             geminiApiKeys = geminiTtsCredentialStore.getApiKeys(),
-            devanagariHinglishAudio = ttsPref?.devanagariHinglishAudio ?: false,
+            devanagariHinglishAudio = ttsPref?.devanagariHinglishAudio ?: true,
             customPronunciationsJson = ttsPref?.customPronunciationsJson.orEmpty(),
             audioPoolMaxMb = ttsPref?.audioPoolMaxMb ?: TtsPreferences.DEFAULT_AUDIO_POOL_MAX_MB,
             highlightSyncOffsetMs = kotlin.math.round((ttsPref?.highlightSyncOffsetSec ?: 0.0f) * 1000f).toLong(),
@@ -4653,7 +4808,7 @@ class MainReadViewModel @Inject constructor(
         val clamped = progress.coerceIn(0f, 1f)
         seekDebounceJob?.cancel()
         seekDebounceJob = viewModelScope.launch {
-            delay(400L)
+            delay(500L)
             pageController.seekToProgress(clamped)
         }
     }
@@ -4689,9 +4844,70 @@ class MainReadViewModel @Inject constructor(
         return offlineTtsDownloadManager.observeBookStatus(bookId)
     }
 
+    @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
+    fun observeScopedOfflineChapterStatuses(): Flow<Map<Int, ScopedChapterDownloadStatus>> {
+        return combine(
+            combine(_book, _currentBookId) { b, id -> b?.id ?: id },
+            ttsPrefs.filterNotNull(),
+        ) { bookId, prefs ->
+            bookId to prefs
+        }.flatMapLatest { (bookId, prefs) ->
+            if (bookId == null || bookId <= 0L) {
+                kotlinx.coroutines.flow.flowOf(emptyMap())
+            } else {
+                offlineTtsDownloadManager.observeBookScopedStatus(
+                    bookId = bookId,
+                    activeIdentity = identityFor(prefs),
+                    geminiIdentity = identityFor(prefs, TTSEngineType.GEMINI),
+                    edgeIdentity = identityFor(prefs, TTSEngineType.EDGE_TTS),
+                    offlineIdentity = identityFor(prefs, TTSEngineType.OFFLINE_NEURAL_AI),
+                )
+            }
+        }
+    }
+
+    @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
+    fun observeDownloadedVoiceTags(): Flow<Set<String>> {
+        return combine(_book, _currentBookId) { b, id -> b?.id ?: id }
+            .flatMapLatest { bookId ->
+                offlineTtsDownloadManager.observeDownloadedVoiceTags(bookId ?: -1L)
+            }
+    }
+
+    fun switchToActiveVoiceFromSaved() {
+        savedVoicePillJob?.cancel()
+        pageController.ttsStateHolder.showSavedVoicePill(null, null)
+        pageController.pauseTtsPlaying()
+        ttsPlay(forceActiveVoice = true)
+    }
+
+    fun switchToEdgeFromGeminiLimit() {
+        pageController.ttsStateHolder.setDailyGeminiLimitReached(false)
+        pageController.ttsStateHolder.clearNotice()
+        updateTTSEngineType(TTSEngineType.EDGE_TTS)
+    }
+
     fun downloadOfflineChapter(chapterIndex: Int, mode: OfflineTtsMode) {
         val bookId = _book.value?.id ?: _currentBookId.value ?: return
-        offlineTtsDownloadManager.downloadChapter(bookId, chapterIndex, mode)
+        val prefs = _ttsPrefs.value
+        val targetFolderName = if (prefs != null) {
+            val engine = when (mode) {
+                OfflineTtsMode.HIGH_QUALITY_GEMINI -> TTSEngineType.GEMINI
+                OfflineTtsMode.FAST_EDGE -> TTSEngineType.EDGE_TTS
+                OfflineTtsMode.OFFLINE_NEURAL_AI -> TTSEngineType.OFFLINE_NEURAL_AI
+            }
+            val id = identityFor(prefs, engine)
+            TtsChunkCache.poolFolderName(id.engine, id.model, id.voice)
+        } else {
+            "default"
+        }
+        offlineTtsDownloadManager.downloadChapter(
+            bookId = bookId,
+            chapterIndex = chapterIndex,
+            mode = mode,
+            priority = TtsDownloadPriorityCoordinator.PRIORITY_1_NEXT_CHAPTER_UP,
+            targetFolderName = targetFolderName,
+        )
     }
 
     fun cancelOfflineChapterDownload(chapterIndex: Int) {
@@ -4701,7 +4917,19 @@ class MainReadViewModel @Inject constructor(
 
     fun deleteOfflineChapter(chapterIndex: Int) {
         val bookId = _book.value?.id ?: _currentBookId.value ?: return
-        offlineTtsDownloadManager.deleteChapter(bookId, chapterIndex)
+        val prefs = _ttsPrefs.value
+        if (prefs != null) {
+            val id = identityFor(prefs)
+            offlineTtsDownloadManager.deleteChapter(
+                bookId = bookId,
+                chapterIndex = chapterIndex,
+                engine = id.engine,
+                voice = id.voice,
+                model = id.model,
+            )
+        } else {
+            offlineTtsDownloadManager.deleteChapter(bookId, chapterIndex)
+        }
     }
 
     fun rebuildOfflineChapter(chapterIndex: Int) {
@@ -4843,51 +5071,78 @@ class MainReadViewModel @Inject constructor(
         ttsVoicePreviewPlayer.toggleEdgePreview(voice)
     }
 
+    fun toggleOfflineNeuralPreview(modelName: String, speakerId: Int) {
+        ttsVoicePreviewPlayer.toggleOfflineNeuralPreview("${modelName}_spk${speakerId}")
+    }
+
     fun clearVoicePreviewError() {
         ttsVoicePreviewPlayer.clearError()
     }
 
-    private fun restartPlaybackInNewVoiceIfPlaying(wasPlaying: Boolean) {
+    private fun restartPlaybackInNewVoiceIfPlaying(wasPlaying: Boolean, debounced: Boolean = false) {
         pageController.ttsStateHolder.updateEngineInitState(TtsEngineStatus.IDLE)
-        if (wasPlaying) {
+        if (!wasPlaying) return
+        if (!debounced) {
+            voiceSwitchDebounceJob?.cancel()
             pageController.pauseTtsPlaying()
-            ttsPlay()
+            ttsPlay(forceActiveVoice = true)
+            return
+        }
+        voiceSwitchDebounceJob?.cancel()
+        voiceSwitchDebounceJob = viewModelScope.launch {
+            delay(1200L)
+            pageController.pauseTtsPlaying()
+            ttsPlay(forceActiveVoice = true)
         }
     }
 
     fun updateGeminiModel(model: String) {
         viewModelScope.launchIO {
             val prefs = _ttsPrefs.value ?: return@launchIO
-            val wasPlaying = _ttsPlayStatus.value.isPlaying || _ttsPlayStatus.value == TtsPlaybackStatus.PENDING_PLAYING
-            ttsPreferencesUtil.updatePreferences(prefs.copy(geminiModel = model))
-            restartPlaybackInNewVoiceIfPlaying(wasPlaying)
+            val wasPlaying = _ttsPlayStatus.value.isPlaying ||
+                _ttsPlayStatus.value == TtsPlaybackStatus.PENDING_PLAYING ||
+                voiceSwitchDebounceJob?.isActive == true
+            val updated = prefs.copy(geminiModel = model)
+            ttsPreferencesUtil.updatePreferences(updated)
+            persistPerBookVoiceMemory(updated)
+            restartPlaybackInNewVoiceIfPlaying(wasPlaying, debounced = true)
         }
     }
 
     fun updateGeminiVoice(voice: String) {
         viewModelScope.launchIO {
             val prefs = _ttsPrefs.value ?: return@launchIO
-            val wasPlaying = _ttsPlayStatus.value.isPlaying || _ttsPlayStatus.value == TtsPlaybackStatus.PENDING_PLAYING
-            ttsPreferencesUtil.updatePreferences(prefs.copy(geminiVoice = voice))
-            restartPlaybackInNewVoiceIfPlaying(wasPlaying)
+            val wasPlaying = _ttsPlayStatus.value.isPlaying ||
+                _ttsPlayStatus.value == TtsPlaybackStatus.PENDING_PLAYING ||
+                voiceSwitchDebounceJob?.isActive == true
+            val updated = prefs.copy(geminiVoice = voice)
+            ttsPreferencesUtil.updatePreferences(updated)
+            persistPerBookVoiceMemory(updated)
+            restartPlaybackInNewVoiceIfPlaying(wasPlaying, debounced = true)
         }
     }
 
     fun updateGeminiStylePrompt(prompt: String) {
         viewModelScope.launchIO {
             val prefs = _ttsPrefs.value ?: return@launchIO
-            val wasPlaying = _ttsPlayStatus.value.isPlaying || _ttsPlayStatus.value == TtsPlaybackStatus.PENDING_PLAYING
+            val wasPlaying = _ttsPlayStatus.value.isPlaying ||
+                _ttsPlayStatus.value == TtsPlaybackStatus.PENDING_PLAYING ||
+                voiceSwitchDebounceJob?.isActive == true
             ttsPreferencesUtil.updatePreferences(prefs.copy(geminiStylePrompt = prompt))
-            restartPlaybackInNewVoiceIfPlaying(wasPlaying)
+            restartPlaybackInNewVoiceIfPlaying(wasPlaying, debounced = true)
         }
     }
 
     fun updateEdgeVoice(voiceShortName: String) {
         viewModelScope.launchIO {
             val prefs = _ttsPrefs.value ?: return@launchIO
-            val wasPlaying = _ttsPlayStatus.value.isPlaying || _ttsPlayStatus.value == TtsPlaybackStatus.PENDING_PLAYING
-            ttsPreferencesUtil.updatePreferences(prefs.copy(edgeVoice = voiceShortName))
-            restartPlaybackInNewVoiceIfPlaying(wasPlaying)
+            val wasPlaying = _ttsPlayStatus.value.isPlaying ||
+                _ttsPlayStatus.value == TtsPlaybackStatus.PENDING_PLAYING ||
+                voiceSwitchDebounceJob?.isActive == true
+            val updated = prefs.copy(edgeVoice = voiceShortName)
+            ttsPreferencesUtil.updatePreferences(updated)
+            persistPerBookVoiceMemory(updated)
+            restartPlaybackInNewVoiceIfPlaying(wasPlaying, debounced = true)
         }
     }
 
@@ -4937,28 +5192,24 @@ class MainReadViewModel @Inject constructor(
         viewModelScope.launch {
             val ttsPrefs = _ttsPrefs.value ?: return@launch
             _ttsErrorBanner.value = null
-            // Clear model selection when switching away from Sherpa offline AI
-            val (newModel, newSpeaker) = if (engineType != TTSEngineType.OFFLINE_NEURAL_AI) {
-                null to 0
-            } else {
-                ttsPrefs.selectedTTSModel to ttsPrefs.selectedSpeaker
-            }
-
-            ttsPreferencesUtil.updatePreferences(
-                ttsPrefs.copy(
-                    ttsEngineType = engineType,
-                    selectedTTSModel = newModel,
-                    selectedSpeaker = newSpeaker,
-                    isFirstAiTtsSelection = if (engineType == TTSEngineType.OFFLINE_NEURAL_AI) false else ttsPrefs.isFirstAiTtsSelection
-                )
+            // Keep selectedTTSModel and selectedSpeaker persisted so Offline Neural voices remain
+            // remembered across engine switches.
+            val updated = ttsPrefs.copy(
+                ttsEngineType = engineType,
+                isFirstAiTtsSelection = if (engineType == TTSEngineType.OFFLINE_NEURAL_AI) false else ttsPrefs.isFirstAiTtsSelection
             )
+            ttsPreferencesUtil.updatePreferences(updated)
+            persistPerBookVoiceMemory(updated)
+            pageController.ttsStateHolder.setDailyGeminiLimitReached(false)
 
-            if (engineType != TTSEngineType.OFFLINE_NEURAL_AI) {
-                _currentSpeakers.value = emptyList<Speaker>()
-                _localTTSModels.value = emptyList<TTSModelData>()
+            if (engineType == TTSEngineType.OFFLINE_NEURAL_AI) {
+                loadLocalTtsModels()
+                loadLocalTtsSpeakers()
             }
 
-            val wasPlaying = _ttsPlayStatus.value.isPlaying || _ttsPlayStatus.value == TtsPlaybackStatus.PENDING_PLAYING
+            val wasPlaying = _ttsPlayStatus.value.isPlaying ||
+                _ttsPlayStatus.value == TtsPlaybackStatus.PENDING_PLAYING ||
+                voiceSwitchDebounceJob?.isActive == true
             if (wasPlaying) {
                 pauseTtsPlaying()
             } else {
@@ -4966,7 +5217,7 @@ class MainReadViewModel @Inject constructor(
             }
 
             //更改引擎,则需要重新初始化引擎并立即以新引擎从当前段落续播
-            restartPlaybackInNewVoiceIfPlaying(wasPlaying)
+            restartPlaybackInNewVoiceIfPlaying(wasPlaying, debounced = true)
         }
     }
 
@@ -5009,19 +5260,21 @@ class MainReadViewModel @Inject constructor(
         }
     }
 
-    fun selectTtsModel(model: TTSModelData, onCompleteed: () -> Unit) {
+    fun selectTtsModel(model: TTSModelData, onCompleteed: () -> Unit = {}) {
         Logger.i("MainReadViewModel:selectTtsModel:${model.name}")
         viewModelScope.launchIO {
             val ttsPrefs = _ttsPrefs.value ?: return@launchIO
-            val wasPlaying = _ttsPlayStatus.value.isPlaying || _ttsPlayStatus.value == TtsPlaybackStatus.PENDING_PLAYING
-            ttsPreferencesUtil.updatePreferences(
-                ttsPrefs.copy(
-                    selectedTTSModel = model.name,
-                    selectedSpeaker = 0
-                )
+            val wasPlaying = _ttsPlayStatus.value.isPlaying ||
+                _ttsPlayStatus.value == TtsPlaybackStatus.PENDING_PLAYING ||
+                voiceSwitchDebounceJob?.isActive == true
+            val updated = ttsPrefs.copy(
+                selectedTTSModel = model.name,
+                selectedSpeaker = 0
             )
+            ttsPreferencesUtil.updatePreferences(updated)
+            persistPerBookVoiceMemory(updated)
             _currentSpeakers.value = model.speakers
-            restartPlaybackInNewVoiceIfPlaying(wasPlaying)
+            restartPlaybackInNewVoiceIfPlaying(wasPlaying, debounced = true)
 
             withContext(Dispatchers.Main) {
                 onCompleteed.invoke()
@@ -5047,13 +5300,15 @@ class MainReadViewModel @Inject constructor(
     fun selectSpeaker(speakerId: Int) {
         viewModelScope.launchIO {
             val ttsPrefs = _ttsPrefs.value ?: return@launchIO
-            val wasPlaying = _ttsPlayStatus.value.isPlaying || _ttsPlayStatus.value == TtsPlaybackStatus.PENDING_PLAYING
-            ttsPreferencesUtil.updatePreferences(
-                ttsPrefs.copy(
-                    selectedSpeaker = speakerId
-                )
+            val wasPlaying = _ttsPlayStatus.value.isPlaying ||
+                _ttsPlayStatus.value == TtsPlaybackStatus.PENDING_PLAYING ||
+                voiceSwitchDebounceJob?.isActive == true
+            val updated = ttsPrefs.copy(
+                selectedSpeaker = speakerId
             )
-            restartPlaybackInNewVoiceIfPlaying(wasPlaying)
+            ttsPreferencesUtil.updatePreferences(updated)
+            persistPerBookVoiceMemory(updated)
+            restartPlaybackInNewVoiceIfPlaying(wasPlaying, debounced = true)
         }
     }
 

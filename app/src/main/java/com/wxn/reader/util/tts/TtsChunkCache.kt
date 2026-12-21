@@ -22,9 +22,10 @@ data class CachedChunkAudio(
 )
 
 /**
- * ViTune-style unified audio pool cache under `filesDir/audio_pool/{bookId}/{chapterId}/{engine}_{voice}/`
+ * Unified audio pool cache under `filesDir/audio_pool/{bookId}/{chapterId}/{engine}_{model}_{voice}/`
  * using deterministic paragraph-locked chunk slots (`seg_000.wav`, `seg_001.wav`, ...) and `manifest.json`.
- * Unpinned live-cached chapters obey the configurable LRU storage limit; pinned chapters are preserved.
+ * Unpinned live-cached chapters obey the configurable LRU storage limit; pinned chapters and
+ * `filesDir/voice_previews/` are preserved.
  */
 @Singleton
 class TtsChunkCache @Inject constructor(
@@ -36,10 +37,12 @@ class TtsChunkCache @Inject constructor(
         val chapterIndex: Int,
         val chunkIndex: Int,
         val engine: String,
+        val model: String = "default",
         val voice: String,
         val dualVoiceEnabled: Boolean = false,
         val primaryVoice: String = voice,
         val secondaryVoice: String = "",
+        val contentHash: String = "",
     )
 
     val rootDir: File by lazy {
@@ -56,13 +59,28 @@ class TtsChunkCache @Inject constructor(
     }
 
     fun poolDirFor(key: CacheKey): File {
-        return poolDirFor(rootDir, key.bookId, key.chapterIndex, key.engine, key.voice)
+        return poolDirFor(rootDir, key.bookId, key.chapterIndex, key.engine, key.model, key.voice)
     }
 
     fun get(key: CacheKey): CachedChunkAudio? {
-        val wavFile = wavFileFor(key)
-        val metaFile = metaFileFor(key)
+        val dir = resolveExistingDir(key) ?: return null
+        val wavFile = File(dir, slotFileName(key.chunkIndex))
+        val metaFile = File(dir, slotMetaFileName(key.chunkIndex))
         if (!wavFile.exists() || wavFile.length() <= 44L) return null
+
+        // If a contentHash is supplied on an unpinned live chunk, ensure it matches the same text slice
+        if (key.contentHash.isNotEmpty()) {
+            val manifestFile = File(dir, MANIFEST_FILE_NAME)
+            if (manifestFile.exists()) {
+                val manifest = runCatching {
+                    OfflineChapterManifest.fromJsonString(manifestFile.readText(Charsets.UTF_8))
+                }.getOrNull()
+                val mc = manifest?.chunks?.firstOrNull { it.chunkIndex == key.chunkIndex }
+                if (mc != null && mc.contentHash.isNotEmpty() && mc.contentHash != key.contentHash) {
+                    return null
+                }
+            }
+        }
 
         return try {
             val audio = readWavFile(wavFile) ?: return null
@@ -70,7 +88,7 @@ class TtsChunkCache @Inject constructor(
             val now = System.currentTimeMillis()
             wavFile.setLastModified(now)
             if (metaFile.exists()) metaFile.setLastModified(now)
-            poolDirFor(key).setLastModified(now)
+            dir.setLastModified(now)
             CachedChunkAudio(audio = audio, boundaries = boundaries)
         } catch (t: Throwable) {
             Logger.w("TtsChunkCache: failed reading chunk ${key.chunkIndex}: ${t.message}")
@@ -79,8 +97,15 @@ class TtsChunkCache @Inject constructor(
     }
 
     fun contains(key: CacheKey): Boolean {
-        val wavFile = wavFileFor(key)
+        val dir = resolveExistingDir(key) ?: return false
+        val wavFile = File(dir, slotFileName(key.chunkIndex))
         return wavFile.exists() && wavFile.length() > 44L
+    }
+
+    private fun resolveExistingDir(key: CacheKey): File? {
+        val canonical = poolDirFor(rootDir, key.bookId, key.chapterIndex, key.engine, key.model, key.voice)
+        if (canonical.exists()) return canonical
+        return null
     }
 
     fun put(
@@ -96,7 +121,7 @@ class TtsChunkCache @Inject constructor(
             try {
                 val dir = poolDirFor(key)
                 dir.mkdirs()
-                val wavFile = wavFileFor(key)
+                val wavFile = File(dir, slotFileName(key.chunkIndex))
                 val tmpWav = File(dir, "${wavFile.name}.tmp")
                 writeWavFile(tmpWav, audio)
                 if (wavFile.exists()) wavFile.delete()
@@ -105,7 +130,7 @@ class TtsChunkCache @Inject constructor(
                     tmpWav.delete()
                 }
 
-                val metaFile = metaFileFor(key)
+                val metaFile = File(dir, slotMetaFileName(key.chunkIndex))
                 if (boundaries.isNotEmpty()) {
                     val tmpMeta = File(dir, "${metaFile.name}.tmp")
                     writeBoundaries(tmpMeta, boundaries)
@@ -151,14 +176,6 @@ class TtsChunkCache @Inject constructor(
             File(rootDir, "$bookId").deleteRecursively()
         }
         poolUpdateListener?.invoke()
-    }
-
-    private fun wavFileFor(key: CacheKey): File {
-        return File(poolDirFor(key), slotFileName(key.chunkIndex))
-    }
-
-    private fun metaFileFor(key: CacheKey): File {
-        return File(poolDirFor(key), slotMetaFileName(key.chunkIndex))
     }
 
     private fun updateManifestForLiveChunkLocked(
@@ -209,6 +226,7 @@ class TtsChunkCache @Inject constructor(
             firstParagraphIndex = chunk?.firstParagraphIndex ?: 0,
             lastParagraphIndex = chunk?.lastParagraphIndex ?: 0,
             textLength = chunk?.text?.length ?: 0,
+            contentHash = chunk?.contentHash ?: key.contentHash,
             wordTimings = wordTimings,
             sentenceTimings = sentenceTimings,
         )).sortedBy { it.chunkIndex }
@@ -238,7 +256,7 @@ class TtsChunkCache @Inject constructor(
             chapterTitle = existing?.chapterTitle.orEmpty(),
             mode = mode,
             engine = key.engine,
-            model = existing?.model.orEmpty(),
+            model = key.model.ifBlank { existing?.model.orEmpty() },
             voice = key.voice,
             sampleRate = safeRate,
             channelCount = safeChannels,
@@ -346,7 +364,7 @@ class TtsChunkCache @Inject constructor(
         fun sanitizeSegment(raw: String): String {
             return raw.ifBlank { "default" }
                 .replace(Regex("[^a-zA-Z0-9._-]"), "_")
-                .take(160)
+                .take(120)
         }
 
         fun voiceKeyForDualVoice(
@@ -369,16 +387,21 @@ class TtsChunkCache @Inject constructor(
             return String.format(Locale.US, "seg_%03d.meta.json", chunkIndex.coerceAtLeast(0))
         }
 
+        fun poolFolderName(engine: String, model: String, voice: String): String {
+            return "${sanitizeSegment(engine)}_${sanitizeSegment(model)}_${sanitizeSegment(voice)}"
+        }
+
         fun poolDirFor(
             rootDir: File,
             bookId: Long,
             chapterIndex: Int,
             engine: String,
+            model: String,
             voice: String,
         ): File {
             return File(
                 File(File(rootDir, "$bookId"), "$chapterIndex"),
-                "${sanitizeSegment(engine)}_${sanitizeSegment(voice)}",
+                poolFolderName(engine, model, voice),
             )
         }
 

@@ -78,6 +78,11 @@ class TtsStateHolder @Inject constructor(
                         engineModel = preferences.selectedTTSModel.orEmpty(),
                         modelSpeaker = preferences.selectedSpeaker,
                         geminiModel = preferences.geminiModel,
+                        activeGeminiModel = if (!current.ttsPlayerStatus.isPlaying) {
+                            preferences.geminiModel
+                        } else {
+                            current.activeGeminiModel
+                        },
                         geminiVoice = preferences.geminiVoice,
                         geminiStylePrompt = preferences.geminiStylePrompt,
                         edgeVoice = preferences.edgeVoice,
@@ -167,6 +172,10 @@ class TtsStateHolder @Inject constructor(
                 bookUri = null,
                 error = null,
                 nonBlockingNotice = null,
+                isDailyGeminiLimitReached = false,
+                playingSavedVoiceLabel = null,
+                activeTargetVoiceLabel = null,
+                isBuffering = false,
                 chapterSize = 0,
                 timePlayedMs = 0,
                 timeDuration = 0,
@@ -178,7 +187,6 @@ class TtsStateHolder @Inject constructor(
     fun updatePlaybackTiming(
         chunkIndex: Int,
         paragraphIndex: Int,
-        sentenceIndex: Int,
         chunkPositionMs: Long,
         chunkDurationMs: Long,
         chapterPositionMs: Long,
@@ -188,7 +196,6 @@ class TtsStateHolder @Inject constructor(
             it.copy(
                 currentChunkIndex = chunkIndex,
                 currentParagraphIndex = paragraphIndex,
-                currentSentenceIndex = sentenceIndex,
                 currentPositionMs = chunkPositionMs,
                 currentChunkDurationMs = chunkDurationMs,
                 chapterPositionMs = chapterPositionMs,
@@ -199,6 +206,27 @@ class TtsStateHolder @Inject constructor(
 
     fun showNotice(message: String?) {
         update { it.copy(nonBlockingNotice = message) }
+    }
+
+    fun setDailyGeminiLimitReached(reached: Boolean) {
+        update { it.copy(isDailyGeminiLimitReached = reached) }
+    }
+
+    fun showSavedVoicePill(savedLabel: String?, targetLabel: String?) {
+        update {
+            it.copy(
+                playingSavedVoiceLabel = savedLabel,
+                activeTargetVoiceLabel = targetLabel,
+            )
+        }
+    }
+
+    fun updateActiveGeminiModel(model: String) {
+        if (model.isBlank()) return
+        update {
+            if (it.activeGeminiModel == model) it
+            else it.copy(activeGeminiModel = model)
+        }
     }
 
     fun updateActiveEngine(engine: TTSEngineType) {

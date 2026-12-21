@@ -1,9 +1,11 @@
 package com.wxn.reader.util.tts.offline
 
 import android.content.Context
+import com.wxn.base.bean.TTSEngineType
 import com.wxn.base.util.Logger
 import com.wxn.reader.util.tts.PcmAudio
 import com.wxn.reader.util.tts.TtsChunkCache
+import com.wxn.reader.util.tts.TtsVoiceCatalog
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -20,8 +22,8 @@ data class OfflineDownloadedBookSummary(
 )
 
 /**
- * Disk repository for the ViTune-style unified Chapter Audio Pool under
- * `filesDir/audio_pool/{bookId}/{chapterId}/{engine}_{voice}/`
+ * Disk repository for the unified Chapter Audio Pool under
+ * `filesDir/audio_pool/{bookId}/{chapterId}/{engine}_{model}_{voice}/`
  * containing deterministic `seg_000.wav`, `seg_001.wav`, ... slots and `manifest.json`.
  */
 @Singleton
@@ -35,8 +37,8 @@ class OfflineTtsRepository @Inject constructor(
 
     private val ioLock = Any()
 
-    // (bookId, chapterIndex) -> live state (tracks active downloads + failures)
-    private val activeStates = MutableStateFlow<Map<Pair<Long, Int>, OfflineChapterDownloadState>>(emptyMap())
+    // (bookId, chapterIndex, folderName) -> live state (tracks active downloads + failures per voice/engine)
+    private val activeStates = MutableStateFlow<Map<Triple<Long, Int, String>, OfflineChapterDownloadState>>(emptyMap())
     private val diskRevision = MutableStateFlow(0L)
 
     init {
@@ -53,8 +55,14 @@ class OfflineTtsRepository @Inject constructor(
         return File(File(rootDir, "$bookId"), "$chapterIndex")
     }
 
-    fun poolDir(bookId: Long, chapterIndex: Int, engine: String, voice: String): File {
-        return TtsChunkCache.poolDirFor(rootDir, bookId, chapterIndex, engine, voice)
+    fun poolDir(
+        bookId: Long,
+        chapterIndex: Int,
+        engine: String,
+        model: String,
+        voice: String,
+    ): File {
+        return TtsChunkCache.poolDirFor(rootDir, bookId, chapterIndex, engine, model, voice)
     }
 
     fun manifestFile(poolDir: File): File {
@@ -66,13 +74,30 @@ class OfflineTtsRepository @Inject constructor(
         chapterIndex: Int,
         engine: String? = null,
         voice: String? = null,
+        model: String? = null,
     ): Pair<File, OfflineChapterManifest>? {
         if (bookId <= 0L) return null
         if (!engine.isNullOrBlank() && !voice.isNullOrBlank()) {
-            val dir = poolDir(bookId, chapterIndex, engine, voice)
-            val manifest = loadManifestForPool(dir) ?: return null
-            return dir to manifest
+            val resolvedModel = model.orEmpty().ifBlank { "default" }
+            val dir = poolDir(bookId, chapterIndex, engine, resolvedModel, voice)
+            loadManifestForPool(dir)?.let { return dir to it }
+
+            // Check if a folder on disk matches (engine, voice, model) in its manifest
+            val chDir = chapterBaseDir(bookId, chapterIndex)
+            if (chDir.exists()) {
+                for (sub in chDir.listFiles().orEmpty().filter { it.isDirectory }) {
+                    val m = loadManifestForPool(sub) ?: continue
+                    if (m.engine == engine &&
+                        (model.isNullOrBlank() || m.model.isBlank() || m.model == model) &&
+                        m.voice == voice
+                    ) {
+                        return sub to m
+                    }
+                }
+            }
+            return null
         }
+
         val chDir = chapterBaseDir(bookId, chapterIndex)
         if (!chDir.exists()) return null
         val candidates = chDir.listFiles().orEmpty()
@@ -80,6 +105,7 @@ class OfflineTtsRepository @Inject constructor(
             .mapNotNull { dir ->
                 val manifest = loadManifestForPool(dir) ?: return@mapNotNull null
                 if (!engine.isNullOrBlank() && manifest.engine != engine) return@mapNotNull null
+                if (!model.isNullOrBlank() && manifest.model.isNotBlank() && manifest.model != model) return@mapNotNull null
                 dir to manifest
             }
         if (candidates.isEmpty()) return null
@@ -96,8 +122,9 @@ class OfflineTtsRepository @Inject constructor(
         chapterIndex: Int,
         engine: String? = null,
         voice: String? = null,
+        model: String? = null,
     ): Boolean {
-        val resolved = resolvePoolDirAndManifest(bookId, chapterIndex, engine, voice) ?: return false
+        val resolved = resolvePoolDirAndManifest(bookId, chapterIndex, engine, voice, model) ?: return false
         return resolved.second.pinned && resolved.second.chunks.isNotEmpty()
     }
 
@@ -106,8 +133,9 @@ class OfflineTtsRepository @Inject constructor(
         chapterIndex: Int,
         engine: String? = null,
         voice: String? = null,
+        model: String? = null,
     ): OfflineChapterManifest? {
-        return resolvePoolDirAndManifest(bookId, chapterIndex, engine, voice)?.second
+        return resolvePoolDirAndManifest(bookId, chapterIndex, engine, voice, model)?.second
     }
 
     fun loadManifestForPool(poolDir: File): OfflineChapterManifest? {
@@ -124,8 +152,9 @@ class OfflineTtsRepository @Inject constructor(
         chunkIndex: Int,
         engine: String? = null,
         voice: String? = null,
+        model: String? = null,
     ): PcmAudio? {
-        val (dir, manifest) = resolvePoolDirAndManifest(bookId, chapterIndex, engine, voice) ?: return null
+        val (dir, manifest) = resolvePoolDirAndManifest(bookId, chapterIndex, engine, voice, model) ?: return null
         val chunkEntry = manifest.chunks.find { it.chunkIndex == chunkIndex }
         val file = if (chunkEntry != null) {
             File(dir, chunkEntry.fileName)
@@ -136,15 +165,17 @@ class OfflineTtsRepository @Inject constructor(
     }
 
     /**
-     * Offline tap-to-jump sync: resolves a tapped paragraphIndex to the exact chunkIndex
-     * and millisecond offset within that chunk using manifest.json.
+     * Offline tap-to-jump sync scoped strictly to `(engine, voice, model)`.
      */
     fun findParagraphTarget(
         bookId: Long,
         chapterIndex: Int,
         paragraphIndex: Int,
+        engine: String? = null,
+        voice: String? = null,
+        model: String? = null,
     ): OfflineParagraphTarget? {
-        val manifest = loadManifest(bookId, chapterIndex) ?: return null
+        val manifest = loadManifest(bookId, chapterIndex, engine, voice, model) ?: return null
         val mapping = manifest.paragraphMappings.firstOrNull { it.paragraphIndex == paragraphIndex }
             ?: manifest.paragraphMappings.firstOrNull { it.paragraphIndex >= paragraphIndex }
             ?: manifest.paragraphMappings.lastOrNull()
@@ -157,17 +188,16 @@ class OfflineTtsRepository @Inject constructor(
         )
     }
 
-    /**
-     * Resolves a chapter-level millisecond position (e.g. notification seekbar)
-     * to the corresponding chunkIndex, intra-chunk offset, paragraphIndex, and sentenceIndex.
-     */
     fun findChapterPositionTarget(
         bookId: Long,
         chapterIndex: Int,
         positionMsInChapter: Long,
+        engine: String? = null,
+        voice: String? = null,
+        model: String? = null,
     ): OfflineChapterPositionTarget? {
-        val manifest = loadManifest(bookId, chapterIndex) ?: return null
-        if (manifest.chunks.isEmpty()) return null
+        val manifest = loadManifest(bookId, chapterIndex, engine, voice, model) ?: return null
+        if (!manifest.pinned || manifest.chunks.isEmpty()) return null
         val clamped = positionMsInChapter.coerceIn(0L, manifest.totalDurationMs.coerceAtLeast(0L))
         val chunk = manifest.chunks.firstOrNull { clamped in it.startMsInChapter..it.endMsInChapter }
             ?: manifest.chunks.last()
@@ -183,16 +213,46 @@ class OfflineTtsRepository @Inject constructor(
         )
     }
 
-    fun getChapterStatus(bookId: Long, chapterIndex: Int): OfflineChapterDownloadState {
-        activeStates.value[bookId to chapterIndex]?.let { state ->
-            if (state !is OfflineChapterDownloadState.NotDownloaded) return state
+    fun getChapterStatus(
+        bookId: Long,
+        chapterIndex: Int,
+        identity: VoicePoolIdentity? = null,
+    ): OfflineChapterDownloadState {
+        if (identity != null) {
+            val folder = TtsChunkCache.poolFolderName(identity.engine, identity.model, identity.voice)
+            activeStates.value[Triple(bookId, chapterIndex, folder)]?.let { state ->
+                if (state !is OfflineChapterDownloadState.NotDownloaded) return state
+            }
+            return computeDiskStateForVoice(bookId, chapterIndex, identity)
         }
+        activeStates.value.entries
+            .firstOrNull { (k, st) -> k.first == bookId && k.second == chapterIndex && st !is OfflineChapterDownloadState.NotDownloaded }
+            ?.let { return it.value }
         return computeDiskState(bookId, chapterIndex)
+    }
+
+    private fun computeDiskStateForVoice(
+        bookId: Long,
+        chapterIndex: Int,
+        identity: VoicePoolIdentity,
+    ): OfflineChapterDownloadState {
+        val (dir, manifest) = resolvePoolDirAndManifest(
+            bookId = bookId,
+            chapterIndex = chapterIndex,
+            engine = identity.engine,
+            voice = identity.voice,
+            model = identity.model,
+        ) ?: return OfflineChapterDownloadState.NotDownloaded
+        return manifestToState(dir, manifest)
     }
 
     private fun computeDiskState(bookId: Long, chapterIndex: Int): OfflineChapterDownloadState {
         val (dir, manifest) = resolvePoolDirAndManifest(bookId, chapterIndex)
             ?: return OfflineChapterDownloadState.NotDownloaded
+        return manifestToState(dir, manifest)
+    }
+
+    private fun manifestToState(dir: File, manifest: OfflineChapterManifest): OfflineChapterDownloadState {
         val sizeBytes = directorySizeBytes(dir)
         if (manifest.pinned && manifest.chunks.isNotEmpty()) {
             return OfflineChapterDownloadState.Downloaded(
@@ -215,6 +275,66 @@ class OfflineTtsRepository @Inject constructor(
             )
         }
         return OfflineChapterDownloadState.NotDownloaded
+    }
+
+    private fun cachedPercentForIdentity(
+        bookId: Long,
+        chapterIndex: Int,
+        identity: VoicePoolIdentity,
+    ): Int {
+        return when (val st = getChapterStatus(bookId, chapterIndex, identity)) {
+            is OfflineChapterDownloadState.Downloaded -> 100
+            is OfflineChapterDownloadState.Downloading -> (st.progress * 100f).toInt().coerceIn(0, 99)
+            is OfflineChapterDownloadState.Partial -> (st.progress * 100f).toInt().coerceIn(1, 99)
+            else -> 0
+        }
+    }
+
+    fun listSavedVoicesForChapter(
+        bookId: Long,
+        chapterIndex: Int,
+    ): List<SavedChapterVoiceInfo> {
+        if (bookId <= 0L) return emptyList()
+        val chDir = chapterBaseDir(bookId, chapterIndex)
+        if (!chDir.exists()) return emptyList()
+        return chDir.listFiles().orEmpty()
+            .filter { it.isDirectory }
+            .mapNotNull { dir ->
+                val manifest = loadManifestForPool(dir) ?: return@mapNotNull null
+                val wavCount = dir.listFiles().orEmpty()
+                    .count { it.isFile && it.name.startsWith("seg_") && it.name.endsWith(".wav") && it.length() > 44L }
+                if (wavCount == 0 && !manifest.pinned) return@mapNotNull null
+                val total = manifest.totalChunksInChapter.coerceAtLeast(wavCount).coerceAtLeast(1)
+                val pct = if (manifest.pinned && wavCount > 0) 100 else ((wavCount * 100) / total).coerceIn(1, 99)
+                SavedChapterVoiceInfo(
+                    engine = manifest.engine,
+                    model = manifest.model.ifBlank { "default" },
+                    voice = manifest.voice,
+                    displayName = formatVoiceDisplayLabel(manifest.engine, manifest.voice),
+                    isPinned = manifest.pinned && wavCount > 0,
+                    cachedPercent = pct,
+                    sizeBytes = directorySizeBytes(dir),
+                    totalDurationMs = manifest.totalDurationMs,
+                )
+            }
+            .sortedWith(
+                compareByDescending<SavedChapterVoiceInfo> { it.isPinned }
+                    .thenByDescending { it.cachedPercent }
+                    .thenBy { it.displayName }
+            )
+    }
+
+    fun findPlayableSavedVoiceForChapter(
+        bookId: Long,
+        chapterIndex: Int,
+        exclude: VoicePoolIdentity,
+    ): SavedChapterVoiceInfo? {
+        val excludeFolder = TtsChunkCache.poolFolderName(exclude.engine, exclude.model, exclude.voice)
+        return listSavedVoicesForChapter(bookId, chapterIndex)
+            .firstOrNull { saved ->
+                saved.isPinned &&
+                    TtsChunkCache.poolFolderName(saved.engine, saved.model, saved.voice) != excludeFolder
+            }
     }
 
     fun observeBookStatus(bookId: Long): Flow<Map<Int, OfflineChapterDownloadState>> {
@@ -247,6 +367,96 @@ class OfflineTtsRepository @Inject constructor(
         }
     }
 
+    fun observeBookScopedStatus(
+        bookId: Long,
+        activeIdentity: VoicePoolIdentity,
+        geminiIdentity: VoicePoolIdentity,
+        edgeIdentity: VoicePoolIdentity,
+        offlineIdentity: VoicePoolIdentity,
+    ): Flow<Map<Int, ScopedChapterDownloadStatus>> {
+        val activeFolder = TtsChunkCache.poolFolderName(activeIdentity.engine, activeIdentity.model, activeIdentity.voice)
+        return combine(activeStates, diskRevision) { statesMap, _ ->
+            val result = HashMap<Int, ScopedChapterDownloadStatus>()
+            val chapterIndices = HashSet<Int>()
+            val bookDir = File(rootDir, "$bookId")
+            if (bookDir.exists()) {
+                bookDir.listFiles()?.forEach { chDir ->
+                    if (chDir.isDirectory) {
+                        chDir.name.toIntOrNull()?.let { chapterIndices.add(it) }
+                    }
+                }
+            }
+            for (k in statesMap.keys) {
+                if (k.first == bookId) chapterIndices.add(k.second)
+            }
+
+            for (chIdx in chapterIndices) {
+                val activeState = statesMap[Triple(bookId, chIdx, activeFolder)]
+                    ?.takeIf { it !is OfflineChapterDownloadState.NotDownloaded }
+                    ?: computeDiskStateForVoice(bookId, chIdx, activeIdentity)
+
+                val allSaved = listSavedVoicesForChapter(bookId, chIdx)
+                val otherSaved = allSaved.filter { saved ->
+                    val folder = TtsChunkCache.poolFolderName(saved.engine, saved.model, saved.voice)
+                    folder != activeFolder && saved.isPinned
+                }
+                val enginePcts = mapOf(
+                    OfflineTtsMode.HIGH_QUALITY_GEMINI to cachedPercentForIdentity(bookId, chIdx, geminiIdentity),
+                    OfflineTtsMode.FAST_EDGE to cachedPercentForIdentity(bookId, chIdx, edgeIdentity),
+                    OfflineTtsMode.OFFLINE_NEURAL_AI to cachedPercentForIdentity(bookId, chIdx, offlineIdentity),
+                )
+                result[chIdx] = ScopedChapterDownloadStatus(
+                    activeState = activeState,
+                    otherSavedVoices = otherSaved,
+                    enginePercentages = enginePcts,
+                )
+            }
+            result
+        }
+    }
+
+    /**
+     * Returns voice keys (`"GEMINI:Sulafat"`, `"EDGE_TTS:en-US-AvaMultilingualNeural"`,
+     * `"OFFLINE_NEURAL_AI:model_spk0"`) that have at least one pinned downloaded chapter on disk
+     * (for [bookId] if > 0, or across all books if <= 0).
+     */
+    fun getDownloadedVoiceTags(bookId: Long = -1L): Set<String> {
+        if (!rootDir.exists()) return emptySet()
+        val tags = HashSet<String>()
+        val bookDirs = if (bookId > 0L) {
+            listOf(File(rootDir, "$bookId")).filter { it.exists() && it.isDirectory }
+        } else {
+            rootDir.listFiles().orEmpty().filter { it.isDirectory }
+        }
+        for (bDir in bookDirs) {
+            for (chDir in bDir.listFiles().orEmpty().filter { it.isDirectory }) {
+                for (voiceDir in chDir.listFiles().orEmpty().filter { it.isDirectory }) {
+                    val m = loadManifestForPool(voiceDir) ?: continue
+                    if (!m.pinned || m.chunks.isEmpty()) continue
+                    when (m.engine) {
+                        TTSEngineType.GEMINI.name -> {
+                            val baseVoice = m.voice.substringBefore("_")
+                            tags.add("GEMINI:$baseVoice")
+                        }
+                        TTSEngineType.EDGE_TTS.name -> {
+                            tags.add("EDGE_TTS:${m.voice}")
+                        }
+                        TTSEngineType.OFFLINE_NEURAL_AI.name -> {
+                            tags.add("OFFLINE_NEURAL_AI:${m.model}_${m.voice}")
+                        }
+                    }
+                }
+            }
+        }
+        return tags
+    }
+
+    fun observeDownloadedVoiceTags(bookId: Long = -1L): Flow<Set<String>> {
+        return combine(activeStates, diskRevision) { _, _ ->
+            getDownloadedVoiceTags(bookId)
+        }
+    }
+
     fun getChapterSizeBytes(bookId: Long, chapterIndex: Int): Long {
         val dir = chapterBaseDir(bookId, chapterIndex)
         return if (dir.exists()) directorySizeBytes(dir) else 0L
@@ -266,10 +476,13 @@ class OfflineTtsRepository @Inject constructor(
         chapterIndex: Int,
         engine: String? = null,
         voice: String? = null,
+        model: String? = null,
     ) {
         synchronized(ioLock) {
             if (!engine.isNullOrBlank() && !voice.isNullOrBlank()) {
-                poolDir(bookId, chapterIndex, engine, voice).deleteRecursively()
+                val resolvedDir = resolvePoolDirAndManifest(bookId, chapterIndex, engine, voice, model)?.first
+                    ?: poolDir(bookId, chapterIndex, engine, model.orEmpty().ifBlank { "default" }, voice)
+                resolvedDir.deleteRecursively()
                 val chDir = chapterBaseDir(bookId, chapterIndex)
                 if (chDir.exists() && chDir.listFiles().isNullOrEmpty()) {
                     chDir.delete()
@@ -278,8 +491,13 @@ class OfflineTtsRepository @Inject constructor(
                 chapterBaseDir(bookId, chapterIndex).deleteRecursively()
             }
         }
-        if (computeDiskState(bookId, chapterIndex) is OfflineChapterDownloadState.NotDownloaded) {
-            updateState(bookId, chapterIndex, OfflineChapterDownloadState.NotDownloaded)
+        activeStates.update { current ->
+            if (!engine.isNullOrBlank() && !voice.isNullOrBlank()) {
+                val folder = TtsChunkCache.poolFolderName(engine, model.orEmpty().ifBlank { "default" }, voice)
+                current - Triple(bookId, chapterIndex, folder)
+            } else {
+                current.filterKeys { !(it.first == bookId && it.second == chapterIndex) }
+            }
         }
         diskRevision.update { it + 1L }
     }
@@ -363,6 +581,7 @@ class OfflineTtsRepository @Inject constructor(
 
     fun clearUnpinnedCache() {
         synchronized(ioLock) {
+            // Strictly clears only unpinned folders inside audio_pool/; filesDir/voice_previews/ is never touched
             if (!rootDir.exists()) return@synchronized
             for (bookDir in rootDir.listFiles().orEmpty().filter { it.isDirectory }) {
                 for (chDir in bookDir.listFiles().orEmpty().filter { it.isDirectory }) {
@@ -390,13 +609,24 @@ class OfflineTtsRepository @Inject constructor(
         }
     }
 
-    internal fun updateState(bookId: Long, chapterIndex: Int, state: OfflineChapterDownloadState) {
+    internal fun updateState(
+        bookId: Long,
+        chapterIndex: Int,
+        state: OfflineChapterDownloadState,
+        folderName: String = "default",
+    ) {
         activeStates.update { current ->
             val mutable = current.toMutableMap()
             if (state is OfflineChapterDownloadState.NotDownloaded) {
-                mutable.remove(bookId to chapterIndex)
+                if (folderName == "default") {
+                    current.keys.filter { it.first == bookId && it.second == chapterIndex }.forEach {
+                        mutable.remove(it)
+                    }
+                } else {
+                    mutable.remove(Triple(bookId, chapterIndex, folderName))
+                }
             } else {
-                mutable[bookId to chapterIndex] = state
+                mutable[Triple(bookId, chapterIndex, folderName)] = state
             }
             mutable
         }
@@ -420,6 +650,21 @@ class OfflineTtsRepository @Inject constructor(
                 Logger.e("OfflineTtsRepository: failed writing manifest: ${t.message}")
                 false
             }
+        }
+    }
+
+    private fun formatVoiceDisplayLabel(engine: String, voice: String): String {
+        return when (engine) {
+            TTSEngineType.GEMINI.name -> {
+                val base = voice.substringBefore("_")
+                "Gemini $base"
+            }
+            TTSEngineType.EDGE_TTS.name -> {
+                val opt = TtsVoiceCatalog.findEdgeVoice(voice)
+                "Edge ${opt.displayName}"
+            }
+            TTSEngineType.OFFLINE_NEURAL_AI.name -> "Offline Neural"
+            else -> voice
         }
     }
 

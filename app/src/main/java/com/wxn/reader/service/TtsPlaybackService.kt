@@ -14,6 +14,7 @@ import android.graphics.BitmapFactory
 import android.media.AudioFocusRequest
 import android.media.AudioManager
 import android.net.Uri
+import android.net.wifi.WifiManager
 import android.os.Binder
 import android.os.Build
 import android.os.IBinder
@@ -59,7 +60,9 @@ import com.wxn.reader.util.tts.CloudTtsAudioEngine
 import com.wxn.reader.util.tts.TtsChunkCache
 import com.wxn.reader.util.tts.TtsNavigator
 import com.wxn.reader.util.tts.TtsResumeStore
+import com.wxn.reader.util.tts.TtsVoicePreviewPlayer
 import com.wxn.reader.util.tts.offline.OfflineTtsRepository
+import com.wxn.reader.util.tts.offline.TtsDownloadPriorityCoordinator
 import dagger.hilt.android.AndroidEntryPoint
 import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
@@ -79,6 +82,7 @@ class TtsPlaybackService : MediaSessionService() {
     private var notification: Notification? = null
 
     private var wakeLock: PowerManager.WakeLock? = null
+    private var wifiLock: WifiManager.WifiLock? = null
 
     inner class TtsBinder : Binder() {
         fun getService(): TtsPlaybackService = this@TtsPlaybackService
@@ -220,6 +224,12 @@ class TtsPlaybackService : MediaSessionService() {
 
     @Inject
     lateinit var resumeStore: TtsResumeStore
+
+    @Inject
+    lateinit var voicePreviewPlayer: TtsVoicePreviewPlayer
+
+    @Inject
+    lateinit var priorityCoordinator: TtsDownloadPriorityCoordinator
 
     @Inject
     lateinit var booksRepository: BooksRepository
@@ -430,7 +440,7 @@ class TtsPlaybackService : MediaSessionService() {
             }
         }
 
-        if (state.isPlaying) {
+        if (state.isPlaying || state.ttsPlayerStatus == TtsPlaybackStatus.PENDING_PLAYING || state.isBuffering) {
             acquireWakeLock()
         } else {
             releaseWakeLock()
@@ -950,6 +960,14 @@ class TtsPlaybackService : MediaSessionService() {
         override fun onActiveEngineChanged(engine: TTSEngineType) {
             ttsStateHolder.updateActiveEngine(engine)
         }
+
+        override fun onActiveModelChanged(model: String) {
+            ttsStateHolder.updateActiveGeminiModel(model)
+        }
+
+        override fun onDailyLimitReached(reached: Boolean) {
+            ttsStateHolder.setDailyGeminiLimitReached(reached)
+        }
     }
 
     private fun initTtsNavigator() {
@@ -960,6 +978,8 @@ class TtsPlaybackService : MediaSessionService() {
             chunkCache = chunkCache,
             offlineRepo = offlineRepo,
             resumeStore = resumeStore,
+            voicePreviewPlayer = voicePreviewPlayer,
+            priorityCoordinator = priorityCoordinator,
         ).apply {
             setSpeakCallback(navigatorCallback)
         }
@@ -1270,16 +1290,33 @@ class TtsPlaybackService : MediaSessionService() {
     }
 
     private fun acquireWakeLock() {
-        if (wakeLock?.isHeld == true) return
-        val powerManager = getSystemService(Context.POWER_SERVICE) as PowerManager
-        wakeLock = powerManager.newWakeLock(
-            PowerManager.PARTIAL_WAKE_LOCK,
-            "HandyReader::TtsWakeLock"
-        ).apply {
-            setReferenceCounted(false)
-            acquire(3 * 60 * 60 * 1000L)
+        if (wakeLock?.isHeld != true) {
+            val powerManager = getSystemService(Context.POWER_SERVICE) as PowerManager
+            wakeLock = powerManager.newWakeLock(
+                PowerManager.PARTIAL_WAKE_LOCK,
+                "HandyReader::TtsWakeLock"
+            ).apply {
+                setReferenceCounted(false)
+                acquire(3 * 60 * 60 * 1000L)
+            }
+            Logger.d("TtsPlaybackService: WakeLock acquired")
         }
-        Logger.d("TtsPlaybackService: WakeLock acquired")
+        if (wifiLock?.isHeld != true) {
+            val wifiManager = applicationContext.getSystemService(Context.WIFI_SERVICE) as? WifiManager
+            if (wifiManager != null) {
+                val mode = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    WifiManager.WIFI_MODE_FULL_LOW_LATENCY
+                } else {
+                    @Suppress("DEPRECATION")
+                    WifiManager.WIFI_MODE_FULL_HIGH_PERF
+                }
+                wifiLock = wifiManager.createWifiLock(mode, "HandyReader::TtsWifiLock").apply {
+                    setReferenceCounted(false)
+                    acquire()
+                }
+                Logger.d("TtsPlaybackService: WifiLock acquired")
+            }
+        }
     }
 
     private fun releaseWakeLock() {
@@ -1290,6 +1327,13 @@ class TtsPlaybackService : MediaSessionService() {
             }
         }
         wakeLock = null
+        wifiLock?.let {
+            if (it.isHeld) {
+                it.release()
+                Logger.d("TtsPlaybackService: WifiLock released")
+            }
+        }
+        wifiLock = null
     }
 
     private fun releaseAudioFocus() {

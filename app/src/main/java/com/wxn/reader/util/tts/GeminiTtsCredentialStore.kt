@@ -24,12 +24,36 @@ enum class GeminiKeyStatus {
 data class GeminiKeyHealth(
     val callsToday: Int = 0,
     val status: GeminiKeyStatus = GeminiKeyStatus.READY,
+    val cooldownUntilMs: Long = 0L,
+) {
+    val remainingFuelFraction: Float
+        get() = when (status) {
+            GeminiKeyStatus.CAP_HIT -> 0f
+            else -> ((DAILY_BUCKET_BUDGET - callsToday).toFloat() / DAILY_BUCKET_BUDGET.toFloat())
+                .coerceIn(0.05f, 1f)
+        }
+
+    companion object {
+        const val DAILY_BUCKET_BUDGET = 15
+    }
+}
+
+data class GeminiModelCapacity(
+    val modelId: String,
+    val readyKeyCount: Int,
+    val totalKeyCount: Int,
+    val totalCallsToday: Int,
+    val remainingFuelFraction: Float,
+    val isCooling: Boolean,
+    val isCapHit: Boolean,
 )
 
 /**
  * Stores up to 5 Gemini API keys locally using EncryptedSharedPreferences
- * (with safe fallback if AndroidKeyStore is unavailable).
- * Preserves and migrates any legacy single key stored under [KEY_GEMINI_API_KEY].
+ * (with safe fallback if AndroidKeyStore is unavailable) and tracks quota health per
+ * `(apiKey, model)` bucket so a single key provides 2 independent buckets
+ * (`gemini-3.8-flash-lite-tts` + `gemini-3.8-flash-tts`) and N keys provide N x 2 buckets
+ * (e.g. 6 buckets for 3 keys).
  */
 @Singleton
 class GeminiTtsCredentialStore @Inject constructor(
@@ -62,13 +86,29 @@ class GeminiTtsCredentialStore @Inject constructor(
     private val _keyHealthFlow = MutableStateFlow<Map<String, GeminiKeyHealth>>(emptyMap())
     val keyHealthFlow: StateFlow<Map<String, GeminiKeyHealth>> = _keyHealthFlow.asStateFlow()
 
+    private val _bucketHealthFlow = MutableStateFlow<Map<Pair<String, String>, GeminiKeyHealth>>(emptyMap())
+    val bucketHealthFlow: StateFlow<Map<Pair<String, String>, GeminiKeyHealth>> = _bucketHealthFlow.asStateFlow()
+
+    private val _modelCapacityFlow = MutableStateFlow<Map<String, GeminiModelCapacity>>(emptyMap())
+    val modelCapacityFlow: StateFlow<Map<String, GeminiModelCapacity>> = _modelCapacityFlow.asStateFlow()
+
+    private val _activeLiveModelFlow = MutableStateFlow(GeminiTtsClient.MODEL_FLASH_LITE)
+    val activeLiveModelFlow: StateFlow<String> = _activeLiveModelFlow.asStateFlow()
+
     init {
         refreshKeyHealth()
         GeminiTtsClient.quotaListener = object : GeminiTtsClient.QuotaListener {
-            override fun onKeyCalled(apiKey: String) = recordKeyCall(apiKey)
-            override fun onKeySuccess(apiKey: String) = clearKeyCooldown(apiKey)
-            override fun onKeyRateLimited(apiKey: String, cooldownUntilMs: Long, isDailyCap: Boolean) =
-                recordKeyRateLimit(apiKey, cooldownUntilMs, isDailyCap)
+            override fun onKeyCalled(apiKey: String, model: String) = recordBucketCall(apiKey, model)
+            override fun onKeySuccess(apiKey: String, model: String) {
+                clearBucketCooldown(apiKey, model)
+                _activeLiveModelFlow.value = model
+            }
+            override fun onKeyRateLimited(
+                apiKey: String,
+                model: String,
+                cooldownUntilMs: Long,
+                isDailyCap: Boolean,
+            ) = recordBucketRateLimit(apiKey, model, cooldownUntilMs, isDailyCap)
         }
     }
 
@@ -77,6 +117,12 @@ class GeminiTtsCredentialStore @Inject constructor(
     fun getApiKey(): String = _apiKeysFlow.value.firstOrNull().orEmpty()
 
     fun hasApiKey(): Boolean = _apiKeysFlow.value.any { it.isNotBlank() }
+
+    fun setActiveLiveModel(model: String) {
+        if (model.isNotBlank()) {
+            _activeLiveModelFlow.value = model
+        }
+    }
 
     fun saveApiKey(apiKey: String) {
         val trimmed = apiKey.trim()
@@ -129,8 +175,8 @@ class GeminiTtsCredentialStore @Inject constructor(
         refreshKeyHealth()
     }
 
-    fun recordKeyCall(apiKey: String) {
-        val id = keyFingerprint(apiKey)
+    fun recordBucketCall(apiKey: String, model: String) {
+        val id = bucketFingerprint(apiKey, model)
         val window = currentQuotaWindowId()
         val storedWindow = prefs.getString("${KEY_QUOTA_WINDOW_PREFIX}$id", null)
         val prevCount = if (storedWindow == window) {
@@ -145,14 +191,19 @@ class GeminiTtsCredentialStore @Inject constructor(
         refreshKeyHealth()
     }
 
-    fun clearKeyCooldown(apiKey: String) {
-        val id = keyFingerprint(apiKey)
+    fun clearBucketCooldown(apiKey: String, model: String) {
+        val id = bucketFingerprint(apiKey, model)
         prefs.edit().remove("${KEY_COOLDOWN_UNTIL_PREFIX}$id").apply()
         refreshKeyHealth()
     }
 
-    fun recordKeyRateLimit(apiKey: String, cooldownUntilMs: Long, isDailyCap: Boolean) {
-        val id = keyFingerprint(apiKey)
+    fun recordBucketRateLimit(
+        apiKey: String,
+        model: String,
+        cooldownUntilMs: Long,
+        isDailyCap: Boolean,
+    ) {
+        val id = bucketFingerprint(apiKey, model)
         val window = currentQuotaWindowId()
         val editor = prefs.edit()
             .putLong("${KEY_COOLDOWN_UNTIL_PREFIX}$id", cooldownUntilMs)
@@ -163,32 +214,85 @@ class GeminiTtsCredentialStore @Inject constructor(
         refreshKeyHealth()
     }
 
-    fun refreshKeyHealth() {
-        val now = System.currentTimeMillis()
-        val window = currentQuotaWindowId(now)
-        val map = _apiKeysFlow.value.associateWith { key ->
-            val id = keyFingerprint(key)
-            val storedWindow = prefs.getString("${KEY_QUOTA_WINDOW_PREFIX}$id", null)
-            val calls = if (storedWindow == window) {
-                prefs.getInt("${KEY_QUOTA_COUNT_PREFIX}$id", 0)
-            } else {
-                0
-            }
-            val capWindow = prefs.getString("${KEY_CAP_HIT_WINDOW_PREFIX}$id", null)
-            val cooldownUntil = prefs.getLong("${KEY_COOLDOWN_UNTIL_PREFIX}$id", 0L)
-            val status = when {
-                capWindow == window -> GeminiKeyStatus.CAP_HIT
-                cooldownUntil > now -> GeminiKeyStatus.COOLING
-                else -> GeminiKeyStatus.READY
-            }
-            GeminiKeyHealth(callsToday = calls, status = status)
+    fun getBucketHealth(apiKey: String, model: String, nowMs: Long = System.currentTimeMillis()): GeminiKeyHealth {
+        val id = bucketFingerprint(apiKey, model)
+        val window = currentQuotaWindowId(nowMs)
+        val storedWindow = prefs.getString("${KEY_QUOTA_WINDOW_PREFIX}$id", null)
+        val calls = if (storedWindow == window) {
+            prefs.getInt("${KEY_QUOTA_COUNT_PREFIX}$id", 0)
+        } else {
+            0
         }
-        _keyHealthFlow.value = map
+        val capWindow = prefs.getString("${KEY_CAP_HIT_WINDOW_PREFIX}$id", null)
+        val cooldownUntil = prefs.getLong("${KEY_COOLDOWN_UNTIL_PREFIX}$id", 0L)
+        val status = when {
+            capWindow == window -> GeminiKeyStatus.CAP_HIT
+            cooldownUntil > nowMs -> GeminiKeyStatus.COOLING
+            else -> GeminiKeyStatus.READY
+        }
+        return GeminiKeyHealth(
+            callsToday = calls,
+            status = status,
+            cooldownUntilMs = if (status == GeminiKeyStatus.COOLING) cooldownUntil else 0L,
+        )
     }
 
-    private fun keyFingerprint(apiKey: String): String {
+    fun refreshKeyHealth() {
+        val now = System.currentTimeMillis()
+        val keys = _apiKeysFlow.value
+        val bucketMap = LinkedHashMap<Pair<String, String>, GeminiKeyHealth>()
+        val keyMap = LinkedHashMap<String, GeminiKeyHealth>()
+
+        for (key in keys) {
+            val liteHealth = getBucketHealth(key, GeminiTtsClient.MODEL_FLASH_LITE, now)
+            val flashHealth = getBucketHealth(key, GeminiTtsClient.MODEL_FLASH, now)
+            bucketMap[key to GeminiTtsClient.MODEL_FLASH_LITE] = liteHealth
+            bucketMap[key to GeminiTtsClient.MODEL_FLASH] = flashHealth
+
+            val combinedStatus = when {
+                liteHealth.status == GeminiKeyStatus.READY || flashHealth.status == GeminiKeyStatus.READY -> GeminiKeyStatus.READY
+                liteHealth.status == GeminiKeyStatus.COOLING || flashHealth.status == GeminiKeyStatus.COOLING -> GeminiKeyStatus.COOLING
+                else -> GeminiKeyStatus.CAP_HIT
+            }
+            keyMap[key] = GeminiKeyHealth(
+                callsToday = liteHealth.callsToday + flashHealth.callsToday,
+                status = combinedStatus,
+                cooldownUntilMs = maxOf(liteHealth.cooldownUntilMs, flashHealth.cooldownUntilMs),
+            )
+        }
+
+        val modelMap = LinkedHashMap<String, GeminiModelCapacity>()
+        for (modelId in listOf(GeminiTtsClient.MODEL_FLASH_LITE, GeminiTtsClient.MODEL_FLASH)) {
+            val buckets = keys.map { k -> bucketMap[k to modelId] ?: GeminiKeyHealth() }
+            val readyCount = buckets.count { it.status == GeminiKeyStatus.READY }
+            val coolingCount = buckets.count { it.status == GeminiKeyStatus.COOLING }
+            val capCount = buckets.count { it.status == GeminiKeyStatus.CAP_HIT }
+            val totalCalls = buckets.sumOf { it.callsToday }
+            val avgFuel = if (buckets.isEmpty()) {
+                0f
+            } else {
+                buckets.map { it.remainingFuelFraction }.average().toFloat().coerceIn(0f, 1f)
+            }
+            modelMap[modelId] = GeminiModelCapacity(
+                modelId = modelId,
+                readyKeyCount = readyCount,
+                totalKeyCount = keys.size,
+                totalCallsToday = totalCalls,
+                remainingFuelFraction = avgFuel,
+                isCooling = keys.isNotEmpty() && readyCount == 0 && coolingCount > 0,
+                isCapHit = keys.isNotEmpty() && capCount == keys.size,
+            )
+        }
+
+        _bucketHealthFlow.value = bucketMap
+        _keyHealthFlow.value = keyMap
+        _modelCapacityFlow.value = modelMap
+    }
+
+    private fun bucketFingerprint(apiKey: String, model: String): String {
+        val raw = "${apiKey.trim()}|${model.trim()}"
         val digest = MessageDigest.getInstance("SHA-256")
-            .digest(apiKey.trim().toByteArray(Charsets.UTF_8))
+            .digest(raw.toByteArray(Charsets.UTF_8))
         return digest.take(8).joinToString("") { "%02x".format(it) }
     }
 

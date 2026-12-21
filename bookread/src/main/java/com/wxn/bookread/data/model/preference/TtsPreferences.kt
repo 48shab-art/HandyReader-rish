@@ -12,14 +12,14 @@ data class TtsPreferences constructor(
     val speed: Float,
     val pitch: Float,
 
-    val ttsEngineType: TTSEngineType = TTSEngineType.SYSTEM,
+    val ttsEngineType: TTSEngineType = TTSEngineType.EDGE_TTS,
     val selectedTTSModel: String? = null,      // 模型名称，仅 AI TTS 使用
     val selectedSpeaker: Int = 0,          // 说话人 ID，仅 AI TTS 使用
     val isFirstAiTtsSelection: Boolean = true,
 
     val geminiModel: String = DEFAULT_GEMINI_MODEL,
     val geminiVoice: String = DEFAULT_GEMINI_VOICE,
-    val geminiStylePrompt: String = "",
+    val geminiStylePrompt: String = DEFAULT_GEMINI_STYLE_PROMPT,
     val edgeVoice: String = DEFAULT_EDGE_VOICE,
     val fallbackPolicy: TtsFallbackPolicy = TtsFallbackPolicy.AUTO_SWITCH_EDGE,
     val dualVoiceHindiDialogue: Boolean = false,
@@ -32,15 +32,17 @@ data class TtsPreferences constructor(
     val nowPlayingLastSheetMode: String = "COVER",
     val autoGenerateEditorialCovers: Boolean = true,
     val audioPoolMaxMb: Int = DEFAULT_AUDIO_POOL_MAX_MB,
-    val devanagariHinglishAudio: Boolean = false,
+    val devanagariHinglishAudio: Boolean = true,
     val customPronunciationsJson: String = "",
     val autoScrollWithNarration: Boolean = true,
     val highlightSyncOffsetSec: Float = 0.0f,
 ) {
     companion object {
-        const val DEFAULT_GEMINI_MODEL = "gemini-3.8-flash-tts"
+        const val DEFAULT_GEMINI_MODEL = "gemini-3.8-flash-lite-tts"
         const val DEFAULT_GEMINI_VOICE = "Kore"
-        const val DEFAULT_EDGE_VOICE = "en-US-AriaNeural"
+        const val DEFAULT_GEMINI_STYLE_PROMPT =
+            "Warm, natural neutral urban Indian English narrator; smooth Hindi, steady register."
+        const val DEFAULT_EDGE_VOICE = "en-US-AvaMultilingualNeural"
         const val DEFAULT_HINDI_VOICE = "hi-IN-SwaraNeural"
         const val DEFAULT_AUDIO_POOL_MAX_MB = 500
     }

@@ -17,10 +17,15 @@ data class PcmAudio(
 /**
  * Decodes Gemini (WAV / raw L16 PCM / compressed) and Edge TTS (MP3) audio payloads
  * into uniform 16-bit little-endian PCM suitable for gapless AudioTrack playback.
+ * Handles streaming WAV sizes (0xFFFFFFFF), WAVE_FORMAT_EXTENSIBLE (0xFFFE), IEEE float WAVs,
+ * and trailing C2PA / JUMBF metadata chunks cleanly so voices like Sulafat never click or distort.
  */
 object PcmAudioDecoder {
 
     private const val DEFAULT_SAMPLE_RATE = 24000
+    private const val WAVE_FORMAT_PCM = 1
+    private const val WAVE_FORMAT_IEEE_FLOAT = 3
+    private const val WAVE_FORMAT_EXTENSIBLE = 0xFFFE
 
     fun decodeWavOrPcm(bytes: ByteArray, mimeType: String?): PcmAudio {
         if (bytes.isEmpty()) {
@@ -37,7 +42,12 @@ object PcmAudioDecoder {
                 ?: DEFAULT_SAMPLE_RATE
             val channels = Regex("channels=(\\d+)").find(lowerMime)?.groupValues?.getOrNull(1)?.toIntOrNull()
                 ?: 1
-            return PcmAudio(bytes, rate, channels)
+            val safeChannels = channels.coerceIn(1, 2)
+            val blockAlign = 2 * safeChannels
+            val c2paCut = findTrailingMetadataOffset(bytes, 0)
+            val validLen = (c2paCut - (c2paCut % blockAlign)).coerceAtLeast(0)
+            val cleaned = if (validLen == bytes.size) bytes else bytes.copyOfRange(0, validLen)
+            return PcmAudio(cleaned, rate.coerceAtLeast(8000), safeChannels)
         }
 
         return decodeCompressedAudio(bytes)
@@ -182,9 +192,10 @@ object PcmAudioDecoder {
             bytes[11] == 'E'.code.toByte()
     }
 
-    private fun parseWav(bytes: ByteArray): PcmAudio {
+    internal fun parseWav(bytes: ByteArray): PcmAudio {
         val buf = ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN)
         var offset = 12
+        var audioFormat = WAVE_FORMAT_PCM
         var sampleRate = DEFAULT_SAMPLE_RATE
         var channels = 1
         var bitsPerSample = 16
@@ -193,42 +204,108 @@ object PcmAudioDecoder {
 
         while (offset + 8 <= bytes.size) {
             val chunkId = String(bytes, offset, 4, Charsets.US_ASCII)
-            val chunkSize = buf.getInt(offset + 4)
+            val rawChunkSize = buf.getInt(offset + 4).toLong() and 0xFFFFFFFFL
             val bodyStart = offset + 8
-            if (chunkSize < 0 || bodyStart > bytes.size) break
+            if (bodyStart > bytes.size) break
 
             when (chunkId) {
                 "fmt " -> {
                     if (bodyStart + 16 <= bytes.size) {
+                        audioFormat = buf.getShort(bodyStart).toInt() and 0xFFFF
                         channels = buf.getShort(bodyStart + 2).toInt() and 0xFFFF
                         sampleRate = buf.getInt(bodyStart + 4)
                         bitsPerSample = buf.getShort(bodyStart + 14).toInt() and 0xFFFF
+                        if (audioFormat == WAVE_FORMAT_EXTENSIBLE && bodyStart + 40 <= bytes.size) {
+                            audioFormat = buf.getShort(bodyStart + 24).toInt() and 0xFFFF
+                        }
                     }
                 }
                 "data" -> {
                     dataOffset = bodyStart
-                    dataLength = minOf(chunkSize, bytes.size - bodyStart)
+                    val available = bytes.size - bodyStart
+                    dataLength = if (rawChunkSize == 0xFFFFFFFFL || rawChunkSize == 0L || rawChunkSize > available.toLong()) {
+                        // Streaming / indeterminate WAV size: guard against trailing C2PA/JUMBF blocks
+                        findTrailingMetadataOffset(bytes, bodyStart) - bodyStart
+                    } else {
+                        rawChunkSize.toInt().coerceIn(0, available)
+                    }
                     break
                 }
             }
+
+            if (rawChunkSize == 0xFFFFFFFFL || rawChunkSize > (bytes.size - bodyStart).toLong()) {
+                break
+            }
             // RIFF chunks are word-aligned (padded to even byte count)
-            val paddedSize = chunkSize + (chunkSize and 1)
-            offset = bodyStart + paddedSize
+            val paddedSize = rawChunkSize + (rawChunkSize and 1L)
+            val nextOffset = bodyStart.toLong() + paddedSize
+            if (nextOffset <= offset.toLong() || nextOffset > bytes.size.toLong()) break
+            offset = nextOffset.toInt()
         }
 
+        val safeRate = sampleRate.coerceAtLeast(8000)
+        val safeChannels = channels.coerceIn(1, 2)
+
         if (dataOffset < 0 || dataLength <= 0) {
-            // Fallback: strip standard 44-byte header
-            return PcmAudio(bytes.copyOfRange(44, bytes.size), sampleRate, channels)
+            val fallbackEnd = findTrailingMetadataOffset(bytes, 44)
+            val blockAlign = 2 * safeChannels
+            val rawLen = (fallbackEnd - 44).coerceAtLeast(0)
+            val alignedLen = rawLen - (rawLen % blockAlign)
+            return PcmAudio(bytes.copyOfRange(44, 44 + alignedLen), safeRate, safeChannels)
         }
-        if (bitsPerSample != 16) {
-            // Let MediaCodec handle unusual bit depths
+
+        if (audioFormat == WAVE_FORMAT_IEEE_FLOAT && bitsPerSample == 32) {
+            val blockAlign = 4 * safeChannels
+            val alignedLen = dataLength - (dataLength % blockAlign)
+            val sampleCount = alignedLen / 4
+            val pcmOut = ByteArray(sampleCount * 2)
+            val outBuf = ByteBuffer.wrap(pcmOut).order(ByteOrder.LITTLE_ENDIAN)
+            for (i in 0 until sampleCount) {
+                val f = buf.getFloat(dataOffset + i * 4).coerceIn(-1f, 1f)
+                val s = (f * 32767f).toInt().coerceIn(-32768, 32767).toShort()
+                outBuf.putShort(i * 2, s)
+            }
+            return PcmAudio(pcmOut, safeRate, safeChannels)
+        }
+
+        if (bitsPerSample != 16 || (audioFormat != WAVE_FORMAT_PCM && audioFormat != 0)) {
             return decodeCompressedAudio(bytes)
         }
+
+        val blockAlign = 2 * safeChannels
+        val alignedLen = dataLength - (dataLength % blockAlign)
         return PcmAudio(
-            pcmBytes = bytes.copyOfRange(dataOffset, dataOffset + dataLength),
-            sampleRate = sampleRate.coerceAtLeast(8000),
-            channelCount = channels.coerceIn(1, 2),
+            pcmBytes = bytes.copyOfRange(dataOffset, dataOffset + alignedLen),
+            sampleRate = safeRate,
+            channelCount = safeChannels,
         )
+    }
+
+    /**
+     * Scans the tail of an indeterminate/unbounded stream for known trailing RIFF/C2PA/JUMBF
+     * metadata chunk signatures (`c2pa`, `jumb`, `JUMB`, `LIST`, `id3 `) so non-audio bytes
+     * are never decoded as PCM samples.
+     */
+    private fun findTrailingMetadataOffset(bytes: ByteArray, startOffset: Int): Int {
+        val safeStart = startOffset.coerceIn(0, bytes.size)
+        if (bytes.size - safeStart < 16) return bytes.size
+        // Check from end backwards within the last 64 KB for C2PA/JUMBF box or RIFF trailer tags
+        val scanStart = maxOf(safeStart, bytes.size - 65_536)
+        val markers = arrayOf("jumb", "JUMB", "c2pa", "ID3 ")
+        for (i in scanStart..(bytes.size - 8)) {
+            for (m in markers) {
+                if (bytes[i] == m[0].code.toByte() &&
+                    bytes[i + 1] == m[1].code.toByte() &&
+                    bytes[i + 2] == m[2].code.toByte() &&
+                    bytes[i + 3] == m[3].code.toByte()
+                ) {
+                    // JUMBF boxes typically prefix their 4-byte length immediately before "jumb"
+                    val boxStart = if ((m == "jumb" || m == "JUMB") && i >= safeStart + 4) i - 4 else i
+                    return boxStart.coerceAtLeast(safeStart)
+                }
+            }
+        }
+        return bytes.size
     }
 
     private fun findAudioTrackIndex(extractor: MediaExtractor): Int {

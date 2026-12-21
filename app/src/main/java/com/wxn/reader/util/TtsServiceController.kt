@@ -200,6 +200,7 @@ class TtsServiceController @Inject constructor(
     @OptIn(UnstableApi::class)
     override fun stop(context: Context) {
         Logger.i("TtsServiceController: 停止")
+        stateHolder.stopPlaying()
         executeOnServiceReady {
             service?.stopTts()?.let {
                 unbindService(context)

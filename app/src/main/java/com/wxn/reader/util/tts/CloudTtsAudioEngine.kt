@@ -9,7 +9,9 @@ import com.wxn.base.bean.SpeakSentence
 import com.wxn.base.bean.TTSEngineType
 import com.wxn.base.bean.TtsFallbackPolicy
 import com.wxn.base.util.Logger
+import com.wxn.bookread.data.model.preference.TtsPreferences
 import com.wxn.reader.util.tts.offline.OfflineTtsRepository
+import com.wxn.reader.util.tts.offline.TtsDownloadPriorityCoordinator
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineExceptionHandler
@@ -29,23 +31,27 @@ import kotlinx.coroutines.sync.withLock
 import java.security.MessageDigest
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicLong
+import kotlin.math.abs
 import kotlin.math.roundToInt
 
 /**
  * Unified cloud & offline-cached TTS playback engine for Gemini 3.8 TTS and Microsoft Edge TTS.
  *
- * - Batches paragraphs into ~1,200-1,800 char chunks (~1.5-2 min) for Edge TTS or ~4,500-5,500
- *   char chunks (~4.5-6 min) for Gemini 3.8 TTS so chapters need only 2-3 API calls.
- * - Checks OfflineTtsRepository, in-memory lookahead cache, and TtsChunkCache disk cache before network synthesis.
- * - Uses lazy 1-chunk prefetch triggered only after the active chunk passes ~70% playback.
- * - Supports exact resume (chunkIndex, paragraphIndex, currentPositionMs) across pauses and errors.
- * - Drives live paragraph highlighting via Edge sentence boundaries or proportional char timing for Gemini.
- * - Enforces 3-way fallback policy: STRICT_LOCK, AUTO_SWITCH_EDGE, OFFLINE_SYSTEM_ONLY.
+ * - Gemini Gear 1 Probe (~75-100 words, 0 prefetch on fresh play/voice switch/jump) transitions
+ *   to Gear 2 Immersion (~2,800-3,400 chars / ~450-550 words snapped strictly to paragraph breaks)
+ *   with 1-chunk lazy prefetch triggered only at ~65-70% played.
+ * - Priority 0 synthesis lease preempts background chapter downloads immediately.
+ * - Decouples `currentSentenceIndex` / `currentLocator` highlight tracking from whole-chapter
+ *   duration math (`totalChapterMs = cachedExactDurationMs + uncachedEstimatedDurationMs`).
+ * - Applies fast 24 kHz Kotlin PCM polish once before caching Gemini chunks, bypasses AudioTrack
+ *   PlaybackParams speed-resampling at 1.0x, and applies ~30 ms micro volume fade ramps.
  */
 class CloudTtsAudioEngine(
     private val chunkCache: TtsChunkCache? = null,
     private val offlineRepo: OfflineTtsRepository? = null,
     private val resumeStore: TtsResumeStore? = null,
+    private val voicePreviewPlayer: TtsVoicePreviewPlayer? = null,
+    private val priorityCoordinator: TtsDownloadPriorityCoordinator? = null,
 ) {
 
     data class Config(
@@ -61,7 +67,7 @@ class CloudTtsAudioEngine(
         val dualVoiceHindiDialogue: Boolean = false,
         val hindiDialogueVoice: String = "hi-IN-SwaraNeural",
         val geminiApiKeys: List<String> = emptyList(),
-        val devanagariHinglishAudio: Boolean = false,
+        val devanagariHinglishAudio: Boolean = true,
         val customPronunciationsJson: String = "",
         val audioPoolMaxMb: Int = 500,
         val highlightSyncOffsetMs: Long = 0L,
@@ -92,6 +98,8 @@ class CloudTtsAudioEngine(
         ) {}
         fun onNonBlockingNotice(message: String) {}
         fun onActiveEngineChanged(engine: TTSEngineType) {}
+        fun onActiveModelChanged(model: String) {}
+        fun onDailyLimitReached(reached: Boolean) {}
         fun onBufferingChanged(isBuffering: Boolean) {}
         fun onFallbackToSystemTts(sentenceIndex: Int) {}
     }
@@ -100,6 +108,8 @@ class CloudTtsAudioEngine(
         val audio: PcmAudio,
         val boundaries: List<EdgeBoundary>,
         val usedEngine: TTSEngineType,
+        val usedModel: String,
+        val usedVoice: String,
     )
 
     private val exceptionHandler = CoroutineExceptionHandler { _, throwable ->
@@ -151,6 +161,9 @@ class CloudTtsAudioEngine(
     private var trackChannelCount: Int = 0
 
     @Volatile
+    private var playbackParamsEngaged: Boolean = false
+
+    @Volatile
     private var totalFramesWritten: Long = 0L
 
     // Fallback & adaptive cooldown state
@@ -199,6 +212,7 @@ class CloudTtsAudioEngine(
             edgeFallbackChunksRemaining = 0
             geminiCooldownUntilMs = 0L
             consecutive429Count = 0
+            lazyPrefetchedForChunk = -1
         }
         applySpeedToTrack(config.speed)
     }
@@ -209,20 +223,59 @@ class CloudTtsAudioEngine(
         resumeChunkIndex: Int? = null,
         resumePositionMs: Long = 0L,
     ) {
-        val isGemini = currentConfig?.engineType == TTSEngineType.GEMINI
-        val newChunks = if (isGemini) {
-            TtsChunker.buildChunks(
-                sentences = sentences,
-                targetMinChars = TtsChunker.GEMINI_TARGET_MIN_CHUNK_CHARS,
-                targetMaxChars = TtsChunker.GEMINI_TARGET_MAX_CHUNK_CHARS,
-            )
+        val config = currentConfig
+        val isGemini = config?.engineType == TTSEngineType.GEMINI
+        val clampedStart = if (sentences.isNotEmpty()) {
+            startSentenceIndex.coerceIn(0, sentences.lastIndex)
         } else {
-            TtsChunker.buildChunks(sentences)
+            0
         }
-        val targetChunkIdx = if (resumeChunkIndex != null && resumeChunkIndex in newChunks.indices) {
-            resumeChunkIndex
+
+        val (newChunks, targetChunkIdx) = if (isGemini) {
+            val chapterIdx = sentences.firstOrNull()?.locator?.chapterIndex ?: 0
+            val downloadedOffline = config != null && config.bookId > 0L && run {
+                val key = cacheKeyFor(config, chapterIdx, 0, TTSEngineType.GEMINI)
+                offlineRepo?.isChapterDownloaded(
+                    bookId = config.bookId,
+                    chapterIndex = chapterIdx,
+                    engine = key.engine,
+                    voice = key.voice,
+                    model = key.model,
+                ) == true
+            }
+            if (downloadedOffline) {
+                val gear2 = TtsChunker.buildChunks(
+                    sentences = sentences,
+                    targetMinChars = TtsChunker.GEMINI_TARGET_MIN_CHUNK_CHARS,
+                    targetMaxChars = TtsChunker.GEMINI_TARGET_MAX_CHUNK_CHARS,
+                )
+                val idx = if (resumeChunkIndex != null && resumeChunkIndex in gear2.indices) {
+                    resumeChunkIndex
+                } else {
+                    TtsChunker.findChunkForSentence(gear2, clampedStart)
+                }
+                gear2 to idx
+            } else {
+                val (adaptive, adaptiveTarget) = TtsChunker.buildGeminiAdaptiveChunks(
+                    sentences = sentences,
+                    startSentenceIndex = clampedStart,
+                    probeAlreadyCached = false,
+                )
+                val idx = if (resumeChunkIndex != null && resumeChunkIndex in adaptive.indices) {
+                    resumeChunkIndex
+                } else {
+                    adaptiveTarget
+                }
+                adaptive to idx
+            }
         } else {
-            TtsChunker.findChunkForSentence(newChunks, startSentenceIndex)
+            val edgeChunks = TtsChunker.buildChunks(sentences)
+            val idx = if (resumeChunkIndex != null && resumeChunkIndex in edgeChunks.indices) {
+                resumeChunkIndex
+            } else {
+                TtsChunker.findChunkForSentence(edgeChunks, clampedStart)
+            }
+            edgeChunks to idx
         }
 
         clearPrefetchCache()
@@ -230,21 +283,33 @@ class CloudTtsAudioEngine(
         lazyPrefetchedForChunk = -1
         chunks = newChunks
         currentChunkIndex = targetChunkIdx
-        pendingResumeOffsetMs = if (resumeChunkIndex != null && resumeChunkIndex in newChunks.indices) {
+
+        val targetChunk = newChunks.getOrNull(targetChunkIdx)
+        val initialOffsetMs = if (resumeChunkIndex != null && resumeChunkIndex in newChunks.indices) {
             resumePositionMs.coerceAtLeast(0L)
+        } else if (targetChunk != null && clampedStart > targetChunk.firstSentenceIndex) {
+            val startPara = sentences.getOrNull(clampedStart)?.locator?.startParagraphIndex
+                ?: targetChunk.firstParagraphIndex
+            val estDurMs = estimateChunkDurationMs(targetChunkIdx)
+            val timings = TtsChunker.computeSegmentTimings(targetChunk, estDurMs)
+            timings.firstOrNull { it.paragraphIndex >= startPara }?.startMs ?: 0L
         } else {
             0L
         }
-        currentChunkPositionMs = pendingResumeOffsetMs
-        newChunks.getOrNull(targetChunkIdx)?.let { c ->
-            currentParagraphIndex = c.firstParagraphIndex
-            currentSentenceIndex = c.firstSentenceIndex
+
+        pendingResumeOffsetMs = initialOffsetMs
+        currentChunkPositionMs = initialOffsetMs
+        if (targetChunk != null) {
+            val startPara = sentences.getOrNull(clampedStart)?.locator?.startParagraphIndex
+                ?: targetChunk.firstParagraphIndex
+            currentParagraphIndex = startPara
+            currentSentenceIndex = clampedStart
         }
 
         waitingChapterDeferred?.complete(newChunks.isNotEmpty())
         waitingChapterDeferred = null
 
-        // Eager prefetch on Play is disabled; next chunk is lazily prefetched at ~70% playback.
+        // 0 prefetch on fresh play / voice switch / jump; lazy prefetch fires only at ~65-70% played.
         emitProgressSnapshot(forcePersist = false)
     }
 
@@ -272,13 +337,14 @@ class CloudTtsAudioEngine(
         ) {
             isPlayingFlag = false
             listener?.onError(
-                message = "Gemini API key is missing. Add it in TTS Settings.",
+                message = "Add a Gemini API key in Engines & Voices, or continue with Edge.",
                 isApiKeyMissing = true,
                 isNetworkIssue = false,
             )
             return
         }
 
+        listener?.onDailyLimitReached(false)
         val genId = playbackGenerationId.incrementAndGet()
         isPlayingFlag = true
         val prevJob = playJob
@@ -308,7 +374,7 @@ class CloudTtsAudioEngine(
                         pendingResumeOffsetMs = currentChunkPositionMs
                         persistResumeState()
                         isPlayingFlag = false
-                        pauseAndFlushTrack()
+                        pauseAndFlushTrackWithFade()
                         listener?.onError("Audio playback error: ${t.message ?: "Unknown error"}", false, false)
                     }
                 }
@@ -324,12 +390,11 @@ class CloudTtsAudioEngine(
         val prevJob = playJob
         playJob = null
         prevJob?.cancel()
-        pauseAndFlushTrack()
         scope.launch(exceptionHandler) {
             playbackMutex.withLock {
                 if (playbackGenerationId.get() == genId) {
                     runCatching { prevJob?.cancelAndJoin() }
-                    pauseAndFlushTrack()
+                    pauseAndFlushTrackWithFade()
                 }
             }
         }
@@ -351,13 +416,12 @@ class CloudTtsAudioEngine(
         currentChunkPositionMs = 0L
         pendingResumeOffsetMs = 0L
         edgeFallbackChunksRemaining = 0
-        releaseTrack()
         scope.launch(exceptionHandler) {
             playbackMutex.withLock {
                 if (playbackGenerationId.get() == genId) {
                     runCatching { prevJob?.cancelAndJoin() }
                     clearPrefetchCache()
-                    releaseTrack()
+                    releaseTrackWithFade()
                 }
             }
         }
@@ -436,7 +500,8 @@ class CloudTtsAudioEngine(
         val chapterIndex = list.first().locator.chapterIndex
         val offlineTarget = currentConfig?.let { cfg ->
             if (cfg.bookId > 0L) {
-                offlineRepo?.findParagraphTarget(cfg.bookId, chapterIndex, paragraphIndex)
+                val key = cacheKeyFor(cfg, chapterIndex, 0, cfg.engineType)
+                offlineRepo?.findParagraphTarget(cfg.bookId, chapterIndex, paragraphIndex, key.engine, key.voice, key.model)
             } else {
                 null
             }
@@ -479,7 +544,8 @@ class CloudTtsAudioEngine(
         val seg = chunk.segments.firstOrNull { it.sentenceIndex >= sentenceIndex } ?: chunk.segments.firstOrNull()
         val offlineTarget = currentConfig?.let { cfg ->
             if (cfg.bookId > 0L && seg != null) {
-                offlineRepo?.findParagraphTarget(cfg.bookId, chunk.locator.chapterIndex, seg.paragraphIndex)
+                val key = cacheKeyFor(cfg, chunk.locator.chapterIndex, targetIdx, cfg.engineType)
+                offlineRepo?.findParagraphTarget(cfg.bookId, chunk.locator.chapterIndex, seg.paragraphIndex, key.engine, key.voice, key.model)
             } else {
                 null
             }
@@ -518,9 +584,10 @@ class CloudTtsAudioEngine(
         val list = chunks
         if (list.isEmpty()) return false
         val chapterIndex = list.first().locator.chapterIndex
-        val bookId = currentConfig?.bookId ?: 0L
-        val offlineTarget = if (bookId > 0L) {
-            offlineRepo?.findChapterPositionTarget(bookId, chapterIndex, positionMs)
+        val cfg = currentConfig
+        val offlineTarget = if (cfg != null && cfg.bookId > 0L) {
+            val key = cacheKeyFor(cfg, chapterIndex, 0, cfg.engineType)
+            offlineRepo?.findChapterPositionTarget(cfg.bookId, chapterIndex, positionMs, key.engine, key.voice, key.model)
         } else {
             null
         }
@@ -576,7 +643,7 @@ class CloudTtsAudioEngine(
         playJob = null
         prevJob?.cancel()
         clearPrefetchCache()
-        releaseTrack()
+        lazyPrefetchedForChunk = -1
 
         currentChunkIndex = targetChunkIndex
         pendingResumeOffsetMs = targetOffsetMs.coerceAtLeast(0L)
@@ -599,7 +666,7 @@ class CloudTtsAudioEngine(
                     }
                     runCatching { prevJob?.cancelAndJoin() }
                     clearPrefetchCache()
-                    releaseTrack()
+                    releaseTrackWithFade()
                     if (playbackGenerationId.get() != genId || !isPlayingFlag || !scope.isActive) {
                         return@withLock
                     }
@@ -614,9 +681,18 @@ class CloudTtsAudioEngine(
                             pendingResumeOffsetMs = currentChunkPositionMs
                             persistResumeState()
                             isPlayingFlag = false
-                            releaseTrack()
+                            releaseTrackWithFade()
                             listener?.onError("Audio playback error: ${t.message ?: "Unknown error"}", false, false)
                         }
+                    }
+                }
+            }
+        } else {
+            scope.launch(exceptionHandler) {
+                playbackMutex.withLock {
+                    if (playbackGenerationId.get() == genId) {
+                        runCatching { prevJob?.cancelAndJoin() }
+                        releaseTrackWithFade()
                     }
                 }
             }
@@ -635,7 +711,7 @@ class CloudTtsAudioEngine(
                 pendingResumeOffsetMs = currentChunkPositionMs
                 persistResumeState()
                 isPlayingFlag = false
-                pauseAndFlushTrack()
+                pauseAndFlushTrackWithFade()
                 listener?.onTimerExpired()
                 return
             }
@@ -649,7 +725,7 @@ class CloudTtsAudioEngine(
             ) {
                 persistResumeState()
                 isPlayingFlag = false
-                pauseAndFlushTrack()
+                pauseAndFlushTrackWithFade()
                 listener?.onFallbackToSystemTts(currentSentenceIndex)
                 return
             }
@@ -679,13 +755,12 @@ class CloudTtsAudioEngine(
                         pendingResumeOffsetMs = currentChunkPositionMs
                         persistResumeState()
                         isPlayingFlag = false
-                        pauseAndFlushTrack()
-                        if (err.httpStatusCode == 429 && config.fallbackPolicy == TtsFallbackPolicy.STRICT_LOCK) {
-                            listener?.onNonBlockingNotice("Gemini rate limit (429) — fetcher paused. Tap Play to resume.")
-                            listener?.onError(err.userMessage, err.isApiKeyIssue, err.isNetworkIssue)
-                        } else {
-                            listener?.onError(err.userMessage, err.isApiKeyIssue, err.isNetworkIssue)
+                        pauseAndFlushTrackWithFade()
+                        if (err.isDailyQuotaExhausted) {
+                            listener?.onDailyLimitReached(true)
+                            listener?.onNonBlockingNotice(GeminiTtsClient.DAILY_LIMIT_NOTICE)
                         }
+                        listener?.onError(err.userMessage, err.isApiKeyIssue, err.isNetworkIssue)
                         return
                     }
                     else -> {
@@ -693,7 +768,7 @@ class CloudTtsAudioEngine(
                         pendingResumeOffsetMs = currentChunkPositionMs
                         persistResumeState()
                         isPlayingFlag = false
-                        pauseAndFlushTrack()
+                        pauseAndFlushTrackWithFade()
                         listener?.onError("Audio synthesis failed: ${err.message ?: "Unknown error"}", false, false)
                         return
                     }
@@ -703,6 +778,9 @@ class CloudTtsAudioEngine(
             if (!scope.isActive || !isPlayingFlag || playbackGenerationId.get() != genId) return
 
             listener?.onActiveEngineChanged(synthesized.usedEngine)
+            if (synthesized.usedEngine == TTSEngineType.GEMINI && synthesized.usedModel.isNotBlank()) {
+                listener?.onActiveModelChanged(synthesized.usedModel)
+            }
 
             val bytesPerFrame = 2 * synthesized.audio.channelCount.coerceIn(1, 2)
             val totalFrames = synthesized.audio.pcmBytes.size / bytesPerFrame
@@ -726,6 +804,16 @@ class CloudTtsAudioEngine(
                     chunk = chunk,
                     totalDurationMs = chunkDurationMs,
                     boundaries = synthesized.boundaries,
+                )
+            }
+
+            // Save ~6-8s real-book preview clip into protected filesDir/voice_previews/ if not yet captured
+            if (synthesized.usedVoice.isNotBlank()) {
+                voicePreviewPlayer?.saveBookPreviewClipIfMissing(
+                    engine = synthesized.usedEngine,
+                    voiceId = synthesized.usedVoice,
+                    audio = synthesized.audio,
+                    timings = timings,
                 )
             }
 
@@ -820,6 +908,9 @@ class CloudTtsAudioEngine(
         val clipStartFrame = currentHead
         val clipEndFrame = clipStartFrame + remainingFrames
 
+        // ~30 ms micro fade-in volume ramp on start/resume/switch
+        fadeInTrack(track)
+
         var lastEmittedSentenceIdx = -1
         var lastEmittedParagraphIdx = -1
         var lastProgressEmitMs = 0L
@@ -842,7 +933,7 @@ class CloudTtsAudioEngine(
             val playedMs = ((totalPlayedFrames * 1000L) / audio.sampleRate).coerceIn(0L, chunkDurationMs)
             currentChunkPositionMs = playedMs
 
-            // Lazy 1-chunk prefetch only after the active chunk passes ~70% playback
+            // Lazy 1-chunk prefetch only after the active chunk passes ~65-70% playback
             if (chunkDurationMs > 0L &&
                 playedMs >= (chunkDurationMs * LAZY_PREFETCH_THRESHOLD).toLong() &&
                 lazyPrefetchedForChunk != chunk.chunkIndex
@@ -851,6 +942,7 @@ class CloudTtsAudioEngine(
                 triggerLazyNextChunkPrefetch(chunk.chunkIndex)
             }
 
+            // Highlight sync strictly driven by chunk-local timings (decoupled from whole-chapter math)
             val effectivePlayedMs = (playedMs - highlightSyncOffsetMs).coerceIn(0L, chunkDurationMs)
             val activeSeg = timings.lastOrNull { effectivePlayedMs >= it.startMs } ?: timings.firstOrNull()
             if (activeSeg != null) {
@@ -967,9 +1059,9 @@ class CloudTtsAudioEngine(
         isPrefetch: Boolean,
     ): SynthesizedChunk {
         val chapterIndex = chunk.locator.chapterIndex
+        val primaryKey = cacheKeyFor(config, chapterIndex, chunk.chunkIndex, config.engineType, chunk.contentHash)
 
-        // 1. Check Offline Chapter Downloader store first (strictly isolated by engine + voice)
-        val primaryKey = cacheKeyFor(config, chapterIndex, chunk.chunkIndex, config.engineType)
+        // 1. Check Offline Chapter Downloader store first (strictly isolated by engine, model, voice)
         if (config.bookId > 0L) {
             val offlineAudio = offlineRepo?.loadChunkAudio(
                 bookId = config.bookId,
@@ -977,6 +1069,7 @@ class CloudTtsAudioEngine(
                 chunkIndex = chunk.chunkIndex,
                 engine = primaryKey.engine,
                 voice = primaryKey.voice,
+                model = primaryKey.model,
             )
             if (offlineAudio != null) {
                 val manifest = offlineRepo?.loadManifest(
@@ -984,44 +1077,65 @@ class CloudTtsAudioEngine(
                     chapterIndex = chapterIndex,
                     engine = primaryKey.engine,
                     voice = primaryKey.voice,
+                    model = primaryKey.model,
                 )
-                val resolvedEngine = when (manifest?.engine) {
-                    TTSEngineType.GEMINI.name -> TTSEngineType.GEMINI
-                    TTSEngineType.OFFLINE_NEURAL_AI.name -> TTSEngineType.OFFLINE_NEURAL_AI
-                    else -> TTSEngineType.EDGE_TTS
-                }
-                val boundaries = if (manifest != null) {
-                    val mc = manifest.chunks.firstOrNull { it.chunkIndex == chunk.chunkIndex }
-                    val wordBoundaries = mc?.wordTimings.orEmpty().map {
-                        EdgeBoundary(it.offsetMs, it.durationMs, it.text, isWord = true)
+                val mc = manifest?.chunks?.firstOrNull { it.chunkIndex == chunk.chunkIndex }
+                val hashMatches = mc == null || mc.contentHash.isEmpty() || mc.contentHash == chunk.contentHash
+                if (hashMatches) {
+                    val resolvedEngine = when (manifest?.engine) {
+                        TTSEngineType.GEMINI.name -> TTSEngineType.GEMINI
+                        TTSEngineType.OFFLINE_NEURAL_AI.name -> TTSEngineType.OFFLINE_NEURAL_AI
+                        else -> TTSEngineType.EDGE_TTS
                     }
-                    val chunkSentenceTimings = mc?.sentenceTimings.orEmpty()
-                    if (resolvedEngine == TTSEngineType.EDGE_TTS && wordBoundaries.isNotEmpty()) {
-                        wordBoundaries
-                    } else if (chunkSentenceTimings.isNotEmpty()) {
-                        chunkSentenceTimings.map {
-                            EdgeBoundary(it.startMs, (it.endMs - it.startMs).coerceAtLeast(0L), "", isWord = false)
+                    val boundaries = if (manifest != null) {
+                        val wordBoundaries = mc?.wordTimings.orEmpty().map {
+                            EdgeBoundary(it.offsetMs, it.durationMs, it.text, isWord = true)
+                        }
+                        val chunkSentenceTimings = mc?.sentenceTimings.orEmpty()
+                        if (resolvedEngine == TTSEngineType.EDGE_TTS && wordBoundaries.isNotEmpty()) {
+                            wordBoundaries
+                        } else if (chunkSentenceTimings.isNotEmpty()) {
+                            chunkSentenceTimings.map {
+                                EdgeBoundary(it.startMs, (it.endMs - it.startMs).coerceAtLeast(0L), "", isWord = false)
+                            }
+                        } else {
+                            manifest.paragraphMappings
+                                .filter { it.chunkIndex == chunk.chunkIndex }
+                                .map { EdgeBoundary(it.startMsInChunk, (it.endMsInChunk - it.startMsInChunk).coerceAtLeast(0L), "") }
                         }
                     } else {
-                        manifest.paragraphMappings
-                            .filter { it.chunkIndex == chunk.chunkIndex }
-                            .map { EdgeBoundary(it.startMsInChunk, (it.endMsInChunk - it.startMsInChunk).coerceAtLeast(0L), "") }
+                        emptyList()
                     }
-                } else {
-                    emptyList()
+                    val rawVoice = when (resolvedEngine) {
+                        TTSEngineType.GEMINI -> config.geminiVoice
+                        TTSEngineType.EDGE_TTS -> config.edgeVoice
+                        else -> primaryKey.voice
+                    }
+                    return SynthesizedChunk(
+                        audio = offlineAudio,
+                        boundaries = boundaries,
+                        usedEngine = resolvedEngine,
+                        usedModel = manifest?.model ?: primaryKey.model,
+                        usedVoice = rawVoice,
+                    )
                 }
-                return SynthesizedChunk(
-                    audio = offlineAudio,
-                    boundaries = boundaries,
-                    usedEngine = resolvedEngine,
-                )
             }
         }
 
-        // 2. Check disk lookahead cache
+        // 2. Check disk lookahead cache (validates contentHash on unpinned live chunks)
         if (config.bookId > 0L) {
             chunkCache?.get(primaryKey)?.let { cached ->
-                return SynthesizedChunk(cached.audio, cached.boundaries, config.engineType)
+                val rawVoice = when (config.engineType) {
+                    TTSEngineType.GEMINI -> config.geminiVoice
+                    else -> config.edgeVoice
+                }
+                return SynthesizedChunk(
+                    audio = cached.audio,
+                    boundaries = cached.boundaries,
+                    usedEngine = config.engineType,
+                    usedModel = primaryKey.model,
+                    usedVoice = rawVoice,
+                )
             }
         }
 
@@ -1032,11 +1146,18 @@ class CloudTtsAudioEngine(
             )
         }
 
-        // 3. Synthesize online with 3-way policy handling
-        return when (config.engineType) {
-            TTSEngineType.GEMINI -> synthesizeGeminiWithPolicy(chunk, config, isPrefetch)
-            TTSEngineType.EDGE_TTS -> synthesizeEdgeAndCache(chunk, config)
-            else -> throw TtsSynthesisException("Unsupported cloud engine: ${config.engineType}")
+        // 3. Synthesize online under Priority 0 lease (preempts background chapter downloads)
+        val liveBlock: suspend () -> SynthesizedChunk = {
+            when (config.engineType) {
+                TTSEngineType.GEMINI -> synthesizeGeminiWithPolicy(chunk, config, isPrefetch)
+                TTSEngineType.EDGE_TTS -> synthesizeEdgeAndCache(chunk, config)
+                else -> throw TtsSynthesisException("Unsupported cloud engine: ${config.engineType}")
+            }
+        }
+        return if (priorityCoordinator != null) {
+            priorityCoordinator.withLivePriority(liveBlock)
+        } else {
+            liveBlock()
         }
     }
 
@@ -1069,14 +1190,14 @@ class CloudTtsAudioEngine(
                 if (isPrefetch && config.fallbackPolicy == TtsFallbackPolicy.STRICT_LOCK) {
                     val waitSec = ((waitMs + 999L) / 1000L).coerceAtLeast(1L)
                     throw TtsSynthesisException(
-                        userMessage = "Cooldown: retrying in ${waitSec}s",
+                        userMessage = "Gemini is catching its breath (${waitSec}s)…",
                         httpStatusCode = 429,
                     )
                 }
                 var remainingMs = waitMs
                 while (remainingMs > 0L && scope.isActive && isPlayingFlag) {
                     val sec = ((remainingMs + 999L) / 1000L).coerceAtLeast(1L)
-                    listener?.onNonBlockingNotice("Cooldown: retrying in ${sec}s")
+                    listener?.onNonBlockingNotice("Gemini is catching its breath (${sec}s)…")
                     val step = minOf(1000L, remainingMs)
                     delay(step)
                     remainingMs -= step
@@ -1086,38 +1207,44 @@ class CloudTtsAudioEngine(
             try {
                 val keys = config.resolvedGeminiApiKeys()
                 val payloadText = prepareTtsPayloadText(chunk.text, config, isEdgeTarget = false)
-                val audio = if (config.dualVoiceHindiDialogue) {
-                    synthesizeDualVoiceGeminiChunk(payloadText, config)
-                } else {
-                    GeminiTtsClient.synthesizeWithRotation(
-                        text = payloadText,
-                        apiKeys = keys,
-                        model = config.geminiModel,
-                        voice = config.geminiVoice,
-                        stylePrompt = config.geminiStylePrompt,
-                        alternateModel = true,
-                        onStatus = { status -> listener?.onNonBlockingNotice(status) },
-                    )
-                }
+                val effectiveStyle = config.geminiStylePrompt.trim()
+                    .ifEmpty { TtsPreferences.DEFAULT_GEMINI_STYLE_PROMPT }
+
+                // Clean single-voice Gemini in Pass 5.1 (broken 2-voice Narrator:/Character: path parked)
+                val synthResult = GeminiTtsClient.synthesizeWithRotationDetailed(
+                    text = payloadText,
+                    apiKeys = keys,
+                    model = config.geminiModel,
+                    voice = config.geminiVoice,
+                    stylePrompt = effectiveStyle,
+                    alternateModel = true,
+                    onStatus = { status -> listener?.onNonBlockingNotice(status) },
+                )
+
+                // Fast zero-quota Kotlin PCM polish once before alignment & disk save
+                val polishedAudio = GeminiPcmPolish.polish(synthResult.audio)
+
                 consecutive429Count = 0
                 geminiCooldownUntilMs = 0L
                 val refinedBoundaries = runCatching {
                     GeminiTimingAligner.alignBoundaries(
                         chunk = chunk,
-                        audio = audio,
+                        audio = polishedAudio,
                         context = chunkCache?.context,
                         devanagariHinglishAudio = config.devanagariHinglishAudio,
                         customPronunciationsJson = config.customPronunciationsJson,
                         geminiApiKeys = keys,
                     )
                 }.getOrDefault(emptyList())
-                if (config.bookId > 0L) {
-                    val key = cacheKeyFor(config, chapterIndex, chunk.chunkIndex, TTSEngineType.GEMINI)
+
+                // Cache Gear 2 chunks into audio_pool (skip overwriting deterministic Gear 2 slots with tiny Gear 1 probe)
+                if (config.bookId > 0L && !chunk.isProbeChunk) {
+                    val key = cacheKeyFor(config, chapterIndex, chunk.chunkIndex, TTSEngineType.GEMINI, chunk.contentHash)
                     val maxBytes = if (config.audioPoolMaxMb > 0) config.audioPoolMaxMb.toLong() * 1024L * 1024L else 0L
                     runCatching {
                         chunkCache?.put(
                             key = key,
-                            audio = audio,
+                            audio = polishedAudio,
                             boundaries = refinedBoundaries,
                             chunk = chunk,
                             totalChunksInChapter = chunks.size,
@@ -1125,7 +1252,13 @@ class CloudTtsAudioEngine(
                         )
                     }
                 }
-                return SynthesizedChunk(audio, refinedBoundaries, TTSEngineType.GEMINI)
+                return SynthesizedChunk(
+                    audio = polishedAudio,
+                    boundaries = refinedBoundaries,
+                    usedEngine = TTSEngineType.GEMINI,
+                    usedModel = synthResult.modelUsed,
+                    usedVoice = config.geminiVoice,
+                )
             } catch (ce: CancellationException) {
                 throw ce
             } catch (e: TtsSynthesisException) {
@@ -1137,18 +1270,20 @@ class CloudTtsAudioEngine(
                         !isPrefetch
                     ) {
                         edgeFallbackChunksRemaining = 1
-                        listener?.onNonBlockingNotice("Gemini unreachable — switched to Edge TTS")
+                        listener?.onNonBlockingNotice("Gemini unreachable — continuing on Edge")
                         return synthesizeEdgeAndCache(chunk, config)
                     }
                     throw e
                 }
 
                 if (e.isDailyQuotaExhausted) {
-                    listener?.onNonBlockingNotice("Daily quota reached")
+                    listener?.onDailyLimitReached(true)
                     if (config.fallbackPolicy == TtsFallbackPolicy.AUTO_SWITCH_EDGE && !isPrefetch) {
                         edgeFallbackChunksRemaining = 1
+                        listener?.onNonBlockingNotice("Daily Gemini limit reached (resets 1:30 PM IST) — continuing on Edge.")
                         return synthesizeEdgeAndCache(chunk, config)
                     }
+                    listener?.onNonBlockingNotice(GeminiTtsClient.DAILY_LIMIT_NOTICE)
                     throw e
                 }
 
@@ -1160,7 +1295,7 @@ class CloudTtsAudioEngine(
                 when (config.fallbackPolicy) {
                     TtsFallbackPolicy.STRICT_LOCK -> {
                         val backoffSec = ((backoffMs + 999L) / 1000L).coerceAtLeast(1L)
-                        listener?.onNonBlockingNotice("Cooldown: retrying in ${backoffSec}s")
+                        listener?.onNonBlockingNotice("Gemini is catching its breath (${backoffSec}s)…")
                         if (!isPrefetch && attempt < maxAttempts - 1) {
                             Logger.w("Gemini 429 under STRICT_LOCK; cooling down ${backoffMs}ms (attempt ${attempt + 1}/$maxAttempts)")
                             continue
@@ -1171,28 +1306,27 @@ class CloudTtsAudioEngine(
                         if (isPrefetch) {
                             throw e
                         }
-                        // Silent 2-chunk Edge fallback (this chunk + next chunk), then auto-recover to Gemini
                         edgeFallbackChunksRemaining = 1
-                        listener?.onNonBlockingNotice("Cooldown: retrying in ${((backoffMs + 999L) / 1000L).coerceAtLeast(1L)}s · using Edge TTS meanwhile")
+                        listener?.onNonBlockingNotice("Gemini is resting — continuing on Edge meanwhile")
                         return synthesizeEdgeAndCache(chunk, config)
                     }
                     TtsFallbackPolicy.OFFLINE_SYSTEM_ONLY -> throw e
                 }
             } catch (t: Throwable) {
                 val wrapped = TtsSynthesisException(
-                    userMessage = "Gemini TTS error: ${t.message ?: "Unknown error"}",
+                    userMessage = "Gemini couldn't synthesize this section. Try again or continue on Edge.",
                     isNetworkIssue = true,
                     cause = t,
                 )
                 if (config.fallbackPolicy == TtsFallbackPolicy.AUTO_SWITCH_EDGE && !isPrefetch) {
                     edgeFallbackChunksRemaining = 1
-                    listener?.onNonBlockingNotice("Gemini error — using Edge TTS")
+                    listener?.onNonBlockingNotice("Gemini unreachable — continuing on Edge")
                     return synthesizeEdgeAndCache(chunk, config)
                 }
                 throw wrapped
             }
         }
-        throw lastError ?: TtsSynthesisException("Gemini TTS synthesis failed.")
+        throw lastError ?: TtsSynthesisException("Gemini synthesis failed.")
     }
 
     private suspend fun synthesizeEdgeAndCache(
@@ -1200,10 +1334,16 @@ class CloudTtsAudioEngine(
         config: Config,
     ): SynthesizedChunk {
         val chapterIndex = chunk.locator.chapterIndex
-        val edgeKey = cacheKeyFor(config, chapterIndex, chunk.chunkIndex, TTSEngineType.EDGE_TTS)
+        val edgeKey = cacheKeyFor(config, chapterIndex, chunk.chunkIndex, TTSEngineType.EDGE_TTS, chunk.contentHash)
         if (config.bookId > 0L) {
             runCatching { chunkCache?.get(edgeKey) }.getOrNull()?.let { cached ->
-                return SynthesizedChunk(cached.audio, cached.boundaries, TTSEngineType.EDGE_TTS)
+                return SynthesizedChunk(
+                    audio = cached.audio,
+                    boundaries = cached.boundaries,
+                    usedEngine = TTSEngineType.EDGE_TTS,
+                    usedModel = edgeKey.model,
+                    usedVoice = config.edgeVoice,
+                )
             }
         }
 
@@ -1225,7 +1365,7 @@ class CloudTtsAudioEngine(
             throw e
         } catch (t: Throwable) {
             throw TtsSynthesisException(
-                userMessage = "Edge TTS synthesis failed: ${t.message ?: "Unknown error"}",
+                userMessage = "Edge TTS error: ${t.message ?: "Unknown error"}",
                 isNetworkIssue = true,
                 cause = t,
             )
@@ -1243,7 +1383,13 @@ class CloudTtsAudioEngine(
                 )
             }
         }
-        return SynthesizedChunk(result.audio, result.boundaries, TTSEngineType.EDGE_TTS)
+        return SynthesizedChunk(
+            audio = result.audio,
+            boundaries = result.boundaries,
+            usedEngine = TTSEngineType.EDGE_TTS,
+            usedModel = edgeKey.model,
+            usedVoice = config.edgeVoice,
+        )
     }
 
     private suspend fun prepareTtsPayloadText(
@@ -1270,7 +1416,7 @@ class CloudTtsAudioEngine(
     ): Boolean {
         if (config.bookId <= 0L) return false
         val key = cacheKeyFor(config, chapterIndex, chunkIndex, config.engineType)
-        if (offlineRepo?.loadChunkAudio(config.bookId, chapterIndex, chunkIndex, key.engine, key.voice) != null) {
+        if (offlineRepo?.loadChunkAudio(config.bookId, chapterIndex, chunkIndex, key.engine, key.voice, key.model) != null) {
             return true
         }
         return chunkCache?.contains(key) == true
@@ -1281,7 +1427,7 @@ class CloudTtsAudioEngine(
         val chapterIdx = chunks.firstOrNull()?.locator?.chapterIndex ?: return false
         if (cfg.bookId <= 0L) return false
         val key = cacheKeyFor(cfg, chapterIdx, 0, cfg.engineType)
-        return offlineRepo?.isChapterDownloaded(cfg.bookId, chapterIdx, key.engine, key.voice) == true
+        return offlineRepo?.isChapterDownloaded(cfg.bookId, chapterIdx, key.engine, key.voice, key.model) == true
     }
 
     private fun cacheKeyFor(
@@ -1289,88 +1435,48 @@ class CloudTtsAudioEngine(
         chapterIndex: Int,
         chunkIndex: Int,
         engine: TTSEngineType,
+        contentHash: String = "",
     ): TtsChunkCache.CacheKey {
         val primaryVoice = when (engine) {
             TTSEngineType.GEMINI -> config.geminiVoice
             else -> config.edgeVoice
         }
-        val secondaryVoice = if (config.dualVoiceHindiDialogue) {
-            when (engine) {
-                TTSEngineType.GEMINI -> TtsVoiceCatalog.resolveSecondaryGeminiVoice(
-                    primaryVoiceId = primaryVoice,
-                    configuredSecondary = config.hindiDialogueVoice,
-                )
-                else -> TtsVoiceCatalog.resolveSecondaryEdgeVoice(
-                    primaryShortName = primaryVoice,
-                    configuredSecondary = config.hindiDialogueVoice,
-                ).shortName
-            }
+        val effectiveStyle = config.geminiStylePrompt.trim()
+            .ifEmpty { TtsPreferences.DEFAULT_GEMINI_STYLE_PROMPT }
+        val modelKey = when (engine) {
+            TTSEngineType.GEMINI -> config.geminiModel.ifBlank { TtsPreferences.DEFAULT_GEMINI_MODEL }
+            TTSEngineType.EDGE_TTS -> "neural"
+            else -> "default"
+        }
+        val dualVoiceForEdge = engine == TTSEngineType.EDGE_TTS && config.dualVoiceHindiDialogue
+        val secondaryVoice = if (dualVoiceForEdge) {
+            TtsVoiceCatalog.resolveSecondaryEdgeVoice(
+                primaryShortName = primaryVoice,
+                configuredSecondary = config.hindiDialogueVoice,
+            ).shortName
         } else {
             ""
         }
         val voiceKey = when (engine) {
-            TTSEngineType.GEMINI -> {
-                val styleTag = if (config.geminiStylePrompt.isBlank()) {
-                    "nostyle"
-                } else {
-                    sha256Short(config.geminiStylePrompt)
-                }
-                "${config.geminiModel}_${primaryVoice}_$styleTag"
-            }
-            else -> primaryVoice
+            TTSEngineType.GEMINI -> "${primaryVoice}_${sha256Short(effectiveStyle)}"
+            else -> TtsChunkCache.voiceKeyForDualVoice(
+                baseVoiceKey = primaryVoice,
+                dualVoiceEnabled = dualVoiceForEdge,
+                primaryVoice = primaryVoice,
+                secondaryVoice = secondaryVoice,
+            )
         }
-        val finalVoiceKey = TtsChunkCache.voiceKeyForDualVoice(
-            baseVoiceKey = voiceKey,
-            dualVoiceEnabled = config.dualVoiceHindiDialogue,
-            primaryVoice = primaryVoice,
-            secondaryVoice = secondaryVoice,
-        )
         return TtsChunkCache.CacheKey(
             bookId = config.bookId,
             chapterIndex = chapterIndex,
             chunkIndex = chunkIndex,
             engine = engine.name,
-            voice = finalVoiceKey,
-            dualVoiceEnabled = config.dualVoiceHindiDialogue,
+            model = modelKey,
+            voice = voiceKey,
+            dualVoiceEnabled = dualVoiceForEdge,
             primaryVoice = primaryVoice,
             secondaryVoice = secondaryVoice,
-        )
-    }
-
-    private suspend fun synthesizeDualVoiceGeminiChunk(
-        text: String,
-        config: Config,
-    ): PcmAudio {
-        val keys = config.resolvedGeminiApiKeys()
-        val turns = HinglishDialogueRouter.splitNarratorCharacterTurns(text)
-        if (turns.none { it.isCharacter }) {
-            return GeminiTtsClient.synthesizeWithRotation(
-                text = text,
-                apiKeys = keys,
-                model = config.geminiModel,
-                voice = config.geminiVoice,
-                stylePrompt = config.geminiStylePrompt,
-                alternateModel = true,
-                onStatus = { status -> listener?.onNonBlockingNotice(status) },
-            )
-        }
-        val secondaryVoice = TtsVoiceCatalog.resolveSecondaryGeminiVoice(
-            primaryVoiceId = config.geminiVoice,
-            configuredSecondary = config.hindiDialogueVoice,
-        )
-        val script = HinglishDialogueRouter.formatMultiSpeakerScript(turns)
-        return GeminiTtsClient.synthesizeWithRotation(
-            text = script,
-            apiKeys = keys,
-            model = config.geminiModel,
-            voice = config.geminiVoice,
-            stylePrompt = config.geminiStylePrompt,
-            alternateModel = true,
-            speakerVoices = mapOf(
-                "Narrator" to config.geminiVoice,
-                "Character" to secondaryVoice,
-            ),
-            onStatus = { status -> listener?.onNonBlockingNotice(status) },
+            contentHash = contentHash,
         )
     }
 
@@ -1403,48 +1509,53 @@ class CloudTtsAudioEngine(
         return bytes.take(6).joinToString("") { "%02x".format(it) }
     }
 
-    private fun estimateChunkDurationMs(chunkIdx: Int): Long {
+    /**
+     * Returns exact observed/cached duration in ms for [chunkIdx] if available for the active
+     * `(engine, model, voice)`, or null if uncached.
+     */
+    private fun exactCachedChunkDurationMs(chunkIdx: Int): Long? {
         observedChunkDurationsMs[chunkIdx]?.let { return it }
-        val cfg = currentConfig
-        val chapterIdx = chunks.firstOrNull()?.locator?.chapterIndex ?: 0
-        if (cfg != null && cfg.bookId > 0L) {
-            offlineRepo?.loadManifest(cfg.bookId, chapterIdx)?.chunks
-                ?.firstOrNull { it.chunkIndex == chunkIdx }
-                ?.let { return it.durationMs.coerceAtLeast(500L) }
-        }
+        val cfg = currentConfig ?: return null
+        val chunk = chunks.getOrNull(chunkIdx) ?: return null
+        val chapterIdx = chunk.locator.chapterIndex
+        if (cfg.bookId <= 0L) return null
+        val key = cacheKeyFor(cfg, chapterIdx, chunkIdx, cfg.engineType, chunk.contentHash)
+        val manifest = offlineRepo?.loadManifest(cfg.bookId, chapterIdx, key.engine, key.voice, key.model)
+            ?: return null
+        val mc = manifest.chunks.firstOrNull { it.chunkIndex == chunkIdx } ?: return null
+        if (mc.contentHash.isNotEmpty() && mc.contentHash != chunk.contentHash) return null
+        return mc.durationMs.coerceAtLeast(500L)
+    }
+
+    private fun estimateChunkDurationMs(chunkIdx: Int): Long {
+        exactCachedChunkDurationMs(chunkIdx)?.let { return it }
         val chunkChars = chunks.getOrNull(chunkIdx)?.text?.length ?: 0
         val msPerChar = computeCalibratedMsPerChar()
         return (chunkChars * msPerChar).toLong().coerceAtLeast(1000L)
     }
 
-    private fun estimateChapterDurationMs(): Long {
-        val cfg = currentConfig
-        val chapterIdx = chunks.firstOrNull()?.locator?.chapterIndex ?: 0
-        if (cfg != null && cfg.bookId > 0L) {
-            offlineRepo?.loadManifest(cfg.bookId, chapterIdx)?.let {
-                if (it.totalDurationMs > 0L) return it.totalDurationMs
+    /**
+     * Computes stable whole-chapter clock:
+     * `totalChapterMs = cachedExactDurationMs + uncachedEstimatedDurationMs`
+     * Never collapses to partial cached chunks when later chunks remain uncached.
+     */
+    internal fun estimateChapterDurationMs(): Long {
+        if (chunks.isEmpty()) return 0L
+        val msPerChar = computeCalibratedMsPerChar()
+        var cachedExactDurationMs = 0L
+        var uncachedEstimatedDurationMs = 0L
+        for (c in chunks) {
+            val exact = exactCachedChunkDurationMs(c.chunkIndex)
+            if (exact != null) {
+                cachedExactDurationMs += exact
+            } else {
+                uncachedEstimatedDurationMs += (c.text.length * msPerChar).toLong().coerceAtLeast(1000L)
             }
         }
-        if (chunks.isEmpty()) return 0L
-        var sum = 0L
-        for (c in chunks) {
-            sum += estimateChunkDurationMs(c.chunkIndex)
-        }
-        return sum.coerceAtLeast(1000L)
+        return (cachedExactDurationMs + uncachedEstimatedDurationMs).coerceAtLeast(1000L)
     }
 
     private fun estimateChapterPositionMs(): Long {
-        val cfg = currentConfig
-        val chapterIdx = chunks.firstOrNull()?.locator?.chapterIndex ?: 0
-        if (cfg != null && cfg.bookId > 0L) {
-            offlineRepo?.loadManifest(cfg.bookId, chapterIdx)?.let { manifest ->
-                val chunkEntry = manifest.chunks.firstOrNull { it.chunkIndex == currentChunkIndex }
-                if (chunkEntry != null) {
-                    return (chunkEntry.startMsInChapter + currentChunkPositionMs)
-                        .coerceIn(0L, manifest.totalDurationMs.coerceAtLeast(1L))
-                }
-            }
-        }
         var prefix = 0L
         for (i in 0 until currentChunkIndex.coerceAtMost(chunks.size)) {
             prefix += estimateChunkDurationMs(i)
@@ -1517,12 +1628,18 @@ class CloudTtsAudioEngine(
             try {
                 val safeRate = sampleRate.coerceIn(8000, 192000)
                 val safeChannels = channelCount.coerceIn(1, 2)
+                val isUnitySpeed = abs(speed.coerceIn(0.25f, 3.0f) - 1.0f) < 0.01f
                 val existing = audioTrack
-                if (existing != null &&
+
+                // If returning to 1.0x after PlaybackParams was engaged, rebuild a clean AudioTrack
+                // so Android's Sonic/MediaPlayer speed-resampling is completely bypassed at 1.0x.
+                val canReuseExisting = existing != null &&
                     existing.state == AudioTrack.STATE_INITIALIZED &&
                     trackSampleRate == safeRate &&
-                    trackChannelCount == safeChannels
-                ) {
+                    trackChannelCount == safeChannels &&
+                    (!isUnitySpeed || !playbackParamsEngaged)
+
+                if (canReuseExisting && existing != null) {
                     applySpeedInternal(existing, speed)
                     if (existing.playState != AudioTrack.PLAYSTATE_PLAYING) {
                         existing.play()
@@ -1566,7 +1683,9 @@ class CloudTtsAudioEngine(
                     return null
                 }
 
+                playbackParamsEngaged = false
                 applySpeedInternal(track, speed)
+                runCatching { track.setVolume(0f) }
                 track.play()
                 audioTrack = track
                 trackSampleRate = safeRate
@@ -1593,30 +1712,61 @@ class CloudTtsAudioEngine(
     private fun applySpeedInternal(track: AudioTrack, speed: Float) {
         try {
             val clampedSpeed = speed.coerceIn(0.25f, 3.0f)
+            if (abs(clampedSpeed - 1.0f) < 0.01f && !playbackParamsEngaged) {
+                // Bypass AudioTrack PlaybackParams speed-resampling completely at 1.0x
+                return
+            }
             val params = PlaybackParams().setSpeed(clampedSpeed)
             track.playbackParams = params
+            playbackParamsEngaged = true
         } catch (t: Throwable) {
             Logger.w("CloudTtsAudioEngine: PlaybackParams speed failed (${t.message})")
         }
     }
 
-    private fun pauseAndFlushTrack() {
-        synchronized(trackLock) {
-            val track = audioTrack ?: return
-            try {
-                if (track.state == AudioTrack.STATE_INITIALIZED) {
-                    track.pause()
-                    track.flush()
-                    totalFramesWritten = track.playbackHeadPosition.toLong() and 0xFFFFFFFFL
-                }
-            } catch (t: Throwable) {
-                Logger.w("CloudTtsAudioEngine: pauseAndFlushTrack error: ${t.message}")
+    private fun fadeInTrack(track: AudioTrack) {
+        runCatching {
+            if (track.state != AudioTrack.STATE_INITIALIZED) return
+            val steps = 6
+            for (i in 1..steps) {
+                track.setVolume(i.toFloat() / steps.toFloat())
+                if (i < steps) Thread.sleep(5L)
             }
         }
     }
 
-    private fun releaseTrack() {
+    private fun fadeOutTrackLocked(track: AudioTrack) {
+        runCatching {
+            if (track.state == AudioTrack.STATE_INITIALIZED && track.playState == AudioTrack.PLAYSTATE_PLAYING) {
+                val steps = 6
+                for (i in (steps - 1) downTo 0) {
+                    track.setVolume(i.toFloat() / steps.toFloat())
+                    if (i > 0) Thread.sleep(5L)
+                }
+            }
+        }
+    }
+
+    private fun pauseAndFlushTrackWithFade() {
         synchronized(trackLock) {
+            val track = audioTrack ?: return
+            try {
+                if (track.state == AudioTrack.STATE_INITIALIZED) {
+                    fadeOutTrackLocked(track)
+                    track.pause()
+                    track.flush()
+                    runCatching { track.setVolume(1f) }
+                    totalFramesWritten = track.playbackHeadPosition.toLong() and 0xFFFFFFFFL
+                }
+            } catch (t: Throwable) {
+                Logger.w("CloudTtsAudioEngine: pauseAndFlushTrackWithFade error: ${t.message}")
+            }
+        }
+    }
+
+    private fun releaseTrackWithFade() {
+        synchronized(trackLock) {
+            audioTrack?.let { fadeOutTrackLocked(it) }
             releaseTrackInternal()
         }
     }
@@ -1626,6 +1776,7 @@ class CloudTtsAudioEngine(
         audioTrack = null
         trackSampleRate = 0
         trackChannelCount = 0
+        playbackParamsEngaged = false
         totalFramesWritten = 0L
         try {
             if (track.state == AudioTrack.STATE_INITIALIZED) {
@@ -1659,6 +1810,6 @@ class CloudTtsAudioEngine(
 
     companion object {
         private const val DEFAULT_MS_PER_CHAR = 66.7
-        private const val LAZY_PREFETCH_THRESHOLD = 0.70f
+        private const val LAZY_PREFETCH_THRESHOLD = 0.65f
     }
 }

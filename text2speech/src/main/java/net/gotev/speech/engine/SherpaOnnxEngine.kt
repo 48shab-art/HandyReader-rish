@@ -518,6 +518,12 @@ class SherpaOnnxEngine constructor(
                         }
                     }
                     audioTrackPlayer.onStreaming(utteranceId, samplesArray!!)
+                    onAudioGenerated?.invoke(
+                        samplesArray,
+                        audioSampleRate,
+                        engineModelConfig.engineModel,
+                        sidInt,
+                    )
                 }
             }
             if (isShuttingDown.get() || !isActive) {
@@ -674,5 +680,10 @@ class SherpaOnnxEngine constructor(
             }
         }
         return espeakPath to vocosPath
+    }
+
+    companion object {
+        @Volatile
+        var onAudioGenerated: ((samples: FloatArray, sampleRate: Int, modelName: String, speakerIndex: Int) -> Unit)? = null
     }
 }

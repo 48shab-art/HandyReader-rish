@@ -45,6 +45,7 @@ object GeminiTimingAligner {
                     context = context,
                     text = spoken,
                     apiKeys = geminiApiKeys,
+                    writeLog = false,
                 )
             }
             weights[i] = computeSpokenWeight(spoken)
