@@ -1205,7 +1205,7 @@ class TtsNavigator(
                                             voicePreviewPlayer.saveBookPreviewClipIfMissing(
                                                 engine = TTSEngineType.OFFLINE_NEURAL_AI,
                                                 voiceId = voiceKey,
-                                                audio = PcmAudio(pcmBytes = pcmBytes, sampleRate = sampleRate, channels = 1),
+                                                audio = PcmAudio(pcmBytes = pcmBytes, sampleRate = sampleRate, channelCount = 1),
                                             )
                                         }
                                     }
@@ -1269,7 +1269,7 @@ class TtsNavigator(
                                             voicePreviewPlayer.saveBookPreviewClipIfMissing(
                                                 engine = TTSEngineType.OFFLINE_NEURAL_AI,
                                                 voiceId = voiceKey,
-                                                audio = PcmAudio(pcmBytes = pcmBytes, sampleRate = sampleRate, channels = 1),
+                                                audio = PcmAudio(pcmBytes = pcmBytes, sampleRate = sampleRate, channelCount = 1),
                                             )
                                         }
                                     }

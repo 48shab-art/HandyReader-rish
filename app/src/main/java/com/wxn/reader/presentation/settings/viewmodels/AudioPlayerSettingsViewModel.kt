@@ -153,7 +153,7 @@ class AudioPlayerSettingsViewModel @Inject constructor(
     }
 
     fun toggleOfflineNeuralPreview(modelName: String, speakerId: Int) {
-        voicePreviewPlayer.toggleOfflineNeuralPreview("${modelName}_spk${speakerId}")
+        voicePreviewPlayer.toggleOfflineNeuralPreview(modelName, speakerId)
     }
 
     fun selectOfflineNeuralModel(modelName: String) {

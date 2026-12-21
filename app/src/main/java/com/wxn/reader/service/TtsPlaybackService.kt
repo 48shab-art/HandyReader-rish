@@ -928,7 +928,6 @@ class TtsPlaybackService : MediaSessionService() {
             ttsStateHolder.updatePlaybackTiming(
                 chunkIndex = chunkIndex,
                 paragraphIndex = paragraphIndex,
-                sentenceIndex = sentenceIndex,
                 chunkPositionMs = chunkPositionMs,
                 chunkDurationMs = chunkDurationMs,
                 chapterPositionMs = chapterPositionMs,

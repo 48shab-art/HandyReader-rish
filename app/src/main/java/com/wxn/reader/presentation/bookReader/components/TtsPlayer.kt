@@ -2124,7 +2124,7 @@ private fun VoicePickerCardContent(
                         }
                     }
                 } else {
-                    items(localTtsModels, key = { it.id }) { model ->
+                    items(localTtsModels, key = { it.name }) { model ->
                         val isModelSelected = selectedOfflineModel == model.name
                         val spkId = if (isModelSelected) selectedOfflineSpeaker else 0
                         val voiceKey = "${model.name}_spk$spkId"
@@ -2150,26 +2150,26 @@ private fun VoicePickerCardContent(
                     }
                     val activeModelData = localTtsModels.firstOrNull { it.name == selectedOfflineModel }
                     if (activeModelData != null && activeModelData.speakers.size > 1) {
-                        items(activeModelData.speakers, key = { "spk_${activeModelData.name}_${it.id}" }) { spk ->
-                            val voiceKey = "${activeModelData.name}_spk${spk.id}"
+                        items(activeModelData.speakers, key = { "spk_${activeModelData.name}_${it.index}" }) { spk ->
+                            val voiceKey = "${activeModelData.name}_spk${spk.index}"
                             val hasSample = availablePreviewKeys.contains(
                                 TtsVoicePreviewPlayer.clipKey(TTSEngineType.OFFLINE_NEURAL_AI, voiceKey)
                             )
                             val isDownloaded = downloadedVoiceTags.contains("OFFLINE_NEURAL_AI:$voiceKey")
                             VoiceOptionRow(
-                                title = spk.name.ifBlank { "Speaker ${spk.id + 1}" },
+                                title = spk.name.ifBlank { "Speaker ${spk.index + 1}" },
                                 subtitle = "${activeModelData.name} · " + if (hasSample) {
                                     stringResource(R.string.tts_preview_from_your_book)
                                 } else {
                                     stringResource(R.string.tts_preview_no_sample_yet)
                                 },
                                 badge = if (isDownloaded) "✓ Downloaded" else null,
-                                selected = selectedOfflineSpeaker == spk.id,
+                                selected = selectedOfflineSpeaker == spk.index,
                                 isPlayingPreview = playingPreviewVoiceId == "offline:$voiceKey",
                                 isLoadingPreview = loadingPreviewVoiceId == "offline:$voiceKey",
                                 hasSampleClip = hasSample,
-                                onTogglePreview = if (hasSample) ({ onToggleOfflinePreview(activeModelData.name, spk.id) }) else null,
-                                onClick = { onSelectOfflineSpeaker(spk.id) },
+                                onTogglePreview = if (hasSample) ({ onToggleOfflinePreview(activeModelData.name, spk.index) }) else null,
+                                onClick = { onSelectOfflineSpeaker(spk.index) },
                             )
                         }
                     }

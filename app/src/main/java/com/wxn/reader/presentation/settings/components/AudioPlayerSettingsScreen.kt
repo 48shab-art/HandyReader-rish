@@ -187,7 +187,6 @@ fun AudioEnginesVoicesScreen(
     val loadingPreviewId by viewModel.loadingPreviewVoiceId.collectAsStateWithLifecycle()
     val availablePreviewKeys by viewModel.availablePreviewKeys.collectAsStateWithLifecycle()
     val previewError by viewModel.previewError.collectAsStateWithLifecycle()
-    val availablePreviewKeys by viewModel.availablePreviewKeys.collectAsStateWithLifecycle()
     val downloadedVoiceTags by viewModel.downloadedVoiceTags.collectAsStateWithLifecycle()
     val downloadedOfflineModels by viewModel.downloadedOfflineModels.collectAsStateWithLifecycle()
 
@@ -943,23 +942,23 @@ fun AudioEnginesVoicesScreen(
                                 verticalArrangement = Arrangement.spacedBy(8.dp),
                             ) {
                                 activeModel.speakers.forEach { spk ->
-                                    val voiceKey = "${activeModel.name}_spk${spk.id}"
+                                    val voiceKey = "${activeModel.name}_spk${spk.index}"
                                     val hasSample = availablePreviewKeys.contains(
                                         TtsVoicePreviewPlayer.clipKey(TTSEngineType.OFFLINE_NEURAL_AI, voiceKey)
                                     )
                                     VoiceChipWithPreview(
-                                        label = spk.name.ifBlank { "Speaker ${spk.id + 1}" },
+                                        label = spk.name.ifBlank { "Speaker ${spk.index + 1}" },
                                         badge = if (hasSample) {
                                             stringResource(R.string.tts_preview_from_your_book)
                                         } else {
                                             stringResource(R.string.tts_preview_no_sample_yet)
                                         },
-                                        selected = prefs.selectedSpeaker == spk.id,
+                                        selected = prefs.selectedSpeaker == spk.index,
                                         isPlayingPreview = playingPreviewId == "offline:$voiceKey",
                                         isLoadingPreview = loadingPreviewId == "offline:$voiceKey",
                                         hasSampleClip = hasSample,
-                                        onSelect = { viewModel.selectOfflineNeuralSpeaker(spk.id) },
-                                        onTogglePreview = { viewModel.toggleOfflineNeuralPreview(activeModel.name, spk.id) },
+                                        onSelect = { viewModel.selectOfflineNeuralSpeaker(spk.index) },
+                                        onTogglePreview = { viewModel.toggleOfflineNeuralPreview(activeModel.name, spk.index) },
                                     )
                                 }
                             }

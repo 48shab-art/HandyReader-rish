@@ -4394,7 +4394,7 @@ class MainReadViewModel @Inject constructor(
                     engine = TTSEngineType.EDGE_TTS.name,
                     model = "default",
                     voice = v,
-                    displayLabel = TtsVoiceCatalog.edgeVoiceByShortName(v)?.shortDisplayLabel ?: v,
+                    displayLabel = TtsVoiceCatalog.edgeVoices.firstOrNull { it.shortName == v }?.displayName ?: v,
                 )
             }
         }
@@ -5072,7 +5072,7 @@ class MainReadViewModel @Inject constructor(
     }
 
     fun toggleOfflineNeuralPreview(modelName: String, speakerId: Int) {
-        ttsVoicePreviewPlayer.toggleOfflineNeuralPreview("${modelName}_spk${speakerId}")
+        ttsVoicePreviewPlayer.toggleOfflineNeuralPreview(modelName, speakerId)
     }
 
     fun clearVoicePreviewError() {
