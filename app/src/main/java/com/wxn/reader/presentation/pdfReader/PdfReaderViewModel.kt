@@ -81,6 +81,7 @@ import com.wxn.reader.util.tts.TtsVoicePreviewPlayer
 import com.wxn.reader.util.tts.offline.AudiobookExporter
 import com.wxn.reader.util.tts.offline.OfflineChapterDownloadState
 import com.wxn.reader.util.tts.offline.OfflineTtsDownloadManager
+import com.wxn.reader.util.tts.offline.OfflineTtsRepository
 import com.wxn.reader.util.tts.offline.OfflineTtsMode
 import com.wxn.reader.util.tts.offline.ScopedChapterDownloadStatus
 import com.wxn.reader.util.tts.offline.TtsDownloadPriorityCoordinator
@@ -150,6 +151,7 @@ class PdfReaderViewModel @Inject constructor(
     private val ttsModelsRepository: TTSModelsRepository,
     private val geminiTtsCredentialStore: GeminiTtsCredentialStore,
     private val offlineTtsDownloadManager: OfflineTtsDownloadManager,
+    private val offlineTtsRepository: OfflineTtsRepository,
     private val ttsVoicePreviewPlayer: TtsVoicePreviewPlayer,
     private val ttsStateHolder: TtsStateHolder,
     private val ttsServiceController: TtsServiceController,
@@ -1145,8 +1147,8 @@ class PdfReaderViewModel @Inject constructor(
             )
             val ok = ttsServiceController.setSpeakConfigsAndPlay(
                 context = context,
-                textChapter = textChapter,
-                textPage = textPage,
+                chapter = textChapter,
+                page = textPage,
                 bookTitle = formatPdfDisplayTitle(currentBook?.title, currentBook?.filePath),
                 chapterTitle = chapterTitle,
                 bookCover = currentBook?.coverImage,
@@ -1636,8 +1638,9 @@ class PdfReaderViewModel @Inject constructor(
         if (bookId <= 0L) return
         val currentBook = _book.value
         viewModelScope.launchIO {
-            val result = AudiobookExporter.exportChapterToDownloads(
-                context = context,
+            val result = AudiobookExporter.exportChapter(
+                    context = context,
+                    offlineRepo = offlineTtsRepository,
                 bookId = bookId,
                 chapterIndex = chapterIndex,
                 bookTitle = formatPdfDisplayTitle(currentBook?.title, currentBook?.filePath),
@@ -1646,11 +1649,14 @@ class PdfReaderViewModel @Inject constructor(
             )
             withContext(Dispatchers.Main) {
                 ToastUtil.show(
-                    if (result.isSuccess) {
-                        context.getString(R.string.tts_export_audiobook_done, result.getOrNull()?.displayName.orEmpty())
-                    } else {
-                        context.getString(R.string.tts_export_audiobook_failed)
-                    }
+                    result.fold(
+                        onSuccess = { exported ->
+                            context.getString(R.string.tts_export_audiobook_success, exported.audioFileName)
+                        },
+                        onFailure = { err ->
+                            context.getString(R.string.tts_export_audiobook_failed, err.message ?: "Unknown error")
+                        },
+                    )
                 )
             }
         }
