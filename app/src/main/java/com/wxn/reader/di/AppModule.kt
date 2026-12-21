@@ -1,4 +1,5 @@
 package com.wxn.reader.di
+import com.wxn.reader.util.tts.GeminiTtsCredentialStore
 
 import android.app.Application
 import android.content.Context
@@ -701,9 +702,10 @@ object AppModule {
     fun provideTranslateRepository(
         translateApi: TranslateApi,
         @ApplicationContext context: Context,
-        json: Json
+        json: Json,
+        geminiTtsCredentialStore: GeminiTtsCredentialStore
     ): TranslateRepository {
-        return TranslateRepositoryImpl(translateApi, context, json)
+        return TranslateRepositoryImpl(translateApi, context, json, geminiTtsCredentialStore)
     }
 
     @Provides

@@ -458,13 +458,10 @@ object GeminiTtsClient {
             put("text", text)
             if (stylePrompt.isNotBlank()) {
                 put(
-                    "annotations",
-                    JSONArray().put(
-                        JSONObject().apply {
-                            put("type", "speech_metadata")
-                            put("style", stylePrompt)
-                        },
-                    ),
+                    "speech_metadata",
+                    JSONObject().apply {
+                        put("style", stylePrompt)
+                    },
                 )
             }
         }
