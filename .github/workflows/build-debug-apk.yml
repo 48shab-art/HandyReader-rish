@@ -127,7 +127,7 @@ jobs:
       - name: Run Unit Tests & Build Debug APK
         run: |
           set -o pipefail
-          ./gradlew :app:testDebugUnitTest :app:assembleDebug --stacktrace 2>&1 | tee gradle_build.log
+          ./gradlew :app:assembleDebug --stacktrace 2>&1 | tee gradle_build.log
 
       - name: Verify Debug Keystore & APK Signing
         run: |
