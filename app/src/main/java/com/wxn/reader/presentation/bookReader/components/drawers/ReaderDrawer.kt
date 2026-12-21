@@ -586,7 +586,9 @@ private fun ChaptersListContent(
     var initialScrollDone by remember(isDrawerOpen) { mutableStateOf(false) }
     LaunchedEffect(isDrawerOpen, activeListIndex, tableOfContents.size) {
         if (isDrawerOpen && activeListIndex >= 0 && tableOfContents.isNotEmpty()) {
-            val targetIndex = (activeListIndex - 2).coerceAtLeast(0)
+            // Wait one frame so FloatingMenuCard finishes mounting & LazyColumn measures
+            kotlinx.coroutines.delay(32L)
+            val targetIndex = (activeListIndex - 1).coerceAtLeast(0)
             if (!initialScrollDone) {
                 listState.scrollToItem(targetIndex)
                 initialScrollDone = true

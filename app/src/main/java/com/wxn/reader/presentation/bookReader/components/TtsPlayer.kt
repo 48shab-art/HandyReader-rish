@@ -779,7 +779,8 @@ private fun ExpressiveListenCardContent(
     var scrubProgress by remember { mutableFloatStateOf(chapterProgress) }
     val displayedProgress = if (isScrubbing) scrubProgress else chapterProgress
     val displayedElapsedMs = if (isScrubbing) (scrubProgress * totalChapterMs).toLong() else elapsedChapterMs
-    val timestampText = "${formatChapterTimestamp(displayedElapsedMs)} / ${formatChapterTimestamp(totalChapterMs)}"
+    val elapsedText = formatChapterTimestamp(displayedElapsedMs)
+    val totalText = formatChapterTimestamp(totalChapterMs)
 
     Column(
         modifier = Modifier.fillMaxWidth(),
@@ -933,11 +934,10 @@ private fun ExpressiveListenCardContent(
                 verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
                     if (style == PlayerButtonStyle.CLASSIC_CENTERED) {
-                        // Style A: Wavy M3 scrubber + Elapsed/Total + engine badge
-                        Row(
+                        // Style A: Full-width wavy M3 scrubber with timestamps & engine badge cleanly underneath
+                        Column(
                             modifier = Modifier.fillMaxWidth(),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp),
                         ) {
                             Slider(
                                 value = displayedProgress,
@@ -953,20 +953,34 @@ private fun ExpressiveListenCardContent(
                                 enabled = hasChapterSentences,
                                 wavyActiveTrack = true,
                                 animateWave = isPlaying && !showLoadingRing,
-                                thumbSize = 16.dp,
+                                thumbSize = 18.dp,
                                 trackHeight = 3.5.dp,
-                                modifier = Modifier.weight(1f),
+                                modifier = Modifier.fillMaxWidth(),
                             )
 
-                            Text(
-                                text = timestampText,
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                maxLines = 1,
-                                softWrap = false,
-                            )
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                            ) {
+                                Text(
+                                    text = elapsedText,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 1,
+                                    softWrap = false,
+                                )
 
-                            EngineBadgePill(label = engineBadgeLabel, onClick = onOpenSettings)
+                                EngineBadgePill(label = engineBadgeLabel, onClick = onOpenSettings)
+
+                                Text(
+                                    text = totalText,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 1,
+                                    softWrap = false,
+                                )
+                            }
                         }
 
                     Row(
@@ -1103,82 +1117,111 @@ private fun ExpressiveListenCardContent(
                         )
                     }
 
-                    Row(
+                    Column(
                         modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(12.dp),
-                        verticalAlignment = Alignment.CenterVertically,
+                        verticalArrangement = Arrangement.spacedBy(4.dp),
                     ) {
-                        CircularTransportButton(
-                            icon = Icons.Rounded.SkipNext,
-                            contentDescription = stringResource(R.string.tts_action_next),
-                            enabled = canSkipNext,
-                            size = 48.dp,
-                            onClick = onSkipNext,
-                        )
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            CircularTransportButton(
+                                icon = Icons.Rounded.SkipNext,
+                                contentDescription = stringResource(R.string.tts_action_next),
+                                enabled = canSkipNext,
+                                size = 48.dp,
+                                onClick = onSkipNext,
+                            )
 
-                        Slider(
-                            value = displayedProgress,
-                            onValueChange = { next ->
-                                isScrubbing = true
-                                scrubProgress = next
-                            },
-                            onValueChangeFinished = {
-                                val committed = scrubProgress
-                                isScrubbing = false
-                                onScrubFinished(committed)
-                            },
-                            enabled = hasChapterSentences,
-                            wavyActiveTrack = true,
-                            animateWave = isPlaying && !showLoadingRing,
-                            thumbSize = 16.dp,
-                            trackHeight = 3.5.dp,
-                            modifier = Modifier.weight(1f),
-                        )
+                            Slider(
+                                value = displayedProgress,
+                                onValueChange = { next ->
+                                    isScrubbing = true
+                                    scrubProgress = next
+                                },
+                                onValueChangeFinished = {
+                                    val committed = scrubProgress
+                                    isScrubbing = false
+                                    onScrubFinished(committed)
+                                },
+                                enabled = hasChapterSentences,
+                                wavyActiveTrack = true,
+                                animateWave = isPlaying && !showLoadingRing,
+                                thumbSize = 18.dp,
+                                trackHeight = 3.5.dp,
+                                modifier = Modifier.weight(1f),
+                            )
+                        }
 
-                        Text(
-                            text = timestampText,
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            maxLines = 1,
-                            softWrap = false,
-                        )
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                        ) {
+                            Text(
+                                text = elapsedText,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                softWrap = false,
+                            )
 
-                        EngineBadgePill(label = engineBadgeLabel, onClick = onOpenSettings)
+                            EngineBadgePill(label = engineBadgeLabel, onClick = onOpenSettings)
+
+                            Text(
+                                text = totalText,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                softWrap = false,
+                            )
+                        }
                     }
                 }
             }
         }
 
-        // Bottom row: Gboard-style Speed pill, 2-Voice pill, Settings pill, and Close (✕)
+        // Bottom row: Left group (Speed + optional 2-Voice) and Right group (Settings + Close)
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            GboardSpeedPill(
-                speed = speed,
-                onSpeedChange = onSpeedChange,
-            )
-
-            if (showDualVoiceToggle) {
-                DualVoiceTogglePill(
-                    enabled = dualVoiceEnabled,
-                    onClick = onToggleDualVoice,
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                GboardSpeedPill(
+                    speed = speed,
+                    onSpeedChange = onSpeedChange,
                 )
+
+                if (showDualVoiceToggle) {
+                    DualVoiceTogglePill(
+                        enabled = dualVoiceEnabled,
+                        onClick = onToggleDualVoice,
+                    )
+                }
             }
 
-            ListenUtilityPill(
-                icon = Icons.Rounded.Settings,
-                label = stringResource(R.string.tts_open_settings),
-                onClick = onOpenSettings,
-            )
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                ListenUtilityPill(
+                    icon = Icons.Rounded.Settings,
+                    label = stringResource(R.string.tts_open_settings),
+                    onClick = onOpenSettings,
+                )
 
-            ListenUtilityPill(
-                icon = Icons.Rounded.Close,
-                label = null,
-                contentDescription = stringResource(R.string.close),
-                onClick = onEnd,
-            )
+                ListenUtilityPill(
+                    icon = Icons.Rounded.Close,
+                    label = null,
+                    contentDescription = stringResource(R.string.close),
+                    onClick = onEnd,
+                )
+            }
         }
     }
 }
@@ -1200,11 +1243,6 @@ private fun DualVoiceTogglePill(
             MaterialTheme.colorScheme.onPrimaryContainer
         } else {
             MaterialTheme.colorScheme.onSurfaceVariant
-        },
-        border = if (enabled) {
-            BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.4f))
-        } else {
-            null
         },
     ) {
         Row(

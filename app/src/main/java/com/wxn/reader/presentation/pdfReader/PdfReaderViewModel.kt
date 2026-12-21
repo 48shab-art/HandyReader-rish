@@ -1,6 +1,7 @@
 package com.wxn.reader.presentation.pdfReader
 
 import android.app.Application
+import android.content.Context
 import android.graphics.Bitmap
 import android.net.Uri
 import androidx.annotation.OptIn
@@ -13,11 +14,16 @@ import com.tom_roush.pdfbox.android.PDFBoxResourceLoader
 import com.tom_roush.pdfbox.cos.COSBase
 import com.tom_roush.pdfbox.io.MemoryUsageSetting
 import com.tom_roush.pdfbox.pdmodel.PDDocument
+import com.tom_roush.pdfbox.pdmodel.interactive.action.PDActionGoTo
+import com.tom_roush.pdfbox.pdmodel.interactive.documentnavigation.destination.PDNamedDestination
+import com.tom_roush.pdfbox.pdmodel.interactive.documentnavigation.destination.PDPageDestination
 import com.tom_roush.pdfbox.pdmodel.interactive.documentnavigation.outline.PDOutlineItem
 import com.tom_roush.pdfbox.text.PDFTextStripper
 import com.wxn.base.bean.Book
 import com.wxn.base.bean.BookChapter
+import com.wxn.base.bean.Bookmark
 import com.wxn.base.bean.DownloadFileType
+import com.wxn.base.bean.Locator
 import com.wxn.base.bean.PlayerButtonStyle
 import com.wxn.base.bean.ReaderText
 import com.wxn.base.bean.TTSEngineType
@@ -25,6 +31,7 @@ import com.wxn.base.bean.TtsConfig
 import com.wxn.base.bean.TtsFallbackPolicy
 import com.wxn.base.bean.TtsHighlightStyle
 import com.wxn.base.bean.TtsPlaybackStatus
+import com.wxn.base.ext.toStringColor
 import com.wxn.base.util.Coroutines
 import com.wxn.base.util.Logger
 import com.wxn.base.util.PathUtil
@@ -41,10 +48,15 @@ import com.wxn.bookread.data.source.local.TtsPreferencesUtil
 import com.wxn.reader.R
 import com.wxn.reader.data.dto.ReadingStatus
 import com.wxn.reader.data.model.AppPreferences
+import com.wxn.reader.data.model.ThemePreferences
 import com.wxn.reader.data.source.local.AppPreferencesUtil
+import com.wxn.reader.data.source.local.ThemePreferencesUtil
 import com.wxn.reader.domain.model.TTSModelData
 import com.wxn.reader.domain.repository.TTSModelsRepository
 import com.wxn.reader.domain.repository.TranslateRepository
+import com.wxn.reader.domain.use_case.bookmarks.AddBookmarkUseCase
+import com.wxn.reader.domain.use_case.bookmarks.DeleteBookmarkUseCase
+import com.wxn.reader.domain.use_case.bookmarks.GetBookmarksForBookUseCase
 import com.wxn.reader.domain.use_case.books.DeleteBookUseCase
 import com.wxn.reader.domain.use_case.books.GetBookByIdUseCase
 import com.wxn.reader.domain.use_case.books.IncrementReadingTimeUseCase
@@ -92,6 +104,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
@@ -116,7 +129,25 @@ import kotlin.math.round
 
 enum class PdfScrollMode { VERTICAL, HORIZONTAL }
 
-enum class PdfNightTint { NONE, DARK, SEPIA }
+enum class PdfPageTint(val label: String) {
+    PAPER_WHITE("Paper White"),
+    SEPIA("Sepia"),
+    DARK("Dark"),
+    AMOLED_BLACK("AMOLED Black");
+
+    val isLight: Boolean
+        get() = this == PAPER_WHITE || this == SEPIA
+
+    companion object {
+        fun fromPersisted(raw: String?): PdfPageTint = when (raw) {
+            PAPER_WHITE.name, "NONE", "STANDARD" -> PAPER_WHITE
+            SEPIA.name -> SEPIA
+            DARK.name -> DARK
+            AMOLED_BLACK.name -> AMOLED_BLACK
+            else -> PAPER_WHITE
+        }
+    }
+}
 
 data class PdfChapterSection(
     val index: Int,
@@ -136,6 +167,7 @@ data class CachedPdfChapterContent(
 @HiltViewModel
 class PdfReaderViewModel @Inject constructor(
     private val appPrefsUtil: AppPreferencesUtil,
+    private val themePreferencesUtil: ThemePreferencesUtil,
     private val getBookByIdUseCase: GetBookByIdUseCase,
     private val pdfBitmapConverter: PdfBitmapConverter,
     private val updateBookUseCase: UpdateBookUseCase,
@@ -146,6 +178,9 @@ class PdfReaderViewModel @Inject constructor(
     private val incrementReadingTimeUseCase: IncrementReadingTimeUseCase,
     private val incrementReadingActivityTimeUseCase: IncrementReadingActivityTimeUseCase,
     private val deleteBookUseCase: DeleteBookUseCase,
+    private val getBookmarksForBookUseCase: GetBookmarksForBookUseCase,
+    private val addBookmarkUseCase: AddBookmarkUseCase,
+    private val deleteBookmarkUseCase: DeleteBookmarkUseCase,
     private val readerPrefsUtil: ReaderPreferencesUtil,
     val ttsPreferencesUtil: TtsPreferencesUtil,
     private val ttsModelsRepository: TTSModelsRepository,
@@ -159,6 +194,8 @@ class PdfReaderViewModel @Inject constructor(
     val savedStateHandle: SavedStateHandle,
     val context: Application,
 ) : AndroidViewModel(context) {
+
+    private val pdfPrefs = context.applicationContext.getSharedPreferences("pdf_reader_prefs", Context.MODE_PRIVATE)
 
     private val json = Json {
         ignoreUnknownKeys = true
@@ -208,25 +245,48 @@ class PdfReaderViewModel @Inject constructor(
     private val _appPreferences = MutableStateFlow<AppPreferences?>(null)
     val appPreferences: StateFlow<AppPreferences?> = _appPreferences.asStateFlow()
 
+    private val _themePreferences = MutableStateFlow<ThemePreferences?>(null)
+    val themePreferences: StateFlow<ThemePreferences?> = _themePreferences.asStateFlow()
+
     private val _readerPreferences =
         MutableStateFlow<ReaderPreferences>(ReaderPreferencesUtil.defaultPreferences)
     val readerPreferences: StateFlow<ReaderPreferences> = _readerPreferences.asStateFlow()
 
-    // Unified PDF Reader modes & TOC state
-    private val _scrollMode = MutableStateFlow(PdfScrollMode.VERTICAL)
+    // Unified PDF Reader modes & TOC state (never implicitly darkened by system dark mode)
+    private val _scrollMode = MutableStateFlow(
+        runCatching {
+            PdfScrollMode.valueOf(pdfPrefs.getString("scroll_mode", PdfScrollMode.VERTICAL.name) ?: PdfScrollMode.VERTICAL.name)
+        }.getOrDefault(PdfScrollMode.VERTICAL)
+    )
     val scrollMode: StateFlow<PdfScrollMode> = _scrollMode.asStateFlow()
 
-    private val _nightTint = MutableStateFlow(PdfNightTint.NONE)
-    val nightTint: StateFlow<PdfNightTint> = _nightTint.asStateFlow()
+    private val _pageTint = MutableStateFlow(
+        PdfPageTint.fromPersisted(pdfPrefs.getString("page_tint", PdfPageTint.PAPER_WHITE.name))
+    )
+    val pageTint: StateFlow<PdfPageTint> = _pageTint.asStateFlow()
 
     private val _isReadingTextMode = MutableStateFlow(false)
     val isReadingTextMode: StateFlow<Boolean> = _isReadingTextMode.asStateFlow()
 
-    private val _readingTextFontSizeSp = MutableStateFlow(18f)
+    private val _readingTextFontSizeSp = MutableStateFlow(
+        pdfPrefs.getFloat("font_size_sp", 18f).coerceIn(14f, 28f)
+    )
     val readingTextFontSizeSp: StateFlow<Float> = _readingTextFontSizeSp.asStateFlow()
 
-    private val _readingTextLineHeightMult = MutableStateFlow(1.6f)
+    private val _readingTextLineHeightMult = MutableStateFlow(
+        pdfPrefs.getFloat("line_height_mult", 1.6f).coerceIn(1.2f, 2.1f)
+    )
     val readingTextLineHeightMult: StateFlow<Float> = _readingTextLineHeightMult.asStateFlow()
+
+    private val _bookmarks = MutableStateFlow<List<Bookmark>>(emptyList())
+    val bookmarks: StateFlow<List<Bookmark>> = _bookmarks.asStateFlow()
+
+    val isBookmarked: StateFlow<Boolean> = combine(_bookmarks, _currentPage) { list, page ->
+        val pageId = "pdf_page_$page"
+        list.any { bm ->
+            bm.locatorInfo?.let { loc -> loc.id == pageId || loc.startParagraphIndex == page } == true
+        }
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), false)
 
     private val _pdfChapters = MutableStateFlow<List<PdfChapterSection>>(emptyList())
     val pdfChapters: StateFlow<List<PdfChapterSection>> = _pdfChapters.asStateFlow()
@@ -344,6 +404,12 @@ class PdfReaderViewModel @Inject constructor(
         }
 
         viewModelScope.launch {
+            themePreferencesUtil.themePrefsFlow.collect { pref ->
+                _themePreferences.value = pref
+            }
+        }
+
+        viewModelScope.launch {
             ttsPreferencesUtil.ttsPreferencesFlow.stateIn(viewModelScope).collect { pref ->
                 _ttsPrefs.value = pref
                 _ttsSpeed.value = pref.speed
@@ -403,6 +469,12 @@ class PdfReaderViewModel @Inject constructor(
                 }
 
                 initializePdfInfo()
+
+                launch {
+                    getBookmarksForBookUseCase(pdfId).collect { marks ->
+                        _bookmarks.value = marks
+                    }
+                }
 
                 if (pdfId >= 0) {
                     _appPreferences.value?.let { pref ->
@@ -473,12 +545,13 @@ class PdfReaderViewModel @Inject constructor(
     private fun loadLightweightToc(totalPages: Int) {
         if (totalPages <= 0) return
         val filePath = _book.value?.filePath ?: contentUri?.toString().orEmpty()
-        if (filePath.isBlank()) return
+        if (filePath.isBlank() && contentUri == null) return
 
         viewModelScope.launchIO {
             val sections = runCatching {
                 extractLightweightTocSections(filePath, totalPages)
-            }.getOrElse {
+            }.getOrElse { err ->
+                Logger.w("PdfReaderViewModel::loadLightweightToc failed: ${err.message}")
                 buildFallbackPageSections(totalPages)
             }
             _pdfChapters.value = sections
@@ -497,7 +570,9 @@ class PdfReaderViewModel @Inject constructor(
 
     private fun extractLightweightTocSections(filePath: String, totalPages: Int): List<PdfChapterSection> {
         PDFBoxResourceLoader.init(context.applicationContext)
-        val inputStream = openPdfInputStream(filePath) ?: return buildFallbackPageSections(totalPages)
+        val inputStream = openPdfInputStream(filePath)
+            ?: contentUri?.let { runCatching { context.contentResolver.openInputStream(it) }.getOrNull() }
+            ?: return buildFallbackPageSections(totalPages)
         return inputStream.use { stream ->
             PDDocument.load(stream, MemoryUsageSetting.setupTempFileOnly()).use { doc ->
                 val outline = doc.documentCatalog?.documentOutline
@@ -511,15 +586,16 @@ class PdfReaderViewModel @Inject constructor(
                     pageObjectMap[page.cosObject] = idx++
                 }
 
-                val rawEntries = mutableListOf<Pair<String, Int>>()
-                collectOutlineItems(doc, firstChild, pageObjectMap, depth = 0, out = rawEntries)
+                val rawEntries = mutableListOf<Triple<String, Int, Int>>()
+                collectOutlineItems(doc, firstChild, pageObjectMap, totalPages, depth = 0, out = rawEntries)
 
                 val cleaned = rawEntries
                     .filter { it.second in 0 until totalPages && it.first.isNotBlank() }
-                    .sortedBy { it.second }
-                    .distinctBy { it.second }
+                    .sortedWith(compareBy<Triple<String, Int, Int>> { it.second }.thenBy { it.third })
+                    .distinctBy { it.first.lowercase() to it.second }
 
-                if (cleaned.size < 2) {
+                // Fall back to 10-page sections ONLY when the PDF genuinely has no embedded outline
+                if (cleaned.isEmpty()) {
                     return@use buildFallbackPageSections(totalPages)
                 }
 
@@ -534,9 +610,13 @@ class PdfReaderViewModel @Inject constructor(
                         )
                     )
                 }
-                cleaned.forEachIndexed { i, (title, startPage) ->
-                    val nextStart = cleaned.getOrNull(i + 1)?.second ?: totalPages
-                    val endPage = (nextStart - 1).coerceAtLeast(startPage).coerceAtMost(totalPages - 1)
+                cleaned.forEachIndexed { i, (title, startPage, _) ->
+                    val nextDifferentStart = cleaned
+                        .drop(i + 1)
+                        .firstOrNull { it.second > startPage }
+                        ?.second
+                        ?: totalPages
+                    val endPage = (nextDifferentStart - 1).coerceAtLeast(startPage).coerceAtMost(totalPages - 1)
                     sections.add(
                         PdfChapterSection(
                             index = sections.size,
@@ -555,29 +635,74 @@ class PdfReaderViewModel @Inject constructor(
         doc: PDDocument,
         startItem: PDOutlineItem?,
         pageObjectMap: Map<COSBase, Int>,
+        totalPages: Int,
         depth: Int,
-        out: MutableList<Pair<String, Int>>,
+        out: MutableList<Triple<String, Int, Int>>,
     ) {
-        if (depth > 2 || out.size >= 400) return
+        if (depth > 5 || out.size >= 600) return
         var item = startItem
-        while (item != null && out.size < 400) {
-            val title = item.title?.trim().orEmpty()
-            val pageIdx = runCatching {
-                item.findDestinationPage(doc)?.let { pageObjectMap[it.cosObject] }
-            }.getOrNull() ?: -1
-            if (title.isNotEmpty() && pageIdx >= 0) {
-                out.add(title to pageIdx)
+        while (item != null && out.size < 600) {
+            val title = item.title?.replace(Regex("""\s+"""), " ")?.trim().orEmpty()
+            val pageIdx = resolveOutlinePageIndex(doc, item, pageObjectMap, totalPages)
+            if (title.isNotEmpty() && pageIdx in 0 until totalPages) {
+                out.add(Triple(title, pageIdx, out.size))
             }
             if (item.hasChildren()) {
-                collectOutlineItems(doc, item.firstChild, pageObjectMap, depth + 1, out)
+                collectOutlineItems(doc, item.firstChild, pageObjectMap, totalPages, depth + 1, out)
             }
             item = item.nextSibling
         }
     }
 
+    private fun resolveOutlinePageIndex(
+        doc: PDDocument,
+        item: PDOutlineItem,
+        pageObjectMap: Map<COSBase, Int>,
+        totalPages: Int,
+    ): Int {
+        runCatching {
+            item.findDestinationPage(doc)?.let { page ->
+                pageObjectMap[page.cosObject]?.let { return it }
+                val idx = doc.pages.indexOf(page)
+                if (idx in 0 until totalPages) return idx
+            }
+        }
+
+        val dest = runCatching {
+            item.destination ?: (item.action as? PDActionGoTo)?.destination
+        }.getOrNull() ?: return -1
+
+        val pageDest: PDPageDestination? = when (dest) {
+            is PDPageDestination -> dest
+            is PDNamedDestination -> runCatching {
+                doc.documentCatalog?.findNamedDestinationPage(dest)
+            }.getOrNull()
+            else -> null
+        }
+
+        if (pageDest != null) {
+            runCatching {
+                pageDest.page?.let { page ->
+                    pageObjectMap[page.cosObject]?.let { return it }
+                    val idx = doc.pages.indexOf(page)
+                    if (idx in 0 until totalPages) return idx
+                }
+            }
+            runCatching {
+                val retrieved = pageDest.retrievePageNumber()
+                if (retrieved in 0 until totalPages) return retrieved
+            }
+            runCatching {
+                val num = pageDest.pageNumber
+                if (num in 0 until totalPages) return num
+            }
+        }
+        return -1
+    }
+
     private fun buildFallbackPageSections(totalPages: Int): List<PdfChapterSection> {
         if (totalPages <= 0) return emptyList()
-        val sectionSize = if (totalPages <= 100) 8 else 10
+        val sectionSize = 10
         val sections = mutableListOf<PdfChapterSection>()
         var start = 0
         var idx = 0
@@ -620,7 +745,10 @@ class PdfReaderViewModel @Inject constructor(
         return runCatching {
             val file = chapterCacheFile(bookId, chapterIndex)
             if (!file.exists() || file.length() == 0L) return null
-            json.decodeFromString(CachedPdfChapterContent.serializer(), file.readText())
+            val decoded = json.decodeFromString(CachedPdfChapterContent.serializer(), file.readText())
+            decoded.copy(
+                paragraphs = decoded.paragraphs.map { PdfTextCleaner.rejoinInlineSplitWords(it) }
+            )
         }.getOrNull()
     }
 
@@ -637,18 +765,73 @@ class PdfReaderViewModel @Inject constructor(
 
     fun setScrollMode(mode: PdfScrollMode) {
         _scrollMode.value = mode
+        pdfPrefs.edit().putString("scroll_mode", mode.name).apply()
     }
 
-    fun setNightTint(tint: PdfNightTint) {
-        _nightTint.value = tint
+    fun setPageTint(tint: PdfPageTint) {
+        _pageTint.value = tint
+        pdfPrefs.edit().putString("page_tint", tint.name).apply()
     }
 
     fun setReadingTextFontSizeSp(size: Float) {
-        _readingTextFontSizeSp.value = size.coerceIn(13f, 30f)
+        val clamped = size.coerceIn(14f, 28f)
+        _readingTextFontSizeSp.value = clamped
+        pdfPrefs.edit().putFloat("font_size_sp", clamped).apply()
     }
 
     fun setReadingTextLineHeightMult(mult: Float) {
-        _readingTextLineHeightMult.value = mult.coerceIn(1.2f, 2.2f)
+        val clamped = mult.coerceIn(1.2f, 2.1f)
+        _readingTextLineHeightMult.value = clamped
+        pdfPrefs.edit().putFloat("line_height_mult", clamped).apply()
+    }
+
+    fun updateKeepScreenOn(enabled: Boolean) {
+        viewModelScope.launch {
+            readerPrefsUtil.updateKeepScreenOn(enabled)
+        }
+    }
+
+    fun updateVolumeKeyPageTurning(enabled: Boolean) {
+        viewModelScope.launch {
+            readerPrefsUtil.updateVolumeKeyPageTurning(enabled)
+        }
+    }
+
+    fun syncActiveChapterToCurrentPage() {
+        updateActiveChapterFromPage(_currentPage.value)
+    }
+
+    fun toggleBookmark() {
+        val bookId = _book.value?.id ?: _pdfId.value
+        if (bookId <= 0L) return
+        val page = _currentPage.value
+        val pageId = "pdf_page_$page"
+        val existing = _bookmarks.value.filter { bm ->
+            bm.locatorInfo?.let { loc -> loc.id == pageId || loc.startParagraphIndex == page } == true
+        }
+        viewModelScope.launch {
+            if (existing.isNotEmpty()) {
+                existing.forEach { deleteBookmarkUseCase(it) }
+            } else {
+                val total = _pageCount.value.coerceAtLeast(1)
+                val chIdx = findChapterIndexForPage(page)
+                val locator = Locator(
+                    id = pageId,
+                    chapterIndex = chIdx,
+                    startParagraphIndex = page,
+                    text = "Page ${page + 1} · ${currentChapterTitle()}",
+                    progression = (page + 1).toDouble() / total.toDouble(),
+                )
+                val bookmark = Bookmark(
+                    bookId = bookId,
+                    chapterIndex = chIdx,
+                    locator = locator.toJsonString(),
+                    dateAndTime = System.currentTimeMillis(),
+                    color = Color(0xFF1E88E5).toStringColor(),
+                )
+                addBookmarkUseCase(bookmark)
+            }
+        }
     }
 
     fun enterReadingTextMode() {
@@ -728,7 +911,7 @@ class PdfReaderViewModel @Inject constructor(
     private fun findChapterIndexForPage(page0Based: Int): Int {
         val chapters = _pdfChapters.value
         if (chapters.isEmpty()) return 0
-        return chapters.firstOrNull { page0Based in it.startPage..it.endPage }?.index
+        return chapters.lastOrNull { page0Based in it.startPage..it.endPage }?.index
             ?: chapters.lastOrNull { it.startPage <= page0Based }?.index
             ?: 0
     }
@@ -893,11 +1076,25 @@ class PdfReaderViewModel @Inject constructor(
             return prevTrimmed.dropLast(1) + nextTrimmed
         }
 
+        // Mid-word non-hyphenated split across page boundary (e.g., "Eigh" | "teenth")
+        val trailingWord = prevTrimmed.takeLastWhile { it.isLetter() }
+        val leadingWord = nextTrimmed.takeWhile { it.isLetter() }
+        val hasBoundary = trailingWord.isNotEmpty() &&
+            (prevTrimmed.length == trailingWord.length ||
+                prevTrimmed[prevTrimmed.length - trailingWord.length - 1].isWhitespace())
+        if (trailingWord.length >= 2 &&
+            hasBoundary &&
+            leadingWord.isNotEmpty() &&
+            PdfTextCleaner.shouldRejoinSplitWord(trailingWord, leadingWord, acrossLineBreak = true)
+        ) {
+            return prevTrimmed + nextTrimmed
+        }
+
         val sentenceEndChars = setOf('.', '!', '?', '।', '॥', ':', ';', '"', '\'', '”', '’', '»', ')')
         val endsSentence = lastChar in sentenceEndChars
         val startsContinuation = firstChar.isLowerCase() || firstChar == ',' || firstChar == ';' || firstChar == ')'
         return if (!endsSentence || startsContinuation) {
-            "$prevTrimmed $nextTrimmed"
+            PdfTextCleaner.rejoinInlineSplitWords("$prevTrimmed $nextTrimmed")
         } else {
             null
         }

@@ -194,10 +194,6 @@ fun FloatingMenuCard(
                 color = MaterialTheme.colorScheme.surfaceContainerLow,
                 tonalElevation = 6.dp,
                 shadowElevation = 14.dp,
-                border = BorderStroke(
-                    width = 1.dp,
-                    color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.28f),
-                ),
                 modifier = Modifier
                     .widthIn(max = 560.dp)
                     .fillMaxWidth()
