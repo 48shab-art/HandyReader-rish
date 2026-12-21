@@ -339,16 +339,28 @@ abstract class TTSController(
      *                             -5: 引擎需要加载模型
      *                             1: 引擎初始化成功
      */
+    /**
+     * Optional hook allowing subclasses (e.g. MainReadViewModel) to supply a translated
+     * TextChapter when Translated or Bilingual reading mode is active.
+     */
+    open fun resolveTtsChapter(baseChapter: TextChapter): TextChapter = baseChapter
+
+    /**
+     * Optional hook returning the starting TextPage to use for TTS (null = start of resolved chapter).
+     */
+    open fun resolveTtsStartPage(resolvedChapter: TextChapter, basePage: TextPage?): TextPage? = basePage
+
     @OptIn(UnstableApi::class)
     suspend fun readPageNew(ttsConfig: TtsConfig, onFinished: (StartTtsFinishedStatus) -> Unit) {
         Logger.i("PageViewController::readPageNew")
-        val curChapter = textChapter(0) ?: run {
+        val baseChapter = textChapter(0) ?: run {
             Logger.e("当前章节为空")
             onFinished(StartTtsFinishedStatus.NoChapterData)
             return
         }
 
-        val curPage = currentPage()
+        val curChapter = resolveTtsChapter(baseChapter)
+        val curPage = resolveTtsStartPage(curChapter, currentPage())
 
         // 2. 设置播放数据
         val success = ttsServiceController.setSpeakConfigsAndPlay(

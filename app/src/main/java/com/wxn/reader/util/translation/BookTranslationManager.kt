@@ -1,0 +1,460 @@
+package com.wxn.reader.util.translation
+
+import android.content.Context
+import android.content.SharedPreferences
+import com.google.mlkit.common.model.DownloadConditions
+import com.google.mlkit.nl.translate.TranslateLanguage
+import com.google.mlkit.nl.translate.Translation
+import com.google.mlkit.nl.translate.TranslatorOptions
+import com.wxn.base.util.Logger
+import com.wxn.bookparser.parser.pdf.PdfTextCleaner
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.withContext
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.json.Json
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.File
+import java.util.concurrent.TimeUnit
+import kotlin.coroutines.resume
+import kotlin.coroutines.resumeWithException
+
+/**
+ * Display modes for translated chapter/page reading.
+ */
+enum class TranslationDisplayMode(val label: String) {
+    ORIGINAL("Original"),
+    TRANSLATED("Translated"),
+    BILINGUAL("Bilingual"),
+}
+
+/**
+ * Translation engine choice.
+ * - [SMART_AI]: Uses gemini-3.5-flash-lite on the separate text quota pool (works even when Gemini Voice hits 100%).
+ * - [OFFLINE]: Uses ML Kit on-device Translation (~30MB pack, NO requireWifi() so 5G/cellular works).
+ */
+enum class TranslationEngine(val label: String, val subtitle: String) {
+    SMART_AI("Smart AI", "Repairs scan typos & archaic English"),
+    OFFLINE("Offline", "Private on-device (~30 MB pack)"),
+}
+
+data class TranslationLanguageOption(
+    val code: String,
+    val displayName: String,
+    val nativeName: String,
+    val mlKitCode: String?,
+    val preferredEdgeVoice: String,
+    val ttsLocaleTag: String,
+)
+
+@Serializable
+data class CachedTranslation(
+    val bookId: Long,
+    val chapterOrPageIndex: Int,
+    val sourceLang: String = "en",
+    val targetLang: String,
+    val engine: String,
+    val updatedAtMs: Long,
+    val originalParagraphs: List<String>,
+    val translatedParagraphs: List<String>,
+)
+
+/**
+ * Cache-first translation manager supporting EPUB, .md, .txt, and embedded-text PDFs.
+ *
+ * Disk cache layout:
+ * `filesDir/translations/{bookId}/{chapterOrPageIndex}_{targetLang}.json`
+ */
+object BookTranslationManager {
+
+    private const val PREFS_NAME = "handyreader_translate_prefs"
+    private const val KEY_TARGET_LANG = "target_lang"
+    private const val KEY_ENGINE = "engine"
+    private const val KEY_SKIP_FOOTNOTES_AUDIO = "skip_footnotes_audio"
+
+    const val GEMINI_TEXT_MODEL = "gemini-3.5-flash-lite"
+
+    val supportedLanguages: List<TranslationLanguageOption> = listOf(
+        TranslationLanguageOption("hi", "Hindi", "हिन्दी", TranslateLanguage.HINDI, "hi-IN-SwaraNeural", "hi-IN"),
+        TranslationLanguageOption("gu", "Gujarati", "ગુજરાતી", TranslateLanguage.GUJARATI, "gu-IN-DhwaniNeural", "gu-IN"),
+        TranslationLanguageOption("mr", "Marathi", "मराठी", TranslateLanguage.MARATHI, "mr-IN-AarohiNeural", "mr-IN"),
+        TranslationLanguageOption("en", "English", "English", TranslateLanguage.ENGLISH, "en-IN-NeerjaNeural", "en-IN"),
+        TranslationLanguageOption("bn", "Bengali", "বাংলা", TranslateLanguage.BENGALI, "bn-IN-TanishaaNeural", "bn-IN"),
+        TranslationLanguageOption("ta", "Tamil", "தமிழ்", TranslateLanguage.TAMIL, "ta-IN-PallaviNeural", "ta-IN"),
+        TranslationLanguageOption("te", "Telugu", "తెలుగు", TranslateLanguage.TELUGU, "te-IN-ShrutiNeural", "te-IN"),
+        TranslationLanguageOption("es", "Spanish", "Español", TranslateLanguage.SPANISH, "es-ES-ElviraNeural", "es-ES"),
+        TranslationLanguageOption("fr", "French", "Français", TranslateLanguage.FRENCH, "fr-FR-DeniseNeural", "fr-FR"),
+        TranslationLanguageOption("de", "German", "Deutsch", TranslateLanguage.GERMAN, "de-DE-KatjaNeural", "de-DE"),
+    )
+
+    private val json = Json {
+        ignoreUnknownKeys = true
+        encodeDefaults = true
+    }
+
+    private val httpClient: OkHttpClient by lazy {
+        OkHttpClient.Builder()
+            .connectTimeout(20, TimeUnit.SECONDS)
+            .readTimeout(60, TimeUnit.SECONDS)
+            .writeTimeout(20, TimeUnit.SECONDS)
+            .build()
+    }
+
+    fun findLanguage(code: String): TranslationLanguageOption {
+        return supportedLanguages.firstOrNull { it.code.equals(code, ignoreCase = true) }
+            ?: supportedLanguages.first()
+    }
+
+    private fun prefs(context: Context): SharedPreferences {
+        return context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+    }
+
+    fun getSavedTargetLang(context: Context): String {
+        return prefs(context).getString(KEY_TARGET_LANG, "hi").orEmpty().ifBlank { "hi" }
+    }
+
+    fun saveTargetLang(context: Context, langCode: String) {
+        prefs(context).edit().putString(KEY_TARGET_LANG, langCode).apply()
+    }
+
+    fun getSavedEngine(context: Context, hasGeminiKeys: Boolean): TranslationEngine {
+        val raw = prefs(context).getString(KEY_ENGINE, null)
+        val defaultEngine = if (hasGeminiKeys) TranslationEngine.SMART_AI else TranslationEngine.OFFLINE
+        if (raw.isNullOrBlank()) return defaultEngine
+        val parsed = runCatching { TranslationEngine.valueOf(raw) }.getOrNull() ?: defaultEngine
+        return if (parsed == TranslationEngine.SMART_AI && !hasGeminiKeys) TranslationEngine.OFFLINE else parsed
+    }
+
+    fun saveEngine(context: Context, engine: TranslationEngine) {
+        prefs(context).edit().putString(KEY_ENGINE, engine.name).apply()
+    }
+
+    fun isSkipFootnotesInAudio(context: Context): Boolean {
+        return prefs(context).getBoolean(KEY_SKIP_FOOTNOTES_AUDIO, true)
+    }
+
+    fun setSkipFootnotesInAudio(context: Context, skip: Boolean) {
+        prefs(context).edit().putBoolean(KEY_SKIP_FOOTNOTES_AUDIO, skip).apply()
+    }
+
+    fun cacheFile(context: Context, bookId: Long, chapterOrPageIndex: Int, targetLang: String): File {
+        val safeLang = targetLang.lowercase().replace(Regex("[^a-z0-9_-]"), "")
+        val dir = File(context.applicationContext.filesDir, "translations/$bookId")
+        return File(dir, "${chapterOrPageIndex}_${safeLang}.json")
+    }
+
+    fun loadCachedTranslation(
+        context: Context,
+        bookId: Long,
+        chapterOrPageIndex: Int,
+        targetLang: String,
+    ): CachedTranslation? {
+        return try {
+            val file = cacheFile(context, bookId, chapterOrPageIndex, targetLang)
+            if (!file.exists() || file.length() == 0L) return null
+            json.decodeFromString(CachedTranslation.serializer(), file.readText())
+        } catch (e: Exception) {
+            Logger.w("BookTranslationManager: failed to read cache: ${e.message}")
+            null
+        }
+    }
+
+    fun saveCachedTranslation(context: Context, translation: CachedTranslation) {
+        try {
+            val file = cacheFile(context, translation.bookId, translation.chapterOrPageIndex, translation.targetLang)
+            file.parentFile?.mkdirs()
+            file.writeText(json.encodeToString(CachedTranslation.serializer(), translation))
+        } catch (e: Exception) {
+            Logger.e("BookTranslationManager: failed to write cache: ${e.message}")
+        }
+    }
+
+    /**
+     * Cache-first translation: returns instantly from disk if present and [forceRefresh] is false.
+     */
+    suspend fun translateParagraphs(
+        context: Context,
+        bookId: Long,
+        chapterOrPageIndex: Int,
+        originalParagraphs: List<String>,
+        targetLang: String,
+        engine: TranslationEngine,
+        geminiApiKeys: List<String>,
+        sourceLang: String = "en",
+        forceRefresh: Boolean = false,
+        onStatus: ((String) -> Unit)? = null,
+    ): Result<CachedTranslation> = withContext(Dispatchers.IO) {
+        if (!forceRefresh) {
+            loadCachedTranslation(context, bookId, chapterOrPageIndex, targetLang)?.let { cached ->
+                return@withContext Result.success(cached)
+            }
+        }
+
+        val cleanedInput = originalParagraphs.map { it.trim() }.filter { it.isNotEmpty() }
+        if (cleanedInput.isEmpty()) {
+            return@withContext Result.failure(IllegalStateException("No readable text found to translate."))
+        }
+
+        val targetOption = findLanguage(targetLang)
+        val effectiveEngine = if (engine == TranslationEngine.SMART_AI && geminiApiKeys.isNotEmpty()) {
+            TranslationEngine.SMART_AI
+        } else {
+            TranslationEngine.OFFLINE
+        }
+
+        val translateResult = when (effectiveEngine) {
+            TranslationEngine.SMART_AI -> {
+                onStatus?.invoke("Translating with Smart AI (${targetOption.displayName})...")
+                translateWithGemini(
+                    paragraphs = cleanedInput,
+                    targetLanguage = targetOption,
+                    apiKeys = geminiApiKeys,
+                )
+            }
+            TranslationEngine.OFFLINE -> {
+                onStatus?.invoke("Preparing ${targetOption.displayName} offline pack...")
+                translateWithMlKit(
+                    paragraphs = cleanedInput,
+                    sourceLangCode = sourceLang,
+                    targetLanguage = targetOption,
+                    onStatus = onStatus,
+                )
+            }
+        }
+
+        translateResult.map { translatedList ->
+            val cached = CachedTranslation(
+                bookId = bookId,
+                chapterOrPageIndex = chapterOrPageIndex,
+                sourceLang = sourceLang,
+                targetLang = targetLang,
+                engine = effectiveEngine.name,
+                updatedAtMs = System.currentTimeMillis(),
+                originalParagraphs = cleanedInput,
+                translatedParagraphs = translatedList,
+            )
+            saveCachedTranslation(context, cached)
+            cached
+        }
+    }
+
+    /**
+     * Calls gemini-3.5-flash-lite on the separate text quota pool (independent of Gemini Voice quota).
+     * Repairs scan typos & archaic English naturally while preserving paragraph count.
+     */
+    private fun translateWithGemini(
+        paragraphs: List<String>,
+        targetLanguage: TranslationLanguageOption,
+        apiKeys: List<String>,
+    ): Result<List<String>> {
+        if (apiKeys.isEmpty()) {
+            return Result.failure(IllegalStateException("No Gemini API key available. Switch to Offline mode."))
+        }
+
+        val separator = "\n[[[PARA]]]\n"
+        val chunks = chunkParagraphs(paragraphs, maxChars = 4200)
+        val allTranslated = mutableListOf<String>()
+
+        for (chunk in chunks) {
+            val joined = chunk.joinToString(separator)
+            val prompt = buildString {
+                appendLine("Translate the following book paragraphs into natural, faithful ${targetLanguage.displayName} (${targetLanguage.nativeName}).")
+                appendLine("Rules:")
+                appendLine("1. Naturally repair any OCR/scan typos and clarify archaic English without losing literary tone.")
+                appendLine("2. Keep every paragraph separated by the exact token [[[PARA]]]. Do NOT add numbering, headings, or commentary.")
+                appendLine("3. Keep the placeholder [Symbol / Table skipped] unchanged if present.")
+                appendLine("4. Preserve exact paragraph count (${chunk.size} paragraphs).")
+                appendLine()
+                append(joined)
+            }
+
+            var chunkResult: List<String>? = null
+            var lastError: Throwable? = null
+
+            for (key in apiKeys) {
+                try {
+                    val responseText = callGeminiTextApi(key.trim(), prompt)
+                    val split = responseText
+                        .split("[[[PARA]]]")
+                        .map { it.trim() }
+                    chunkResult = alignParagraphCount(expected = chunk.size, original = chunk, translated = split)
+                    break
+                } catch (e: Exception) {
+                    lastError = e
+                    Logger.w("BookTranslationManager: Gemini key failed: ${e.message}")
+                }
+            }
+
+            if (chunkResult == null) {
+                return Result.failure(lastError ?: IllegalStateException("Smart AI translation failed."))
+            }
+            allTranslated.addAll(chunkResult)
+        }
+
+        return Result.success(allTranslated)
+    }
+
+    private fun callGeminiTextApi(apiKey: String, prompt: String): String {
+        val url = "https://generativelanguage.googleapis.com/v1beta/models/$GEMINI_TEXT_MODEL:generateContent?key=$apiKey"
+        val payload = JSONObject().apply {
+            put(
+                "contents",
+                JSONArray().put(
+                    JSONObject().put(
+                        "parts",
+                        JSONArray().put(JSONObject().put("text", prompt))
+                    )
+                )
+            )
+            put(
+                "generationConfig",
+                JSONObject().apply {
+                    put("temperature", 0.25)
+                }
+            )
+        }
+
+        val request = Request.Builder()
+            .url(url)
+            .post(payload.toString().toRequestBody("application/json; charset=utf-8".toMediaType()))
+            .build()
+
+        httpClient.newCall(request).execute().use { response ->
+            val bodyStr = response.body?.string().orEmpty()
+            if (!response.isSuccessful) {
+                throw IllegalStateException("Smart AI error (${response.code}). Try Offline mode or retry later.")
+            }
+            val root = JSONObject(bodyStr)
+            val candidates = root.optJSONArray("candidates")
+                ?: throw IllegalStateException("Empty Smart AI response.")
+            val first = candidates.optJSONObject(0)
+                ?: throw IllegalStateException("No translation returned.")
+            val parts = first.optJSONObject("content")?.optJSONArray("parts")
+                ?: throw IllegalStateException("Malformed Smart AI response.")
+            val sb = StringBuilder()
+            for (i in 0 until parts.length()) {
+                val text = parts.optJSONObject(i)?.optString("text").orEmpty()
+                sb.append(text)
+            }
+            val out = sb.toString().trim()
+            if (out.isEmpty()) throw IllegalStateException("Empty translated text.")
+            return out
+        }
+    }
+
+    /**
+     * On-device ML Kit Translation.
+     * Deliberately does NOT call .requireWifi() so 5G/cellular users can download the ~30MB pack.
+     */
+    private suspend fun translateWithMlKit(
+        paragraphs: List<String>,
+        sourceLangCode: String,
+        targetLanguage: TranslationLanguageOption,
+        onStatus: ((String) -> Unit)? = null,
+    ): Result<List<String>> {
+        val targetMl = targetLanguage.mlKitCode
+            ?: return Result.failure(IllegalStateException("${targetLanguage.displayName} is not supported offline."))
+        val sourceMl = mapToMlKitCode(sourceLangCode)
+
+        if (sourceMl == targetMl) {
+            return Result.success(paragraphs)
+        }
+
+        val options = TranslatorOptions.Builder()
+            .setSourceLanguage(sourceMl)
+            .setTargetLanguage(targetMl)
+            .build()
+        val translator = Translation.getClient(options)
+
+        return try {
+            // Do NOT call .requireWifi() so 5G/cellular users can download the ~30MB language pack.
+            val conditions = DownloadConditions.Builder().build()
+            onStatus?.invoke("Downloading ${targetLanguage.displayName} pack if needed...")
+            awaitTask(translator.downloadModelIfNeeded(conditions))
+
+            val output = mutableListOf<String>()
+            paragraphs.forEachIndexed { index, para ->
+                if (para == PdfTextCleaner.SKIPPED_PLACEHOLDER) {
+                    output.add(para)
+                } else {
+                    onStatus?.invoke("Translating paragraph ${index + 1} of ${paragraphs.size}...")
+                    val translated = awaitTask(translator.translate(para))
+                    output.add(translated.trim())
+                }
+            }
+            Result.success(output)
+        } catch (e: Exception) {
+            Logger.e("BookTranslationManager: ML Kit failed: ${e.message}")
+            Result.failure(e)
+        } finally {
+            translator.close()
+        }
+    }
+
+    private suspend fun <T> awaitTask(task: com.google.android.gms.tasks.Task<T>): T {
+        return suspendCancellableCoroutine { cont ->
+            task
+                .addOnSuccessListener { result ->
+                    if (cont.isActive) cont.resume(result)
+                }
+                .addOnFailureListener { error ->
+                    if (cont.isActive) cont.resumeWithException(error)
+                }
+        }
+    }
+
+    private fun mapToMlKitCode(code: String): String {
+        val base = code.lowercase().substringBefore('-').substringBefore('_')
+        return when (base) {
+            "hi" -> TranslateLanguage.HINDI
+            "gu" -> TranslateLanguage.GUJARATI
+            "mr" -> TranslateLanguage.MARATHI
+            "bn" -> TranslateLanguage.BENGALI
+            "ta" -> TranslateLanguage.TAMIL
+            "te" -> TranslateLanguage.TELUGU
+            "es" -> TranslateLanguage.SPANISH
+            "fr" -> TranslateLanguage.FRENCH
+            "de" -> TranslateLanguage.GERMAN
+            else -> TranslateLanguage.ENGLISH
+        }
+    }
+
+    private fun chunkParagraphs(paragraphs: List<String>, maxChars: Int): List<List<String>> {
+        val chunks = mutableListOf<List<String>>()
+        val current = mutableListOf<String>()
+        var size = 0
+        for (p in paragraphs) {
+            if (current.isNotEmpty() && size + p.length > maxChars) {
+                chunks.add(current.toList())
+                current.clear()
+                size = 0
+            }
+            current.add(p)
+            size += p.length + 12
+        }
+        if (current.isNotEmpty()) chunks.add(current.toList())
+        return chunks
+    }
+
+    private fun alignParagraphCount(
+        expected: Int,
+        original: List<String>,
+        translated: List<String>,
+    ): List<String> {
+        val clean = translated.filter { it.isNotEmpty() }
+        if (clean.size == expected) return clean
+        if (clean.isEmpty()) return original
+        val result = MutableList(expected) { idx ->
+            if (idx < clean.size) clean[idx] else ""
+        }
+        if (clean.size > expected) {
+            result[expected - 1] = clean.drop(expected - 1).joinToString(" ")
+        }
+        return result
+    }
+}

@@ -1,0 +1,512 @@
+package com.wxn.reader.util.translation
+
+import android.content.Context
+import android.media.AudioAttributes
+import android.media.MediaPlayer
+import android.speech.tts.TextToSpeech
+import android.speech.tts.UtteranceProgressListener
+import android.util.Base64
+import com.wxn.base.util.Logger
+import com.wxn.bookparser.parser.pdf.PdfTextCleaner
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
+import okhttp3.Response
+import okhttp3.WebSocket
+import okhttp3.WebSocketListener
+import okio.ByteString
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.ByteArrayOutputStream
+import java.io.File
+import java.io.FileOutputStream
+import java.util.Locale
+import java.util.UUID
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+
+/**
+ * Self-contained audio player for reading translated paragraphs directly via:
+ * 1. Gemini TTS (when Gemini engine is selected and API keys exist)
+ * 2. Edge Neural TTS (Swara/Madhur for Hindi, Dhwani/Niranjan for Gujarati, etc.)
+ * 3. Android system TextToSpeech fallback with target locale.
+ */
+object TranslatedAudioPlayer {
+
+    private const val EDGE_TRUSTED_TOKEN = "6A5AA1D4EAFF4E9FB37E23D68491D6F4"
+    private const val EDGE_WSS_URL =
+        "wss://speech.platform.bing.com/consumer/speech/synthesize/readaloud/edge/v1?TrustedClientToken=$EDGE_TRUSTED_TOKEN"
+
+    private val httpClient: OkHttpClient by lazy {
+        OkHttpClient.Builder()
+            .connectTimeout(15, TimeUnit.SECONDS)
+            .readTimeout(45, TimeUnit.SECONDS)
+            .writeTimeout(20, TimeUnit.SECONDS)
+            .build()
+    }
+
+    @Volatile
+    private var mediaPlayer: MediaPlayer? = null
+
+    @Volatile
+    private var systemTts: TextToSpeech? = null
+
+    @Volatile
+    private var isPlayingFlag: Boolean = false
+
+    fun isPlaying(): Boolean = isPlayingFlag
+
+    fun stop() {
+        isPlayingFlag = false
+        try {
+            mediaPlayer?.apply {
+                if (isPlaying) stop()
+                reset()
+                release()
+            }
+        } catch (_: Exception) {
+        } finally {
+            mediaPlayer = null
+        }
+        try {
+            systemTts?.stop()
+        } catch (_: Exception) {
+        }
+    }
+
+    /**
+     * Picks the best Edge Neural voice for a target language code.
+     * Supports Swara (Hindi), Dhwani (Gujarati), Aarohi (Marathi), etc.
+     */
+    fun preferredEdgeVoiceFor(targetLang: String, currentEdgeVoice: String? = null): String {
+        val base = targetLang.lowercase().substringBefore('-').substringBefore('_')
+        if (!currentEdgeVoice.isNullOrBlank()) {
+            val voiceLang = currentEdgeVoice.substringBefore('-').lowercase()
+            if (voiceLang == base) return currentEdgeVoice
+        }
+        return when (base) {
+            "hi" -> "hi-IN-SwaraNeural"
+            "gu" -> "gu-IN-DhwaniNeural"
+            "mr" -> "mr-IN-AarohiNeural"
+            "bn" -> "bn-IN-TanishaaNeural"
+            "ta" -> "ta-IN-PallaviNeural"
+            "te" -> "te-IN-ShrutiNeural"
+            "es" -> "es-ES-ElviraNeural"
+            "fr" -> "fr-FR-DeniseNeural"
+            "de" -> "de-DE-KatjaNeural"
+            else -> "en-IN-NeerjaNeural"
+        }
+    }
+
+    /**
+     * Speaks translated paragraphs aloud, automatically stripping skipped placeholders
+     * and optionally skipping bottom footnote/citation blocks.
+     */
+    suspend fun speakParagraphs(
+        context: Context,
+        paragraphs: List<String>,
+        targetLang: String,
+        useGemini: Boolean,
+        geminiApiKeys: List<String>,
+        geminiModel: String = "gemini-2.5-flash-preview-tts",
+        geminiVoice: String = "Kore",
+        edgeVoice: String? = null,
+        skipFootnotes: Boolean = true,
+        speed: Float = 1.0f,
+        onStateChanged: (playing: Boolean, status: String?) -> Unit = { _, _ -> },
+    ) = withContext(Dispatchers.IO) {
+        stop()
+        val prepared = PdfTextCleaner.prepareForAudio(paragraphs, skipFootnotes)
+        val combinedText = prepared.joinToString("\n\n").trim()
+        if (combinedText.isEmpty()) {
+            withContext(Dispatchers.Main) {
+                onStateChanged(false, "Nothing to read aloud on this page.")
+            }
+            return@withContext
+        }
+
+        val langOption = BookTranslationManager.findLanguage(targetLang)
+        val resolvedEdgeVoice = preferredEdgeVoiceFor(targetLang, edgeVoice)
+        val chunks = chunkForSpeech(combinedText, maxChars = 900)
+        isPlayingFlag = true
+
+        try {
+            withContext(Dispatchers.Main) {
+                val engineLabel = if (useGemini && geminiApiKeys.isNotEmpty()) "Gemini TTS" else resolvedEdgeVoice
+                onStateChanged(true, "Playing ${langOption.displayName} ($engineLabel)...")
+            }
+
+            var playedAny = false
+            for ((index, chunk) in chunks.withIndex()) {
+                if (!isPlayingFlag) break
+                var audioFile: File? = null
+
+                // 1. Try Gemini TTS when requested and API keys are available
+                if (useGemini && geminiApiKeys.isNotEmpty()) {
+                    audioFile = synthesizeWithGemini(
+                        context = context,
+                        text = chunk,
+                        apiKeys = geminiApiKeys,
+                        model = geminiModel,
+                        voiceName = geminiVoice,
+                    )
+                }
+
+                // 2. Try Edge Neural TTS (Swara/Madhur, Dhwani/Niranjan, etc.)
+                if (audioFile == null && isPlayingFlag) {
+                    audioFile = synthesizeWithEdgeTts(
+                        context = context,
+                        text = chunk,
+                        voiceName = resolvedEdgeVoice,
+                        ratePercent = ((speed - 1.0f) * 100f).toInt().coerceIn(-40, 60),
+                    )
+                }
+
+                if (audioFile != null && audioFile.exists() && audioFile.length() > 0L && isPlayingFlag) {
+                    playedAny = true
+                    playAudioFileBlocking(audioFile, speed)
+                    runCatching { audioFile.delete() }
+                } else if (isPlayingFlag) {
+                    // 3. Fallback to Android system TTS for this chunk
+                    playedAny = true
+                    speakWithSystemTtsBlocking(
+                        context = context,
+                        text = chunk,
+                        localeTag = langOption.ttsLocaleTag,
+                        speed = speed,
+                    )
+                }
+                if (index < chunks.lastIndex && !isPlayingFlag) break
+            }
+
+            withContext(Dispatchers.Main) {
+                onStateChanged(false, if (playedAny) null else "Audio unavailable.")
+            }
+        } catch (ce: CancellationException) {
+            stop()
+            throw ce
+        } catch (e: Exception) {
+            Logger.e("TranslatedAudioPlayer error: ${e.message}")
+            withContext(Dispatchers.Main) {
+                onStateChanged(false, "Playback failed: ${e.message ?: "unknown error"}")
+            }
+        } finally {
+            isPlayingFlag = false
+        }
+    }
+
+    private fun synthesizeWithGemini(
+        context: Context,
+        text: String,
+        apiKeys: List<String>,
+        model: String,
+        voiceName: String,
+    ): File? {
+        val payload = JSONObject().apply {
+            put(
+                "contents",
+                JSONArray().put(
+                    JSONObject().put(
+                        "parts",
+                        JSONArray().put(JSONObject().put("text", text))
+                    )
+                )
+            )
+            put(
+                "generationConfig",
+                JSONObject().apply {
+                    put("responseModalities", JSONArray().put("AUDIO"))
+                    put(
+                        "speechConfig",
+                        JSONObject().put(
+                            "voiceConfig",
+                            JSONObject().put(
+                                "prebuiltVoiceConfig",
+                                JSONObject().put("voiceName", voiceName)
+                            )
+                        )
+                    )
+                }
+            )
+        }
+
+        for (key in apiKeys) {
+            try {
+                val url = "https://generativelanguage.googleapis.com/v1beta/models/$model:generateContent?key=${key.trim()}"
+                val request = Request.Builder()
+                    .url(url)
+                    .post(payload.toString().toRequestBody("application/json; charset=utf-8".toMediaType()))
+                    .build()
+
+                httpClient.newCall(request).execute().use { response ->
+                    if (!response.isSuccessful) {
+                        Logger.w("TranslatedAudioPlayer: Gemini TTS HTTP ${response.code}")
+                        return@use
+                    }
+                    val body = response.body?.string().orEmpty()
+                    val root = JSONObject(body)
+                    val inlineData = root.optJSONArray("candidates")
+                        ?.optJSONObject(0)
+                        ?.optJSONObject("content")
+                        ?.optJSONArray("parts")
+                        ?.optJSONObject(0)
+                        ?.optJSONObject("inlineData") ?: return@use
+                    val base64Audio = inlineData.optString("data")
+                    val mimeType = inlineData.optString("mimeType", "audio/pcm")
+                    if (base64Audio.isBlank()) return@use
+                    val rawBytes = Base64.decode(base64Audio, Base64.DEFAULT)
+                    val outFile = File(context.cacheDir, "tr_tts_${System.nanoTime()}.wav")
+                    if (mimeType.contains("wav", ignoreCase = true)) {
+                        outFile.writeBytes(rawBytes)
+                    } else {
+                        writePcmAsWav(outFile, rawBytes, sampleRate = 24000, channels = 1, bitsPerSample = 16)
+                    }
+                    return outFile
+                }
+            } catch (e: Exception) {
+                Logger.w("TranslatedAudioPlayer: Gemini TTS key failed: ${e.message}")
+            }
+        }
+        return null
+    }
+
+    private fun synthesizeWithEdgeTts(
+        context: Context,
+        text: String,
+        voiceName: String,
+        ratePercent: Int,
+    ): File? {
+        val audioBytes = ByteArrayOutputStream()
+        val latch = CountDownLatch(1)
+        val requestId = UUID.randomUUID().toString().replace("-", "")
+        val rateStr = if (ratePercent >= 0) "+${ratePercent}%" else "${ratePercent}%"
+        val escaped = text
+            .replace("&", "&amp;")
+            .replace("<", "&lt;")
+            .replace(">", "&gt;")
+
+        val ssml = """<speak version='1.0' xmlns='http://www.w3.org/2001/10/synthesis' xml:lang='en-US'><voice name='$voiceName'><prosody rate='$rateStr'>$escaped</prosody></voice></speak>"""
+
+        val configMessage = "Content-Type:application/json; charset=utf-8\r\nPath:speech.config\r\n\r\n" +
+            """{"context":{"synthesis":{"audio":{"metadataoptions":{"sentenceBoundaryEnabled":"false","wordBoundaryEnabled":"false"},"outputFormat":"audio-24khz-48kbitrate-mono-mp3"}}}}"""
+        val ssmlMessage = "X-RequestId:$requestId\r\nContent-Type:application/ssml+xml\r\nPath:ssml\r\n\r\n$ssml"
+
+        val request = Request.Builder()
+            .url(EDGE_WSS_URL)
+            .addHeader("Pragma", "no-cache")
+            .addHeader("Cache-Control", "no-cache")
+            .addHeader("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/124.0.0.0 Safari/537.36 Edg/124.0.0.0")
+            .build()
+
+        var failed = false
+        val ws = httpClient.newWebSocket(request, object : WebSocketListener() {
+            override fun onOpen(webSocket: WebSocket, response: Response) {
+                webSocket.send(configMessage)
+                webSocket.send(ssmlMessage)
+            }
+
+            override fun onMessage(webSocket: WebSocket, bytes: ByteString) {
+                val raw = bytes.toByteArray()
+                if (raw.size > 2) {
+                    val headerLen = ((raw[0].toInt() and 0xFF) shl 8) or (raw[1].toInt() and 0xFF)
+                    val audioOffset = 2 + headerLen
+                    if (audioOffset < raw.size) {
+                        val headerStr = String(raw, 2, headerLen, Charsets.UTF_8)
+                        if (headerStr.contains("Path:audio")) {
+                            synchronized(audioBytes) {
+                                audioBytes.write(raw, audioOffset, raw.size - audioOffset)
+                            }
+                        }
+                    }
+                }
+            }
+
+            override fun onMessage(webSocket: WebSocket, text: String) {
+                if (text.contains("Path:turn.end")) {
+                    webSocket.close(1000, "done")
+                    latch.countDown()
+                }
+            }
+
+            override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
+                failed = true
+                Logger.w("TranslatedAudioPlayer: Edge TTS failed: ${t.message}")
+                latch.countDown()
+            }
+
+            override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
+                latch.countDown()
+            }
+        })
+
+        latch.await(25, TimeUnit.SECONDS)
+        runCatching { ws.cancel() }
+
+        val data = synchronized(audioBytes) { audioBytes.toByteArray() }
+        if (failed || data.isEmpty()) return null
+
+        val outFile = File(context.cacheDir, "tr_edge_${System.nanoTime()}.mp3")
+        FileOutputStream(outFile).use { it.write(data) }
+        return outFile
+    }
+
+    private fun playAudioFileBlocking(file: File, speed: Float) {
+        val latch = CountDownLatch(1)
+        val mp = MediaPlayer()
+        mediaPlayer = mp
+        try {
+            mp.setAudioAttributes(
+                AudioAttributes.Builder()
+                    .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+                    .setUsage(AudioAttributes.USAGE_MEDIA)
+                    .build()
+            )
+            mp.setDataSource(file.absolutePath)
+            mp.setOnCompletionListener { latch.countDown() }
+            mp.setOnErrorListener { _, _, _ ->
+                latch.countDown()
+                true
+            }
+            mp.prepare()
+            try {
+                mp.playbackParams = mp.playbackParams.setSpeed(speed.coerceIn(0.6f, 2.0f))
+            } catch (_: Exception) {
+            }
+            if (isPlayingFlag) {
+                mp.start()
+                while (isPlayingFlag && latch.count > 0) {
+                    latch.await(200, TimeUnit.MILLISECONDS)
+                }
+            }
+        } finally {
+            try {
+                if (mp.isPlaying) mp.stop()
+                mp.reset()
+                mp.release()
+            } catch (_: Exception) {
+            }
+            if (mediaPlayer === mp) mediaPlayer = null
+        }
+    }
+
+    private fun speakWithSystemTtsBlocking(
+        context: Context,
+        text: String,
+        localeTag: String,
+        speed: Float,
+    ) {
+        val initLatch = CountDownLatch(1)
+        var ready = false
+        val tts = systemTts ?: TextToSpeech(context.applicationContext) { status ->
+            ready = status == TextToSpeech.SUCCESS
+            initLatch.countDown()
+        }.also { systemTts = it }
+
+        if (systemTts != null) {
+            ready = true
+            initLatch.countDown()
+        }
+        initLatch.await(5, TimeUnit.SECONDS)
+        if (!ready || !isPlayingFlag) return
+
+        val locale = Locale.forLanguageTag(localeTag)
+        tts.language = locale
+        tts.setSpeechRate(speed.coerceIn(0.6f, 2.0f))
+
+        val doneLatch = CountDownLatch(1)
+        val uttId = "tr_${System.nanoTime()}"
+        tts.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
+            override fun onStart(utteranceId: String?) {}
+            override fun onDone(utteranceId: String?) {
+                if (utteranceId == uttId) doneLatch.countDown()
+            }
+
+            @Deprecated("Deprecated in Java")
+            override fun onError(utteranceId: String?) {
+                if (utteranceId == uttId) doneLatch.countDown()
+            }
+        })
+        tts.speak(text, TextToSpeech.QUEUE_FLUSH, null, uttId)
+        while (isPlayingFlag && doneLatch.count > 0) {
+            doneLatch.await(200, TimeUnit.MILLISECONDS)
+        }
+    }
+
+    private fun writePcmAsWav(
+        outFile: File,
+        pcmData: ByteArray,
+        sampleRate: Int,
+        channels: Int,
+        bitsPerSample: Int,
+    ) {
+        val totalDataLen = pcmData.size + 36
+        val byteRate = sampleRate * channels * bitsPerSample / 8
+        val header = ByteArray(44)
+        header[0] = 'R'.code.toByte(); header[1] = 'I'.code.toByte()
+        header[2] = 'F'.code.toByte(); header[3] = 'F'.code.toByte()
+        writeIntLE(header, 4, totalDataLen)
+        header[8] = 'W'.code.toByte(); header[9] = 'A'.code.toByte()
+        header[10] = 'V'.code.toByte(); header[11] = 'E'.code.toByte()
+        header[12] = 'f'.code.toByte(); header[13] = 'm'.code.toByte()
+        header[14] = 't'.code.toByte(); header[15] = ' '.code.toByte()
+        writeIntLE(header, 16, 16)
+        writeShortLE(header, 20, 1) // PCM
+        writeShortLE(header, 22, channels.toShort())
+        writeIntLE(header, 24, sampleRate)
+        writeIntLE(header, 28, byteRate)
+        writeShortLE(header, 32, (channels * bitsPerSample / 8).toShort())
+        writeShortLE(header, 34, bitsPerSample.toShort())
+        header[36] = 'd'.code.toByte(); header[37] = 'a'.code.toByte()
+        header[38] = 't'.code.toByte(); header[39] = 'a'.code.toByte()
+        writeIntLE(header, 40, pcmData.size)
+        FileOutputStream(outFile).use {
+            it.write(header)
+            it.write(pcmData)
+        }
+    }
+
+    private fun writeIntLE(buf: ByteArray, offset: Int, value: Int) {
+        buf[offset] = (value and 0xFF).toByte()
+        buf[offset + 1] = ((value shr 8) and 0xFF).toByte()
+        buf[offset + 2] = ((value shr 16) and 0xFF).toByte()
+        buf[offset + 3] = ((value shr 24) and 0xFF).toByte()
+    }
+
+    private fun writeShortLE(buf: ByteArray, offset: Int, value: Short) {
+        buf[offset] = (value.toInt() and 0xFF).toByte()
+        buf[offset + 1] = ((value.toInt() shr 8) and 0xFF).toByte()
+    }
+
+    private fun chunkForSpeech(text: String, maxChars: Int): List<String> {
+        if (text.length <= maxChars) return listOf(text)
+        val result = mutableListOf<String>()
+        val paragraphs = text.split("\n\n")
+        val sb = StringBuilder()
+        for (p in paragraphs) {
+            if (sb.isNotEmpty() && sb.length + p.length + 2 > maxChars) {
+                result.add(sb.toString().trim())
+                sb.clear()
+            }
+            if (p.length > maxChars) {
+                val sentences = p.split(Regex("""(?<=[.!?।॥])\s+"""))
+                for (s in sentences) {
+                    if (sb.isNotEmpty() && sb.length + s.length + 1 > maxChars) {
+                        result.add(sb.toString().trim())
+                        sb.clear()
+                    }
+                    if (sb.isNotEmpty()) sb.append(' ')
+                    sb.append(s)
+                }
+            } else {
+                if (sb.isNotEmpty()) sb.append("\n\n")
+                sb.append(p)
+            }
+        }
+        if (sb.isNotEmpty()) result.add(sb.toString().trim())
+        return result
+    }
+}

@@ -8,6 +8,7 @@ import com.wxn.reader.data.remote.dto.SupportedLanguage
 import com.wxn.reader.data.remote.dto.TranslateLanguagesResult
 import com.wxn.reader.data.remote.dto.TranslateResult
 import com.wxn.reader.domain.repository.TranslateRepository
+import com.wxn.reader.util.tts.GeminiTtsCredentialStore
 import kotlinx.serialization.json.Json
 import java.io.File
 import java.util.concurrent.TimeUnit
@@ -18,7 +19,8 @@ import javax.inject.Singleton
 class TranslateRepositoryImpl @Inject constructor(
     private val translateApi: TranslateApi,
     private val context: Context,
-    private val json: Json
+    private val json: Json,
+    private val geminiTtsCredentialStore: GeminiTtsCredentialStore,
 ) : TranslateRepository {
 
     companion object {
@@ -57,6 +59,10 @@ class TranslateRepositoryImpl @Inject constructor(
         sourceLang: String
     ): Result<BaseResponse<TranslateResult>> {
         return translateApi.translate(text, targetLang, sourceLang)
+    }
+
+    override fun getGeminiApiKeys(): List<String> {
+        return geminiTtsCredentialStore.getApiKeys()
     }
 
     private fun isLocalCacheValid(): Boolean {

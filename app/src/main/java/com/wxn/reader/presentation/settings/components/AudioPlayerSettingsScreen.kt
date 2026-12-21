@@ -323,6 +323,7 @@ fun AudioEnginesVoicesScreen(
                                 .padding(14.dp),
                             verticalArrangement = Arrangement.spacedBy(12.dp),
                         ) {
+                            val anyCapHit = geminiModelCapacity.values.any { it.isCapHit }
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
                                 horizontalArrangement = Arrangement.SpaceBetween,
@@ -335,11 +336,23 @@ fun AudioEnginesVoicesScreen(
                                 )
                                 Surface(
                                     shape = CircleShape,
-                                    color = MaterialTheme.colorScheme.secondaryContainer,
-                                    contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
+                                    color = if (anyCapHit) {
+                                        MaterialTheme.colorScheme.errorContainer
+                                    } else {
+                                        MaterialTheme.colorScheme.secondaryContainer
+                                    },
+                                    contentColor = if (anyCapHit) {
+                                        MaterialTheme.colorScheme.onErrorContainer
+                                    } else {
+                                        MaterialTheme.colorScheme.onSecondaryContainer
+                                    },
                                 ) {
                                     Text(
-                                        text = stringResource(R.string.tts_gemini_resets_label),
+                                        text = if (anyCapHit) {
+                                            "Daily limit reached · Resets 1:30 PM"
+                                        } else {
+                                            "Resets daily · 1:30 PM"
+                                        },
                                         style = MaterialTheme.typography.labelSmall,
                                         fontWeight = FontWeight.Medium,
                                         modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
@@ -347,22 +360,24 @@ fun AudioEnginesVoicesScreen(
                                 }
                             }
 
-                            // Two tappable 16dp side-by-side Flash-Lite and Flash tiles
+                            // Two tappable 16dp side-by-side Daily (Fast) and Studio (Expressive) tiles
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
                                 horizontalArrangement = Arrangement.spacedBy(10.dp),
                             ) {
                                 listOf(
-                                    GeminiTtsClient.MODEL_FLASH_LITE to "Flash-Lite",
-                                    GeminiTtsClient.MODEL_FLASH to "Flash",
+                                    GeminiTtsClient.MODEL_FLASH_LITE to "Daily (Fast)",
+                                    GeminiTtsClient.MODEL_FLASH to "Studio (Expressive)",
                                 ).forEach { (modelId, shortTitle) ->
                                     val cap = geminiModelCapacity[modelId]
                                     val isSelected = prefs.geminiModel == modelId
                                     val fuelFraction = (cap?.remainingFuelFraction ?: if (savedApiKeys.isEmpty()) 0f else 1f)
                                         .coerceIn(0f, 1f)
+                                    val usedPercent = ((1f - fuelFraction) * 100f).toInt().coerceIn(0, 100)
+                                    val totalCount = cap?.totalKeyCount ?: savedApiKeys.size
                                     val badgeText = when {
                                         savedApiKeys.isEmpty() -> "No Key"
-                                        cap?.isCapHit == true -> "Resting"
+                                        cap?.isCapHit == true -> "Limit hit"
                                         cap?.isCooling == true -> "Cooling"
                                         isSelected -> "Active"
                                         else -> "Ready"
@@ -378,7 +393,7 @@ fun AudioEnginesVoicesScreen(
                                         MaterialTheme.colorScheme.onSurface
                                     }
                                     val barFillColor = when {
-                                        savedApiKeys.isEmpty() || cap?.isCapHit == true -> MaterialTheme.colorScheme.outlineVariant
+                                        savedApiKeys.isEmpty() || cap?.isCapHit == true -> MaterialTheme.colorScheme.error
                                         isSelected -> MaterialTheme.colorScheme.primary
                                         else -> MaterialTheme.colorScheme.tertiary
                                     }
@@ -404,7 +419,11 @@ fun AudioEnginesVoicesScreen(
                                                     text = shortTitle,
                                                     style = MaterialTheme.typography.labelLarge,
                                                     fontWeight = FontWeight.SemiBold,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis,
+                                                    modifier = Modifier.weight(1f),
                                                 )
+                                                Spacer(modifier = Modifier.width(4.dp))
                                                 Surface(
                                                     shape = CircleShape,
                                                     color = MaterialTheme.colorScheme.surface.copy(alpha = 0.65f),
@@ -416,13 +435,22 @@ fun AudioEnginesVoicesScreen(
                                                     )
                                                 }
                                             }
-                                            val readyCount = cap?.readyKeyCount ?: savedApiKeys.size
-                                            val totalCount = cap?.totalKeyCount ?: savedApiKeys.size
-                                            Text(
-                                                text = if (totalCount > 0) "$readyCount/$totalCount keys" else "0 keys",
-                                                style = MaterialTheme.typography.headlineSmall,
-                                                fontWeight = FontWeight.Bold,
-                                            )
+                                            Column(verticalArrangement = Arrangement.spacedBy(1.dp)) {
+                                                Text(
+                                                    text = if (totalCount > 0) "$usedPercent% used" else "0% used",
+                                                    style = MaterialTheme.typography.headlineSmall,
+                                                    fontWeight = FontWeight.Bold,
+                                                )
+                                                Text(
+                                                    text = when (totalCount) {
+                                                        0 -> "No keys added"
+                                                        1 -> "1 key"
+                                                        else -> "$totalCount keys"
+                                                    },
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = tileFg.copy(alpha = 0.72f),
+                                                )
+                                            }
                                             Box(
                                                 modifier = Modifier
                                                     .fillMaxWidth()
@@ -432,7 +460,7 @@ fun AudioEnginesVoicesScreen(
                                             ) {
                                                 Box(
                                                     modifier = Modifier
-                                                        .fillMaxWidth(fuelFraction)
+                                                        .fillMaxWidth((usedPercent / 100f).coerceIn(0f, 1f))
                                                         .fillMaxHeight()
                                                         .clip(CircleShape)
                                                         .background(barFillColor),
@@ -443,8 +471,9 @@ fun AudioEnginesVoicesScreen(
                                 }
                             }
 
-                            // Compact Key 1 / Key 2 / Key 3 pills with micro fuel bars underneath
+                            // Compact expandable Key 1 / Key 2 pills (raw/masked key tucked behind tap)
                             if (savedApiKeys.isNotEmpty()) {
+                                var expandedKeyIndex by remember { mutableIntStateOf(-1) }
                                 FlowRow(
                                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                                     verticalArrangement = Arrangement.spacedBy(8.dp),
@@ -457,20 +486,21 @@ fun AudioEnginesVoicesScreen(
                                             ?: GeminiKeyHealth()
                                         val keyFuel = ((liteHealth.remainingFuelFraction + flashHealth.remainingFuelFraction) / 2f)
                                             .coerceIn(0f, 1f)
+                                        val keyUsedPercent = ((1f - keyFuel) * 100f).toInt().coerceIn(0, 100)
                                         val bothCapHit = liteHealth.status == GeminiKeyStatus.CAP_HIT &&
                                             flashHealth.status == GeminiKeyStatus.CAP_HIT
-                                        val keyStateLabel = when {
-                                            bothCapHit -> "Resting"
-                                            liteHealth.status == GeminiKeyStatus.COOLING ||
-                                                flashHealth.status == GeminiKeyStatus.COOLING -> "Cooling"
-                                            else -> "Ready"
-                                        }
+                                        val isExpanded = expandedKeyIndex == idx
                                         Surface(
+                                            onClick = {
+                                                expandedKeyIndex = if (isExpanded) -1 else idx
+                                            },
                                             shape = RoundedCornerShape(14.dp),
                                             color = MaterialTheme.colorScheme.surfaceContainerLow,
                                         ) {
                                             Column(
-                                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
+                                                modifier = Modifier
+                                                    .animateContentSize()
+                                                    .padding(horizontal = 10.dp, vertical = 7.dp),
                                                 verticalArrangement = Arrangement.spacedBy(4.dp),
                                             ) {
                                                 Row(
@@ -478,38 +508,60 @@ fun AudioEnginesVoicesScreen(
                                                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                                                 ) {
                                                     Text(
-                                                        text = "Key ${idx + 1} · ${GeminiTtsCredentialStore.maskKey(storedKey)} · $keyStateLabel",
+                                                        text = "Key ${idx + 1} · $keyUsedPercent% used",
                                                         style = MaterialTheme.typography.labelSmall,
                                                         fontWeight = FontWeight.Medium,
                                                     )
-                                                    IconButton(
-                                                        onClick = { viewModel.removeGeminiApiKey(storedKey) },
-                                                        modifier = Modifier.size(18.dp),
-                                                    ) {
-                                                        Icon(
-                                                            imageVector = Icons.Outlined.DeleteOutline,
-                                                            contentDescription = "Remove key",
-                                                            modifier = Modifier.size(14.dp),
-                                                        )
-                                                    }
+                                                    Icon(
+                                                        imageVector = if (isExpanded) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
+                                                        contentDescription = null,
+                                                        modifier = Modifier.size(14.dp),
+                                                    )
                                                 }
                                                 Box(
                                                     modifier = Modifier
-                                                        .width(120.dp)
+                                                        .width(108.dp)
                                                         .height(4.dp)
                                                         .clip(CircleShape)
                                                         .background(MaterialTheme.colorScheme.surfaceContainerHighest),
                                                 ) {
                                                     Box(
                                                         modifier = Modifier
-                                                            .fillMaxWidth(keyFuel)
+                                                            .fillMaxWidth((keyUsedPercent / 100f).coerceIn(0f, 1f))
                                                             .fillMaxHeight()
                                                             .clip(CircleShape)
                                                             .background(
-                                                                if (bothCapHit) MaterialTheme.colorScheme.outlineVariant
+                                                                if (bothCapHit) MaterialTheme.colorScheme.error
                                                                 else MaterialTheme.colorScheme.primary
                                                             ),
                                                     )
+                                                }
+                                                AnimatedVisibility(visible = isExpanded) {
+                                                    Row(
+                                                        verticalAlignment = Alignment.CenterVertically,
+                                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                                        modifier = Modifier.padding(top = 2.dp),
+                                                    ) {
+                                                        Text(
+                                                            text = GeminiTtsCredentialStore.maskKey(storedKey),
+                                                            style = MaterialTheme.typography.labelSmall,
+                                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                        )
+                                                        IconButton(
+                                                            onClick = {
+                                                                viewModel.removeGeminiApiKey(storedKey)
+                                                                expandedKeyIndex = -1
+                                                            },
+                                                            modifier = Modifier.size(18.dp),
+                                                        ) {
+                                                            Icon(
+                                                                imageVector = Icons.Outlined.DeleteOutline,
+                                                                contentDescription = "Remove key",
+                                                                tint = MaterialTheme.colorScheme.error,
+                                                                modifier = Modifier.size(14.dp),
+                                                            )
+                                                        }
+                                                    }
                                                 }
                                             }
                                         }
@@ -562,24 +614,6 @@ fun AudioEnginesVoicesScreen(
                                 !savedApiKeys.contains(apiKeyDraft.trim()),
                         ) {
                             Text("Add")
-                        }
-                    }
-
-                    Text(
-                        text = stringResource(R.string.tts_gemini_model_label),
-                        style = MaterialTheme.typography.labelMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                    FlowRow(
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        TtsVoiceCatalog.geminiModels.forEach { modelOption ->
-                            FilterChip(
-                                selected = prefs.geminiModel == modelOption.id,
-                                onClick = { viewModel.updateGeminiModel(modelOption.id) },
-                                label = { Text(modelOption.label) },
-                            )
                         }
                     }
 
@@ -982,11 +1016,18 @@ fun AudioEnginesVoicesScreen(
                             modifier = Modifier.size(20.dp),
                         )
                         Spacer(modifier = Modifier.width(12.dp))
-                        Text(
-                            text = stringResource(R.string.tts_model_management),
-                            style = MaterialTheme.typography.bodyLarge,
-                            modifier = Modifier.weight(1f),
-                        )
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "Offline Voices",
+                                style = MaterialTheme.typography.bodyLarge,
+                                fontWeight = FontWeight.Medium,
+                            )
+                            Text(
+                                text = "Download voices to listen without internet",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
                         Icon(
                             Icons.AutoMirrored.Filled.KeyboardArrowRight,
                             contentDescription = null,
@@ -1043,21 +1084,40 @@ fun AudioEnginesVoicesScreen(
             val context = LocalContext.current
             var showPrepassLogDialog by remember { mutableStateOf(false) }
             var prepassLogText by remember { mutableStateOf("") }
-            AudioSettingsCard(title = stringResource(R.string.tts_custom_pronunciation_title)) {
+            var titleTapCount by remember { mutableIntStateOf(0) }
+            var lastTitleTapMs by remember { mutableLongStateOf(0L) }
+            AudioSettingsCard(title = "Pronunciation") {
                 Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(12.dp),
                     ) {
-                        Column(modifier = Modifier.weight(1f)) {
+                        Column(
+                            modifier = Modifier
+                                .weight(1f)
+                                .clickable {
+                                    val now = System.currentTimeMillis()
+                                    if (now - lastTitleTapMs > 1200L) {
+                                        titleTapCount = 1
+                                    } else {
+                                        titleTapCount += 1
+                                    }
+                                    lastTitleTapMs = now
+                                    if (titleTapCount >= 5) {
+                                        titleTapCount = 0
+                                        prepassLogText = TtsTextPreprocessor.readLastPrepassLog(context)
+                                        showPrepassLogDialog = true
+                                    }
+                                },
+                        ) {
                             Text(
-                                text = stringResource(R.string.tts_devanagari_hinglish_title),
+                                text = "Better Hindi & Indian Names",
                                 style = MaterialTheme.typography.bodyLarge,
                                 fontWeight = FontWeight.Medium,
                             )
                             Text(
-                                text = stringResource(R.string.tts_devanagari_hinglish_desc),
+                                text = "Improves pronunciation for Hindi lines and Indian names",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
@@ -1066,15 +1126,6 @@ fun AudioEnginesVoicesScreen(
                             checked = prefs.devanagariHinglishAudio,
                             onCheckedChange = { viewModel.updateDevanagariHinglishAudio(it) },
                         )
-                    }
-                    FilledTonalButton(
-                        onClick = {
-                            prepassLogText = TtsTextPreprocessor.readLastPrepassLog(context)
-                            showPrepassLogDialog = true
-                        },
-                        shape = RoundedCornerShape(12.dp),
-                    ) {
-                        Text(stringResource(R.string.tts_view_last_prepass))
                     }
 
                     HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f))
@@ -2028,14 +2079,6 @@ private fun VoiceChipWithPreview(
         } else {
             MaterialTheme.colorScheme.surfaceContainerHigh
         },
-        border = BorderStroke(
-            width = 1.dp,
-            color = if (selected) {
-                MaterialTheme.colorScheme.primary.copy(alpha = 0.65f)
-            } else {
-                MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)
-            },
-        ),
     ) {
         Row(
             modifier = Modifier.padding(start = 10.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
@@ -2143,10 +2186,6 @@ private fun AudioSettingsCard(
         Surface(
             shape = RoundedCornerShape(24.dp),
             color = MaterialTheme.colorScheme.surfaceContainerLow,
-            border = BorderStroke(
-                width = 1.dp,
-                color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.25f),
-            ),
             modifier = Modifier.fillMaxWidth(),
         ) {
             Box(

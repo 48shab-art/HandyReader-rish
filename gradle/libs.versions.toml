@@ -46,6 +46,7 @@ googleGmsGoogleServices = "4.4.2"
 storage = "2.1.0"
 timber = "5.0.1"
 material = "1.12.0"
+mlkitTranslate = "17.0.3"
 toaster = "13.0"
 workVersion = "2.10.0"
 material3 = "1.4.0"
@@ -119,6 +120,7 @@ androidx-appcompat = { group = "androidx.appcompat", name = "appcompat", version
 androidx-runtime-livedata = { group = "androidx.compose.runtime", name = "runtime-livedata", version.ref = "runtimeLivedata" }
 androidx-palette-ktx = { group = "androidx.palette", name = "palette-ktx", version.ref = "paletteKtx" }
 material = { group = "com.google.android.material", name = "material", version.ref = "material" }
+mlkit-translate = { module = "com.google.mlkit:translate", version.ref = "mlkitTranslate" }
 toaster = { module = "com.github.getActivity:Toaster", version.ref = "toaster" }
 androidx-compose-material3 = { group = "androidx.compose.material3", name = "material3", version.ref = "material3" }
 material-kolor = { group = "com.materialkolor", name = "material-kolor", version.ref = "materialKolor" }

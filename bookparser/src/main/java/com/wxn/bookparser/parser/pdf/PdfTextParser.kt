@@ -61,68 +61,7 @@ class PdfTextParser @Inject constructor(
             yield()
 
             val readerText = mutableListOf<ReaderText>()
-            val text = oldText.filterIndexed { index, c ->
-                yield()
-
-                if (c == ' ') {
-                    oldText[index - 1] != ' '
-                } else {
-                    true
-                }
-            }
-
-            yield()
-
-            val unformattedLines = text.split("${pdfStripper.paragraphStart}|\\n".toRegex())
-                .filter { it.isNotBlank() }
-
-            yield()
-
-            val lines = mutableListOf<String>()
-            unformattedLines.forEachIndexed { index, string ->
-                try {
-                    yield()
-
-                    val line = string.trim()
-
-                    if (index == 0) {
-                        lines.add(line)
-                        return@forEachIndexed
-                    }
-
-                    if (line.all { it.isDigit() }) {
-                        return@forEachIndexed
-                    }
-
-                    if (line.first().isLowerCase()) {
-                        val currentLine = lines[lines.lastIndex]
-
-                        if (currentLine.last() == '-') {
-                            if (currentLine[currentLine.lastIndex - 1].isLowerCase()) {
-                                lines[lines.lastIndex] = currentLine.dropLast(1) + line
-                                return@forEachIndexed
-                            }
-                        }
-
-                        lines[lines.lastIndex] += " $line"
-                        return@forEachIndexed
-                    }
-
-                    if (line.first().isUpperCase() || line.first().isDigit()) {
-                        lines.add(line)
-                        return@forEachIndexed
-                    }
-
-                    if (line.first().isLetter()) {
-                        lines[lines.lastIndex] += " $line"
-                        return@forEachIndexed
-                    }
-
-                } catch (e: Exception) {
-                    e.printStackTrace()
-                    return@forEachIndexed
-                }
-            }
+            val lines = PdfTextCleaner.cleanPageText(oldText).paragraphs
 
             yield()
 

@@ -474,6 +474,82 @@ fun ContinuousScrollReaderView(viewModel: MainReadViewModel) {
                         trackColor = androidx.compose.ui.graphics.Color.Transparent,
                     )
                 }
+
+                // Non-dismissable-by-accidental-tap Translated / Bilingual stacked-paragraphs overlay
+                val translateState by viewModel.chapterTranslationState.collectAsStateWithLifecycle()
+                val activeCached = translateState.cachedTranslation
+                if (translateState.displayMode != com.wxn.reader.util.translation.TranslationDisplayMode.ORIGINAL &&
+                    activeCached != null &&
+                    activeCached.translatedParagraphs.isNotEmpty()
+                ) {
+                    androidx.compose.material3.Surface(
+                        color = bgColor,
+                        modifier = Modifier.fillMaxSize(),
+                    ) {
+                        Column(modifier = Modifier.fillMaxSize()) {
+                            androidx.compose.foundation.layout.Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 16.dp, vertical = 10.dp),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                androidx.compose.material3.FilterChip(
+                                    selected = false,
+                                    onClick = {
+                                        viewModel.setChapterTranslateDisplayMode(
+                                            com.wxn.reader.util.translation.TranslationDisplayMode.ORIGINAL
+                                        )
+                                    },
+                                    label = { Text("Original") },
+                                )
+                                androidx.compose.material3.FilterChip(
+                                    selected = true,
+                                    onClick = { viewModel.openChapterTranslateSheet() },
+                                    label = {
+                                        Text(
+                                            "${translateState.displayMode.label} · ${
+                                                com.wxn.reader.util.translation.BookTranslationManager
+                                                    .findLanguage(activeCached.targetLang).displayName
+                                            }"
+                                        )
+                                    },
+                                )
+                                Spacer(modifier = Modifier.weight(1f))
+                                androidx.compose.material3.FilledTonalButton(
+                                    onClick = { viewModel.toggleTranslatedAudioListen() },
+                                ) {
+                                    Text(if (translateState.isPlayingTranslatedAudio) "Stop" else "Listen")
+                                }
+                            }
+                            LazyColumn(
+                                modifier = Modifier.fillMaxSize(),
+                                contentPadding = PaddingValues(horizontal = 20.dp, vertical = 12.dp),
+                                verticalArrangement = Arrangement.spacedBy(14.dp),
+                            ) {
+                                itemsIndexed(activeCached.translatedParagraphs) { idx, translatedPara ->
+                                    val originalPara = activeCached.originalParagraphs.getOrNull(idx).orEmpty()
+                                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                        if (translateState.displayMode == com.wxn.reader.util.translation.TranslationDisplayMode.BILINGUAL &&
+                                            originalPara.isNotBlank()
+                                        ) {
+                                            Text(
+                                                text = originalPara,
+                                                style = MaterialTheme.typography.bodyMedium,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            )
+                                        }
+                                        Text(
+                                            text = translatedPara,
+                                            style = MaterialTheme.typography.bodyLarge,
+                                            color = MaterialTheme.colorScheme.onSurface,
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
             }
         } else {
             Box(

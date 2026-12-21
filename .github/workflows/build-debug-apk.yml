@@ -6,6 +6,10 @@ on:
       - main
   workflow_dispatch:
 
+env:
+  PASS_TAG: Pass5.2a
+  PASS_LABEL: Pass 5.2a
+
 jobs:
   build:
     name: Build Debug APK
@@ -148,7 +152,8 @@ jobs:
         if: always()
         run: |
           {
-            echo "### HandyReader Debug APK Build"
+            echo "### HandyReader Debug APK Build (${PASS_LABEL})"
+            echo "- **Pass**: \`${PASS_TAG}\` (${PASS_LABEL})"
             echo "- **Ref**: \`${{ github.ref_name }}\` (\`${{ github.sha }}\`)"
             echo ""
             if ls app/build/outputs/apk/debug/*.apk 1> /dev/null 2>&1; then

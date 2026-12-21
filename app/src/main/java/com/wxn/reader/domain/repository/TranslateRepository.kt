@@ -7,4 +7,5 @@ import com.wxn.reader.data.remote.dto.TranslateResult
 interface TranslateRepository {
     suspend fun getSupportedLanguages(): List<SupportedLanguage>
     suspend fun translate(text: String, targetLang: String, sourceLang: String): Result<BaseResponse<TranslateResult>>
+    fun getGeminiApiKeys(): List<String> = emptyList()
 }

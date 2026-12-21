@@ -40,6 +40,7 @@ import androidx.compose.material.icons.rounded.Headphones
 import androidx.compose.material.icons.rounded.Menu
 import androidx.compose.material.icons.rounded.StopCircle
 import androidx.compose.material.icons.rounded.TextFormat
+import androidx.compose.material.icons.rounded.Translate
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.SliderDefaults
@@ -67,12 +68,14 @@ import com.wxn.base.util.Logger
 import com.wxn.bookread.ui.TextPageFactory
 import com.wxn.reader.R
 import com.wxn.reader.presentation.mainReader.MainReadViewModel
+import com.wxn.reader.presentation.sharedComponents.ReaderTranslateBottomSheet
 import com.wxn.reader.ui.theme.ExpressiveLoadingIndicator
 import com.wxn.reader.ui.theme.M3Motion
 import com.wxn.reader.ui.theme.Slider
 import com.wxn.reader.util.OnLaunchFlow
 import com.wxn.reader.util.consumeClick
 import com.wxn.reader.util.format
+import com.wxn.reader.util.translation.TranslationDisplayMode
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -94,6 +97,7 @@ fun BottomToolbar(
     val ttsPlayStatus by viewModel.ttsPlayStatus.collectAsStateWithLifecycle()
     val showProgressBar by viewModel.showProgressBar.collectAsStateWithLifecycle()
     val progression by viewModel.readProgression.collectAsStateWithLifecycle()
+    val translateState by viewModel.chapterTranslationState.collectAsStateWithLifecycle()
     var sliderPosition by remember { mutableStateOf(progression) }
 
     OnLaunchFlow(emitter = { progression }) {
@@ -310,15 +314,21 @@ fun BottomToolbar(
                             onClick = onToggleDrawer,
                         )
                         ReaderPillActionButton(
-                            icon = if (ttsPlayStatus.isPlaying) {
+                            icon = if (ttsPlayStatus.isPlaying || translateState.isPlayingTranslatedAudio) {
                                 Icons.Rounded.StopCircle
                             } else {
                                 Icons.Rounded.Headphones
                             },
                             label = stringResource(R.string.reader_action_listen),
-                            isActive = ttsPlayStatus.isPlaying,
+                            isActive = ttsPlayStatus.isPlaying || translateState.isPlayingTranslatedAudio,
                             isPending = ttsPlayStatus.isPending,
                             onClick = textToSpeech,
+                        )
+                        ReaderPillActionButton(
+                            icon = Icons.Rounded.Translate,
+                            label = "Translate",
+                            isActive = translateState.displayMode != TranslationDisplayMode.ORIGINAL || translateState.isSheetVisible,
+                            onClick = { viewModel.openChapterTranslateSheet() },
                         )
                         ReaderPillActionButton(
                             icon = Icons.AutoMirrored.Outlined.ChromeReaderMode,
@@ -357,6 +367,28 @@ fun BottomToolbar(
                 }
             }
         }
+    }
+
+    if (translateState.isSheetVisible) {
+        ReaderTranslateBottomSheet(
+            targetLang = translateState.targetLang,
+            engine = translateState.engine,
+            displayMode = translateState.displayMode,
+            hasGeminiKeys = viewModel.hasGeminiKeysForTranslation(),
+            skipFootnotesInAudio = translateState.skipFootnotesInAudio,
+            isTranslating = translateState.isTranslating,
+            isCached = translateState.cachedTranslation != null,
+            statusMessage = translateState.statusMessage,
+            errorMessage = translateState.errorMessage,
+            showFootnoteToggle = true,
+            onTargetLangSelected = { viewModel.setChapterTranslateTargetLang(it) },
+            onEngineSelected = { viewModel.setChapterTranslateEngine(it) },
+            onDisplayModeSelected = { viewModel.setChapterTranslateDisplayMode(it) },
+            onSkipFootnotesChanged = { viewModel.setSkipFootnotesInAudio(it) },
+            onTranslateClick = { forceRefresh -> viewModel.translateCurrentChapter(forceRefresh) },
+            onListenClick = { viewModel.toggleTranslatedAudioListen() },
+            onDismiss = { viewModel.dismissChapterTranslateSheet() },
+        )
     }
 }
 
