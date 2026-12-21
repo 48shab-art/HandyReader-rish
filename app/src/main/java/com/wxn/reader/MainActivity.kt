@@ -2,6 +2,7 @@ package com.wxn.reader
 
 import android.content.Intent
 import android.net.Uri
+import android.os.Build
 import android.os.Bundle
 import android.view.KeyEvent
 import androidx.activity.compose.setContent
@@ -34,6 +35,7 @@ import com.wxn.reader.navigation.LocalNavController
 import com.wxn.reader.navigation.PurchaseHelperController
 import com.wxn.reader.navigation.Screens
 import com.wxn.reader.navigation.SetupNavGraph
+import com.wxn.reader.service.TtsStateHolder
 import com.wxn.reader.ui.theme.ReadTheme
 import com.wxn.reader.util.PurchaseHelper
 import dagger.hilt.android.AndroidEntryPoint
@@ -65,10 +67,21 @@ class MainActivity : BaseActivity() {
     @Inject
     lateinit var externalIntentBridge: ExternalIntentBridge
 
+    @Inject
+    lateinit var ttsStateHolder: TtsStateHolder
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         val splashScreen = installSplashScreen()
         enableEdgeToEdge()
+        @Suppress("DEPRECATION")
+        window.statusBarColor = android.graphics.Color.TRANSPARENT
+        @Suppress("DEPRECATION")
+        window.navigationBarColor = android.graphics.Color.TRANSPARENT
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            window.isStatusBarContrastEnforced = false
+            window.isNavigationBarContrastEnforced = false
+        }
 
         splashScreen.setKeepOnScreenCondition {
             viewModel.isLoading.value
@@ -153,6 +166,12 @@ class MainActivity : BaseActivity() {
     }
 
     override fun onKeyDown(keyCode: Int, event: KeyEvent?): Boolean {
+        val isVolumeKey = keyCode == KeyEvent.KEYCODE_VOLUME_UP || keyCode == KeyEvent.KEYCODE_VOLUME_DOWN
+        val isTtsActivelyPlaying = ttsStateHolder.state.value.ttsPlayerStatus.isPlaying ||
+            com.wxn.reader.util.translation.TranslatedAudioPlayer.isPlaying()
+        if (isVolumeKey && isTtsActivelyPlaying) {
+            return super.onKeyDown(keyCode, event)
+        }
         lifecycleScope.launch(
             Dispatchers.IO + CoroutineExceptionHandler { _, throwable ->
                 Logger.e(throwable) }
@@ -164,7 +183,8 @@ class MainActivity : BaseActivity() {
         }
         Logger.d("MainActivity::onKeyDown keyCode:$keyCode, inReadPage;$inReadPage")
         return when (keyCode) {
-            KeyEvent.KEYCODE_VOLUME_UP, KeyEvent.KEYCODE_VOLUME_DOWN -> inReadPage && VolumeEventBus.volumeKeyPageTurning
+            KeyEvent.KEYCODE_VOLUME_UP, KeyEvent.KEYCODE_VOLUME_DOWN ->
+                inReadPage && VolumeEventBus.volumeKeyPageTurning && !isTtsActivelyPlaying
             else -> super.onKeyDown(keyCode, event)
         }
     }

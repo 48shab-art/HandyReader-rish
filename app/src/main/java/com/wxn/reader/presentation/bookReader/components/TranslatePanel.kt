@@ -31,6 +31,7 @@ import androidx.compose.material.icons.automirrored.filled.ArrowForward
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.Surface
 import com.wxn.reader.ui.theme.ExpressiveLoadingIndicator
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -117,19 +118,20 @@ fun TranslatePanel(
             IntOffset(offsetX.toInt(), animatedOffsetY.toInt())
         }
     ) {
-        Card(
+        Surface(
+            shape = RoundedCornerShape(28.dp),
+            color = MaterialTheme.colorScheme.surfaceContainerLow,
+            tonalElevation = 6.dp,
+            shadowElevation = 14.dp,
             modifier = Modifier
                 .width(panelWidth)
                 .clickable(
                     interactionSource = remember { MutableInteractionSource() },
                     indication = null
                 ) { },
-            colors = CardDefaults.cardColors(
-                containerColor = MaterialTheme.colorScheme.surfaceContainerHigh
-            )
         ) {
             Column(
-                modifier = Modifier.padding(12.dp)
+                modifier = Modifier.padding(14.dp)
             ) {
                 Column(
                     modifier = Modifier
@@ -137,8 +139,8 @@ fun TranslatePanel(
                         .height(120.dp)
                         .verticalScroll(rememberScrollState())
                         .background(
-                            MaterialTheme.colorScheme.surface,
-                            RoundedCornerShape(8.dp)
+                            MaterialTheme.colorScheme.surfaceContainerHigh,
+                            RoundedCornerShape(18.dp)
                         )
                 ) {
                     HorizontalPager(pagerState,
@@ -226,19 +228,19 @@ fun TranslatePanel(
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.Start,
                                 modifier = Modifier
-                                    .clickable{
+                                    .clickable {
                                         targetExpanded = true
                                     }
                                     .height(36.dp)
-                                    .background(MaterialTheme.colorScheme.surface)
-                                    .padding(vertical = 4.dp, horizontal = 8.dp)
-                                    .clip(RoundedCornerShape(8.dp))
-                                    .padding(0.dp)
+                                    .clip(RoundedCornerShape(18.dp))
+                                    .background(MaterialTheme.colorScheme.surfaceContainerHigh)
+                                    .padding(vertical = 4.dp, horizontal = 10.dp)
                             ) {
                                 Text(
                                     targetLang.toLocale()?.displayName ?: "",
                                     style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurface
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                    maxLines = 1,
                                 )
                                 Spacer(modifier = Modifier.width(4.dp))
                                 ExposedDropdownMenuDefaults.TrailingIcon(expanded = targetExpanded)
@@ -284,7 +286,6 @@ fun TranslatePanel(
                                 strokeWidth = 2.dp,
                                 color = MaterialTheme.colorScheme.onSurface
                             )
-                            Spacer(modifier = Modifier.size(8.dp))
                         } else {
                             Icon(
                                 imageVector = Icons.AutoMirrored.Default.ArrowForward,

@@ -79,6 +79,8 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.TextField
+import androidx.compose.material3.TextFieldDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
@@ -92,6 +94,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
@@ -225,20 +228,48 @@ fun AudioEnginesVoicesScreen(
                     verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     TTSEngineType.selectableEngines.forEach { engine ->
+                        val selected = prefs.ttsEngineType == engine
                         val label = when (engine) {
                             TTSEngineType.GEMINI -> stringResource(R.string.tts_engine_gemini)
                             TTSEngineType.EDGE_TTS -> stringResource(R.string.tts_engine_edge)
                             TTSEngineType.SYSTEM -> stringResource(R.string.tts_engine_system_short)
                             TTSEngineType.OFFLINE_NEURAL_AI -> stringResource(R.string.tts_engine_offline_ai)
                         }
-                        FilterChip(
-                            selected = prefs.ttsEngineType == engine,
+                        Surface(
                             onClick = { viewModel.updateEngineType(engine) },
-                            label = { Text(label) },
-                            leadingIcon = if (prefs.ttsEngineType == engine) {
-                                { Icon(Icons.Default.Check, contentDescription = null, modifier = Modifier.size(16.dp)) }
-                            } else null,
-                        )
+                            shape = CircleShape,
+                            color = if (selected) {
+                                MaterialTheme.colorScheme.secondaryContainer
+                            } else {
+                                MaterialTheme.colorScheme.surfaceContainerHigh
+                            },
+                            contentColor = if (selected) {
+                                MaterialTheme.colorScheme.onSecondaryContainer
+                            } else {
+                                MaterialTheme.colorScheme.onSurface
+                            },
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 9.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                if (selected) {
+                                    Icon(
+                                        Icons.Default.Check,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(16.dp),
+                                    )
+                                }
+                                Text(
+                                    text = label,
+                                    style = MaterialTheme.typography.labelLarge,
+                                    fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                                    maxLines = 1,
+                                    softWrap = false,
+                                )
+                            }
+                        }
                     }
                 }
             }
@@ -366,9 +397,9 @@ fun AudioEnginesVoicesScreen(
                                 horizontalArrangement = Arrangement.spacedBy(10.dp),
                             ) {
                                 listOf(
-                                    GeminiTtsClient.MODEL_FLASH_LITE to "Daily (Fast)",
-                                    GeminiTtsClient.MODEL_FLASH to "Studio (Expressive)",
-                                ).forEach { (modelId, shortTitle) ->
+                                    Triple(GeminiTtsClient.MODEL_FLASH_LITE, "Daily", "Fast"),
+                                    Triple(GeminiTtsClient.MODEL_FLASH, "Studio", "Expressive"),
+                                ).forEach { (modelId, shortTitle, subtitle) ->
                                     val cap = geminiModelCapacity[modelId]
                                     val isSelected = prefs.geminiModel == modelId
                                     val fuelFraction = (cap?.remainingFuelFraction ?: if (savedApiKeys.isEmpty()) 0f else 1f)
@@ -393,7 +424,9 @@ fun AudioEnginesVoicesScreen(
                                         MaterialTheme.colorScheme.onSurface
                                     }
                                     val barFillColor = when {
-                                        savedApiKeys.isEmpty() || cap?.isCapHit == true -> MaterialTheme.colorScheme.error
+                                        savedApiKeys.isEmpty() -> MaterialTheme.colorScheme.error
+                                        usedPercent >= 95 -> MaterialTheme.colorScheme.error
+                                        usedPercent >= 75 -> Color(0xFFE68A00)
                                         isSelected -> MaterialTheme.colorScheme.primary
                                         else -> MaterialTheme.colorScheme.tertiary
                                     }
@@ -413,17 +446,27 @@ fun AudioEnginesVoicesScreen(
                                             Row(
                                                 modifier = Modifier.fillMaxWidth(),
                                                 horizontalArrangement = Arrangement.SpaceBetween,
-                                                verticalAlignment = Alignment.CenterVertically,
+                                                verticalAlignment = Alignment.Top,
                                             ) {
-                                                Text(
-                                                    text = shortTitle,
-                                                    style = MaterialTheme.typography.labelLarge,
-                                                    fontWeight = FontWeight.SemiBold,
-                                                    maxLines = 1,
-                                                    overflow = TextOverflow.Ellipsis,
-                                                    modifier = Modifier.weight(1f),
-                                                )
-                                                Spacer(modifier = Modifier.width(4.dp))
+                                                Column(modifier = Modifier.weight(1f)) {
+                                                    Text(
+                                                        text = shortTitle,
+                                                        style = MaterialTheme.typography.titleSmall,
+                                                        fontWeight = FontWeight.SemiBold,
+                                                        maxLines = 1,
+                                                        softWrap = false,
+                                                        overflow = TextOverflow.Ellipsis,
+                                                    )
+                                                    Text(
+                                                        text = subtitle,
+                                                        style = MaterialTheme.typography.labelSmall,
+                                                        color = tileFg.copy(alpha = 0.72f),
+                                                        maxLines = 1,
+                                                        softWrap = false,
+                                                        overflow = TextOverflow.Ellipsis,
+                                                    )
+                                                }
+                                                Spacer(modifier = Modifier.width(6.dp))
                                                 Surface(
                                                     shape = CircleShape,
                                                     color = MaterialTheme.colorScheme.surface.copy(alpha = 0.65f),
@@ -431,6 +474,8 @@ fun AudioEnginesVoicesScreen(
                                                     Text(
                                                         text = badgeText,
                                                         style = MaterialTheme.typography.labelSmall,
+                                                        maxLines = 1,
+                                                        softWrap = false,
                                                         modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp),
                                                     )
                                                 }
@@ -531,8 +576,11 @@ fun AudioEnginesVoicesScreen(
                                                             .fillMaxHeight()
                                                             .clip(CircleShape)
                                                             .background(
-                                                                if (bothCapHit) MaterialTheme.colorScheme.error
-                                                                else MaterialTheme.colorScheme.primary
+                                                                when {
+                                                                    keyUsedPercent >= 95 -> MaterialTheme.colorScheme.error
+                                                                    keyUsedPercent >= 75 -> Color(0xFFE68A00)
+                                                                    else -> MaterialTheme.colorScheme.primary
+                                                                }
                                                             ),
                                                     )
                                                 }
@@ -576,7 +624,7 @@ fun AudioEnginesVoicesScreen(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
-                        OutlinedTextField(
+                        TextField(
                             value = apiKeyDraft,
                             onValueChange = { apiKeyDraft = it },
                             label = {
@@ -599,6 +647,14 @@ fun AudioEnginesVoicesScreen(
                                     )
                                 }
                             },
+                            colors = TextFieldDefaults.colors(
+                                focusedContainerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+                                unfocusedContainerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+                                disabledContainerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+                                focusedIndicatorColor = Color.Transparent,
+                                unfocusedIndicatorColor = Color.Transparent,
+                                disabledIndicatorColor = Color.Transparent,
+                            ),
                             shape = RoundedCornerShape(16.dp),
                             modifier = Modifier.weight(1f),
                         )
@@ -655,7 +711,7 @@ fun AudioEnginesVoicesScreen(
                     AnimatedVisibility(visible = showAllGeminiVoices) {
                         var geminiGenderFilter by remember { mutableStateOf("All") }
                         Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                            OutlinedTextField(
+                            TextField(
                                 value = voiceSearchQuery,
                                 onValueChange = { voiceSearchQuery = it },
                                 placeholder = { Text(stringResource(R.string.gemini_search_voices_placeholder)) },
@@ -667,6 +723,14 @@ fun AudioEnginesVoicesScreen(
                                         }
                                     }
                                 } else null,
+                                colors = TextFieldDefaults.colors(
+                                    focusedContainerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+                                    unfocusedContainerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+                                    disabledContainerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+                                    focusedIndicatorColor = Color.Transparent,
+                                    unfocusedIndicatorColor = Color.Transparent,
+                                    disabledIndicatorColor = Color.Transparent,
+                                ),
                                 shape = RoundedCornerShape(14.dp),
                                 modifier = Modifier.fillMaxWidth(),
                             )
@@ -778,24 +842,35 @@ fun AudioEnginesVoicesScreen(
                     val appliedPrompt = prefs.geminiStylePrompt.trim()
                     val hasPendingStyleEdit = trimmedDraft != appliedPrompt
 
-                    OutlinedTextField(
-                        value = stylePromptDraft,
-                        onValueChange = { stylePromptDraft = it },
-                        label = { Text(stringResource(R.string.tts_gemini_style_prompt_label)) },
-                        placeholder = { Text(stringResource(R.string.tts_gemini_style_prompt_placeholder)) },
-                        supportingText = {
-                            Text(
-                                text = if (hasPendingStyleEdit) {
-                                    stringResource(R.string.tts_style_unsaved_hint)
-                                } else {
-                                    stringResource(R.string.tts_gemini_style_prompt_helper)
-                                },
-                            )
-                        },
-                        maxLines = 3,
-                        shape = RoundedCornerShape(16.dp),
-                        modifier = Modifier.fillMaxWidth(),
-                    )
+                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        TextField(
+                            value = stylePromptDraft,
+                            onValueChange = { stylePromptDraft = it },
+                            label = { Text(stringResource(R.string.tts_gemini_style_prompt_label)) },
+                            placeholder = { Text(stringResource(R.string.tts_gemini_style_prompt_placeholder)) },
+                            colors = TextFieldDefaults.colors(
+                                focusedContainerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+                                unfocusedContainerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+                                disabledContainerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+                                focusedIndicatorColor = Color.Transparent,
+                                unfocusedIndicatorColor = Color.Transparent,
+                                disabledIndicatorColor = Color.Transparent,
+                            ),
+                            maxLines = 3,
+                            shape = RoundedCornerShape(16.dp),
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                        Text(
+                            text = if (hasPendingStyleEdit) {
+                                stringResource(R.string.tts_style_unsaved_hint)
+                            } else {
+                                "Guides tone & pacing — never read aloud"
+                            },
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.padding(horizontal = 6.dp),
+                        )
+                    }
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceBetween,
@@ -843,25 +918,54 @@ fun AudioEnginesVoicesScreen(
                         style = MaterialTheme.typography.labelMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
-                    SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
-                        listOf(
-                            TtsFallbackPolicy.STRICT_LOCK to R.string.tts_fallback_strict_lock,
-                            TtsFallbackPolicy.AUTO_SWITCH_EDGE to R.string.tts_fallback_auto_edge,
-                            TtsFallbackPolicy.OFFLINE_SYSTEM_ONLY to R.string.tts_fallback_offline_only,
-                        ).forEachIndexed { index, (policy, labelRes) ->
-                            SegmentedButton(
-                                selected = prefs.fallbackPolicy == policy,
-                                onClick = { viewModel.updateFallbackPolicy(policy) },
-                                shape = SegmentedButtonDefaults.itemShape(index = index, count = 3),
-                            ) {
-                                    Text(
-                                        text = stringResource(labelRes),
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                    )
+                    Surface(
+                        shape = RoundedCornerShape(16.dp),
+                        color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(4.dp),
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
+                            listOf(
+                                TtsFallbackPolicy.STRICT_LOCK to R.string.tts_fallback_strict_lock,
+                                TtsFallbackPolicy.AUTO_SWITCH_EDGE to R.string.tts_fallback_auto_edge,
+                                TtsFallbackPolicy.OFFLINE_SYSTEM_ONLY to R.string.tts_fallback_offline_only,
+                            ).forEach { (policy, labelRes) ->
+                                val selected = prefs.fallbackPolicy == policy
+                                Surface(
+                                    onClick = { viewModel.updateFallbackPolicy(policy) },
+                                    shape = RoundedCornerShape(12.dp),
+                                    color = if (selected) {
+                                        MaterialTheme.colorScheme.primaryContainer
+                                    } else {
+                                        Color.Transparent
+                                    },
+                                    contentColor = if (selected) {
+                                        MaterialTheme.colorScheme.onPrimaryContainer
+                                    } else {
+                                        MaterialTheme.colorScheme.onSurfaceVariant
+                                    },
+                                    modifier = Modifier.weight(1f),
+                                ) {
+                                    Box(
+                                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 9.dp),
+                                        contentAlignment = Alignment.Center,
+                                    ) {
+                                        Text(
+                                            text = stringResource(labelRes),
+                                            style = MaterialTheme.typography.labelMedium,
+                                            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                    }
                                 }
                             }
                         }
+                    }
                     }
                 }
             }

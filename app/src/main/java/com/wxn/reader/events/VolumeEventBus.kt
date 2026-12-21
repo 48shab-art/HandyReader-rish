@@ -5,7 +5,7 @@ import kotlinx.coroutines.flow.asSharedFlow
 
 object VolumeEventBus {
     @Volatile
-    var volumeKeyPageTurning: Boolean = true
+    var volumeKeyPageTurning: Boolean = false
 
     private val _volumeUpEvents = MutableSharedFlow<Unit>()
     val volumeUpEvents = _volumeUpEvents.asSharedFlow()

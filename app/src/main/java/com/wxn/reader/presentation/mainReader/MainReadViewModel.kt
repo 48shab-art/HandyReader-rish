@@ -558,6 +558,44 @@ class MainReadViewModel @Inject constructor(
     private val _showReadBgList = MutableStateFlow<Boolean>(false)
     val showReadBgList: StateFlow<Boolean> = _showReadBgList.asStateFlow()
 
+    private fun isMarkdownOrTextBook(book: Book?): Boolean {
+        if (book == null) return false
+        val ft = FileType.stringToFileType(book.fileType)
+        if (ft == FileType.MD || ft == FileType.TXT) return true
+        val ext = book.filePath.substringAfterLast('.', "").substringBefore('?').lowercase()
+        return ext == "md" || ext == "txt"
+    }
+
+    private fun computeMdTxtProgression(chapterIndex: Int, pageIndex: Int, pageSize: Int): Double {
+        val totalChapters = allChapters.size.coerceAtLeast(1)
+        val safeChapter = chapterIndex.coerceIn(0, totalChapters - 1)
+        val safePageSize = pageSize.coerceAtLeast(1)
+        val safePage = pageIndex.coerceIn(0, safePageSize - 1)
+        return if (totalChapters == 1) {
+            if (safePageSize <= 1) 0.0 else (safePage.toDouble() / (safePageSize - 1).toDouble()).coerceIn(0.0, 1.0)
+        } else {
+            val chapterStart = safeChapter.toDouble() / totalChapters.toDouble()
+            val chapterSpan = 1.0 / totalChapters.toDouble()
+            val inChapter = if (safeChapter == totalChapters - 1 && safePage >= safePageSize - 1) {
+                1.0
+            } else {
+                safePage.toDouble() / safePageSize.toDouble()
+            }
+            (chapterStart + chapterSpan * inChapter).coerceIn(0.0, 1.0)
+        }
+    }
+
+    data class BatchChapterDownloadState(
+        val isDownloading: Boolean = false,
+        val completedCount: Int = 0,
+        val totalCount: Int = 0,
+    )
+
+    private val _batchDownloadState = MutableStateFlow(BatchChapterDownloadState())
+    val batchDownloadState: StateFlow<BatchChapterDownloadState> = _batchDownloadState.asStateFlow()
+
+    private var batchDownloadJob: Job? = null
+
     private val _showProgressBar = MutableStateFlow(false)
     val showProgressBar: StateFlow<Boolean> = _showProgressBar.asStateFlow()
 
@@ -1743,13 +1781,27 @@ class MainReadViewModel @Inject constructor(
                         _uiState.value = BookReaderUiState.LOAD_SUCCESS
                         Logger.d("MainReaderViewModel:bookload:load current chapter success:${System.currentTimeMillis()}")
 
-                        _readProgression.value = (newBook.progress / 100.0).coerceIn(0.0, 1.0)
+                        val isMdOrTxt = isMarkdownOrTextBook(newBook)
+                        _readProgression.value = if (isMdOrTxt && newBook.progress <= 0f) {
+                            computeMdTxtProgression(
+                                chapterIndex = pageController.durChapterIndex,
+                                pageIndex = pageController.durPageIndex,
+                                pageSize = pageController.curTextChapter?.pageSize ?: 1,
+                            )
+                        } else {
+                            (newBook.progress / 100.0).coerceIn(0.0, 1.0)
+                        }
                         // 初始加载完成后立即检查TTS可用性
                         _enableTts.value = !pageController.currentPage()?.text.isNullOrEmpty()
 
-                        _showProgressBar.value = newBook.wordCount > 0L
-                        if (newBook.wordCount == 0L) {
-                            loadChapterWords()
+                        if (isMdOrTxt) {
+                            // Bypass EPUB word-count pagination for .md/.txt so the progress scrubber is ready immediately
+                            _showProgressBar.value = true
+                        } else {
+                            _showProgressBar.value = newBook.wordCount > 0L
+                            if (newBook.wordCount == 0L) {
+                                loadChapterWords()
+                            }
                         }
 
                         val activeTts = pageController.ttsStateHolder.state.value
@@ -2127,7 +2179,13 @@ class MainReadViewModel @Inject constructor(
         val curChapterIndex = pageController.durChapterIndex
         val curPageInChpaterIndex = pageController.durPageIndex
         Logger.d("MainReadViewModel:onPageChange:chapter.index=${curChapterIndex},page.index=${pageController.durPageIndex}")
-        val newProgression = pageController.progression
+        val isMdOrTxt = isMarkdownOrTextBook(_book.value)
+        val newProgression = if (isMdOrTxt && (curChapter?.totalWordCount ?: 0L) <= 0L) {
+            _showProgressBar.value = true
+            computeMdTxtProgression(curChapterIndex, curPageInChpaterIndex, curChapter?.pageSize ?: 1)
+        } else {
+            pageController.progression
+        }
 
         if (curChapter != null) {
             _readProgression.value = newProgression
@@ -2137,6 +2195,20 @@ class MainReadViewModel @Inject constructor(
                 (curChapter.pages.getOrNull(pageController.durPageIndex)?.bookmarkId ?: -1) > 0
             _enableTts.value = !pageController.currentPage()?.text.isNullOrEmpty()
             refreshInfoBarPage()
+            if (isMdOrTxt && curChapter.totalWordCount <= 0L) {
+                val curBookId = _book.value?.id
+                if (curBookId != null) {
+                    viewModelScope.launchIO {
+                        pageController.updateProgressFieldsUseCase(
+                            bookId = curBookId,
+                            lastOpened = System.currentTimeMillis(),
+                            scrollIndex = curChapterIndex,
+                            scrollOffset = curPageInChpaterIndex,
+                            progress = (newProgression * 100.0).toFloat(),
+                        )
+                    }
+                }
+            }
         }
 
         val isLastPage = if (curChapter != null) {
@@ -2429,7 +2501,17 @@ class MainReadViewModel @Inject constructor(
     }
 
     fun updateProgressionFromScroll(progression: Double, chapterIndex: Int, pageIndex: Int, chapterTitle: String? = null) {
-        _readProgression.value = progression
+        val isMdOrTxt = isMarkdownOrTextBook(_book.value)
+        val resolvedProgression = if (isMdOrTxt && (pageController.curTextChapter?.totalWordCount ?: 0L) <= 0L) {
+            _showProgressBar.value = true
+            val pageSize = pageController.textChapter(0)?.pageSize
+                ?: pageController.curTextChapter?.pageSize
+                ?: 1
+            computeMdTxtProgression(chapterIndex, pageIndex, pageSize)
+        } else {
+            progression
+        }
+        _readProgression.value = resolvedProgression
         _curChapterIndex.value = chapterIndex
         if (chapterTitle != null) {
             _curChapterName.value = chapterTitle
@@ -2449,6 +2531,42 @@ class MainReadViewModel @Inject constructor(
      * 拖动阅读进度条来改变阅读位置
      */
     fun changePageByProgress(newProgress: Double): Boolean {
+        val clamped = newProgress.coerceIn(0.0, 1.0)
+        if (isMarkdownOrTextBook(_book.value)) {
+            val chapters = allChapters.toList()
+            val totalChapters = chapters.size.coerceAtLeast(1)
+            val scaled = clamped * totalChapters
+            val targetIdx = scaled.toInt().coerceIn(0, totalChapters - 1)
+            val targetChapterIndex = chapters.getOrNull(targetIdx)?.chapterIndex ?: targetIdx
+            val inChapterFraction = if (totalChapters == 1) {
+                clamped
+            } else {
+                (scaled - targetIdx).coerceIn(0.0, 1.0)
+            }
+            if (targetChapterIndex == pageController.durChapterIndex) {
+                val pageSize = pageController.curTextChapter?.pageSize ?: 0
+                val targetPage = if (pageSize > 1) {
+                    kotlin.math.round((pageSize - 1) * inChapterFraction).toInt().coerceIn(0, pageSize - 1)
+                } else {
+                    0
+                }
+                if (_readerPreferences.value.scroll == 6) {
+                    pageProvider.setPendingJump(targetChapterIndex, targetPage)
+                } else {
+                    pageController.setPageIndex(targetPage)
+                    pageController.callBack?.upContent()
+                }
+            } else {
+                if (_readerPreferences.value.scroll == 6) {
+                    pageProvider.setPendingJump(targetChapterIndex, 0)
+                } else {
+                    pageController.changeChapter(targetChapterIndex)
+                }
+            }
+            _readProgression.value = clamped
+            _showProgressBar.value = true
+            return true
+        }
         var targetChapter: BookChapter? = null
         val curTextChapter = pageController.curTextChapter ?: return false
         if (curTextChapter.totalWordCount == 0L) {
@@ -5204,6 +5322,97 @@ class MainReadViewModel @Inject constructor(
         offlineTtsDownloadManager.cancelChapterDownload(bookId, chapterIndex)
     }
 
+    fun downloadAllOfflineChapters(mode: OfflineTtsMode) {
+        val bookId = _book.value?.id ?: _currentBookId.value ?: return
+        val chapters = _showOutChapters.value.ifEmpty { allChapters.toList() }
+        if (chapters.isEmpty()) return
+        val prefs = _ttsPrefs.value
+        val engine = when (mode) {
+            OfflineTtsMode.HIGH_QUALITY_GEMINI -> TTSEngineType.GEMINI
+            OfflineTtsMode.FAST_EDGE -> TTSEngineType.EDGE_TTS
+            OfflineTtsMode.OFFLINE_NEURAL_AI -> TTSEngineType.OFFLINE_NEURAL_AI
+        }
+        val identity = prefs?.let { identityFor(it, engine) }
+        val targetFolderName = identity?.let {
+            TtsChunkCache.poolFolderName(it.engine, it.model, it.voice)
+        } ?: "default"
+
+        val pendingIndices = chapters
+            .map { it.chapterIndex }
+            .distinct()
+            .filter { chIdx ->
+                val state = offlineTtsDownloadManager.getChapterStatus(bookId, chIdx, identity)
+                state !is OfflineChapterDownloadState.Downloaded
+            }
+
+        if (pendingIndices.isEmpty()) {
+            ToastUtil.show("All chapters are already downloaded")
+            return
+        }
+
+        batchDownloadJob?.cancel()
+        batchDownloadJob = Coroutines.scope().launchIO {
+            val total = pendingIndices.size
+            _batchDownloadState.value = BatchChapterDownloadState(
+                isDownloading = true,
+                completedCount = 0,
+                totalCount = total,
+            )
+            try {
+                // Strictly sequential (maxParallel = 1) using the existing chapter download coordinator
+                pendingIndices.forEachIndexed { idx, chIdx ->
+                    val priority = if (idx == 0) {
+                        TtsDownloadPriorityCoordinator.PRIORITY_1_NEXT_CHAPTER_UP
+                    } else {
+                        TtsDownloadPriorityCoordinator.PRIORITY_2_QUEUED_CHAPTERS
+                    }
+                    offlineTtsDownloadManager.downloadChapter(
+                        bookId = bookId,
+                        chapterIndex = chIdx,
+                        mode = mode,
+                        priority = priority,
+                        targetFolderName = targetFolderName,
+                    )
+                    // Await completion of this chapter before starting the next (maxParallel = 1)
+                    var sawActive = false
+                    offlineTtsDownloadManager.observeBookStatus(bookId).first { statusMap ->
+                        val st = statusMap[chIdx]
+                        when (st) {
+                            is OfflineChapterDownloadState.Queued,
+                            is OfflineChapterDownloadState.Downloading -> {
+                                sawActive = true
+                                false
+                            }
+                            is OfflineChapterDownloadState.Downloaded,
+                            is OfflineChapterDownloadState.Failed -> {
+                                sawActive || st is OfflineChapterDownloadState.Downloaded
+                            }
+                            is OfflineChapterDownloadState.NotDownloaded -> sawActive
+                            else -> false
+                        }
+                    }
+                    _batchDownloadState.value = BatchChapterDownloadState(
+                        isDownloading = true,
+                        completedCount = idx + 1,
+                        totalCount = total,
+                    )
+                }
+            } finally {
+                _batchDownloadState.value = BatchChapterDownloadState()
+            }
+        }
+    }
+
+    fun cancelAllOfflineChapterDownloads() {
+        val bookId = _book.value?.id ?: _currentBookId.value
+        _batchDownloadState.value = BatchChapterDownloadState()
+        batchDownloadJob?.cancel()
+        batchDownloadJob = null
+        if (bookId != null && bookId > 0L) {
+            offlineTtsDownloadManager.cancelBookDownloads(bookId)
+        }
+    }
+
     fun deleteOfflineChapter(chapterIndex: Int) {
         val bookId = _book.value?.id ?: _currentBookId.value ?: return
         val prefs = _ttsPrefs.value
@@ -5777,7 +5986,11 @@ class MainReadViewModel @Inject constructor(
                         _uiState.value = BookReaderUiState.LOAD_SUCCESS
                         _readProgression.value = (savedProgress / 100.0).coerceIn(0.0, 1.0)
                         _enableTts.value = !pageController.currentPage()?.text.isNullOrEmpty()
-                        loadChapterWords()
+                        if (isMarkdownOrTextBook(updatedBook)) {
+                            _showProgressBar.value = true
+                        } else {
+                            loadChapterWords()
+                        }
                     } else {
                         Logger.e("MainReadViewModel::saveQuickEditAndReload: reload failed")
                     }

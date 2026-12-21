@@ -15,13 +15,14 @@ import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.WindowInsetsSides
-import androidx.compose.foundation.layout.defaultMinSize
+import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -29,6 +30,7 @@ import androidx.compose.foundation.layout.navigationBarsIgnoringVisibility
 import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
@@ -57,10 +59,12 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -279,8 +283,12 @@ fun BottomToolbar(
             }
 
             // Unified inner floating pill + optional detached Edit circle (matching Library + FAB layout)
+            // Option B for .md/.txt (canEdit == true): 4 labeled buttons beside detached Edit; Translate lives in TopToolbar.
+            // Non-editable formats (EPUB): 5 labeled buttons with weight(1f) and compact icon-only fallback on narrow/large scale.
             Row(
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier
+                    .widthIn(max = 560.dp)
+                    .fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(10.dp, Alignment.CenterHorizontally),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
@@ -290,58 +298,78 @@ fun BottomToolbar(
                     tonalElevation = 0.dp,
                     shadowElevation = 10.dp,
                     border = BorderStroke(1.dp, borderColor),
-                    modifier = Modifier.weight(1f, fill = false),
+                    modifier = Modifier.weight(1f),
                 ) {
-                    Row(
+                    BoxWithConstraints(
                         modifier = Modifier
-                            .padding(
-                                horizontal = if (canEdit) 9.dp else 16.dp,
-                                vertical = 6.dp,
-                            )
-                            .animateContentSize(
-                                animationSpec = spring(
-                                    dampingRatio = Spring.DampingRatioMediumBouncy,
-                                    stiffness = Spring.StiffnessMediumLow,
-                                )
-                            ),
-                        horizontalArrangement = Arrangement.spacedBy(if (canEdit) 6.dp else 14.dp),
-                        verticalAlignment = Alignment.CenterVertically,
+                            .fillMaxWidth()
+                            .padding(horizontal = 6.dp, vertical = 6.dp),
                     ) {
-                        ReaderPillActionButton(
-                            icon = Icons.Rounded.Menu,
-                            label = stringResource(R.string.chapters),
-                            isActive = isDrawerOpen,
-                            onClick = onToggleDrawer,
-                        )
-                        ReaderPillActionButton(
-                            icon = if (ttsPlayStatus.isPlaying || translateState.isPlayingTranslatedAudio) {
-                                Icons.Rounded.StopCircle
-                            } else {
-                                Icons.Rounded.Headphones
-                            },
-                            label = stringResource(R.string.reader_action_listen),
-                            isActive = ttsPlayStatus.isPlaying || translateState.isPlayingTranslatedAudio,
-                            isPending = ttsPlayStatus.isPending,
-                            onClick = textToSpeech,
-                        )
-                        ReaderPillActionButton(
-                            icon = Icons.Rounded.Translate,
-                            label = "Translate",
-                            isActive = translateState.displayMode != TranslationDisplayMode.ORIGINAL || translateState.isSheetVisible,
-                            onClick = { viewModel.openChapterTranslateSheet() },
-                        )
-                        ReaderPillActionButton(
-                            icon = Icons.AutoMirrored.Outlined.ChromeReaderMode,
-                            label = stringResource(R.string.reader_action_layout),
-                            isActive = showReaderSettings,
-                            onClick = onToggleReaderSettings,
-                        )
-                        ReaderPillActionButton(
-                            icon = Icons.Rounded.TextFormat,
-                            label = stringResource(R.string.reader_action_style),
-                            isActive = showReaderUISettings,
-                            onClick = onToggleAppearanceSettings,
-                        )
+                        val buttonCount = if (canEdit) 4 else 5
+                        val slotWidth = maxWidth / buttonCount
+                        val fontScale = LocalDensity.current.fontScale
+                        val compactIconOnly = slotWidth < 54.dp || fontScale >= 1.35f
+
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .animateContentSize(
+                                    animationSpec = spring(
+                                        dampingRatio = Spring.DampingRatioMediumBouncy,
+                                        stiffness = Spring.StiffnessMediumLow,
+                                    )
+                                ),
+                            horizontalArrangement = Arrangement.spacedBy(2.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            ReaderPillActionButton(
+                                icon = Icons.Rounded.Menu,
+                                label = stringResource(R.string.chapters),
+                                isActive = isDrawerOpen,
+                                compactIconOnly = compactIconOnly,
+                                onClick = onToggleDrawer,
+                                modifier = Modifier.weight(1f),
+                            )
+                            ReaderPillActionButton(
+                                icon = if (ttsPlayStatus.isPlaying || translateState.isPlayingTranslatedAudio) {
+                                    Icons.Rounded.StopCircle
+                                } else {
+                                    Icons.Rounded.Headphones
+                                },
+                                label = stringResource(R.string.reader_action_listen),
+                                isActive = ttsPlayStatus.isPlaying || translateState.isPlayingTranslatedAudio,
+                                isPending = ttsPlayStatus.isPending,
+                                compactIconOnly = compactIconOnly,
+                                onClick = textToSpeech,
+                                modifier = Modifier.weight(1f),
+                            )
+                            if (!canEdit) {
+                                ReaderPillActionButton(
+                                    icon = Icons.Rounded.Translate,
+                                    label = "Translate",
+                                    isActive = translateState.displayMode != TranslationDisplayMode.ORIGINAL || translateState.isSheetVisible,
+                                    compactIconOnly = compactIconOnly,
+                                    onClick = { viewModel.openChapterTranslateSheet() },
+                                    modifier = Modifier.weight(1f),
+                                )
+                            }
+                            ReaderPillActionButton(
+                                icon = Icons.AutoMirrored.Outlined.ChromeReaderMode,
+                                label = stringResource(R.string.reader_action_layout),
+                                isActive = showReaderSettings,
+                                compactIconOnly = compactIconOnly,
+                                onClick = onToggleReaderSettings,
+                                modifier = Modifier.weight(1f),
+                            )
+                            ReaderPillActionButton(
+                                icon = Icons.Rounded.TextFormat,
+                                label = stringResource(R.string.reader_action_style),
+                                isActive = showReaderUISettings,
+                                compactIconOnly = compactIconOnly,
+                                onClick = onToggleAppearanceSettings,
+                                modifier = Modifier.weight(1f),
+                            )
+                        }
                     }
                 }
 
@@ -354,13 +382,13 @@ fun BottomToolbar(
                         tonalElevation = 0.dp,
                         shadowElevation = 10.dp,
                         border = BorderStroke(1.dp, borderColor),
-                        modifier = Modifier.size(62.dp),
+                        modifier = Modifier.size(60.dp),
                     ) {
                         Box(contentAlignment = Alignment.Center) {
                             Icon(
                                 imageVector = Icons.Outlined.Edit,
                                 contentDescription = stringResource(R.string.quick_edit),
-                                modifier = Modifier.size(24.dp),
+                                modifier = Modifier.size(23.dp),
                             )
                         }
                     }
@@ -370,6 +398,9 @@ fun BottomToolbar(
     }
 
     if (translateState.isSheetVisible) {
+        val navBarBottom = WindowInsets.navigationBarsIgnoringVisibility
+            .asPaddingValues()
+            .calculateBottomPadding()
         ReaderTranslateBottomSheet(
             targetLang = translateState.targetLang,
             engine = translateState.engine,
@@ -381,6 +412,7 @@ fun BottomToolbar(
             statusMessage = translateState.statusMessage,
             errorMessage = translateState.errorMessage,
             showFootnoteToggle = true,
+            bottomClearance = if (showToolbar) navBarBottom + 86.dp else navBarBottom + 16.dp,
             onTargetLangSelected = { viewModel.setChapterTranslateTargetLang(it) },
             onEngineSelected = { viewModel.setChapterTranslateEngine(it) },
             onDisplayModeSelected = { viewModel.setChapterTranslateDisplayMode(it) },
@@ -398,7 +430,9 @@ private fun ReaderPillActionButton(
     label: String,
     isActive: Boolean,
     onClick: () -> Unit,
+    modifier: Modifier = Modifier,
     isPending: Boolean = false,
+    compactIconOnly: Boolean = false,
 ) {
     val containerColor by animateColorAsState(
         targetValue = if (isActive) {
@@ -424,14 +458,13 @@ private fun ReaderPillActionButton(
         shape = CircleShape,
         color = containerColor,
         contentColor = contentColor,
-        modifier = Modifier
-            .defaultMinSize(minWidth = 54.dp)
+        modifier = modifier
             .height(50.dp)
             .semantics { this.contentDescription = label },
     ) {
         Column(
             modifier = Modifier
-                .padding(horizontal = if (isActive) 15.dp else 9.dp)
+                .padding(horizontal = if (compactIconOnly) 2.dp else 4.dp)
                 .animateContentSize(
                     animationSpec = spring(
                         dampingRatio = Spring.DampingRatioMediumBouncy,
@@ -451,11 +484,11 @@ private fun ReaderPillActionButton(
                     imageVector = icon,
                     contentDescription = null,
                     tint = contentColor,
-                    modifier = Modifier.size(22.dp),
+                    modifier = Modifier.size(21.dp),
                 )
             }
             AnimatedVisibility(
-                visible = !isActive,
+                visible = !isActive && !compactIconOnly,
                 enter = fadeIn(tween(150)) + expandVertically(
                     animationSpec = spring(
                         dampingRatio = Spring.DampingRatioNoBouncy,
@@ -480,6 +513,7 @@ private fun ReaderPillActionButton(
                         color = contentColor,
                         maxLines = 1,
                         softWrap = false,
+                        overflow = TextOverflow.Ellipsis,
                     )
                 }
             }

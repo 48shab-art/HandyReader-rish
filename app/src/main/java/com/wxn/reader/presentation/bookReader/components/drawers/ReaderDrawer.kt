@@ -1,5 +1,6 @@
 package com.wxn.reader.presentation.bookReader.components.drawers
 
+import android.net.Uri
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
@@ -29,6 +30,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.MenuBook
 import androidx.compose.material.icons.filled.DeleteOutline
+import androidx.compose.material.icons.outlined.Info
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Download
@@ -64,6 +66,7 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.github.skydoves.colorpicker.compose.HsvColorPicker
 import com.github.skydoves.colorpicker.compose.rememberColorPickerController
+import com.wxn.base.bean.Book
 import com.wxn.base.bean.BookChapter
 import com.wxn.base.bean.Bookmark
 import com.wxn.base.ext.toComposeColor
@@ -71,11 +74,14 @@ import com.wxn.base.ext.toStringColor
 import com.wxn.reader.R
 import com.wxn.reader.domain.model.BookAnnotation
 import com.wxn.reader.domain.model.Note
+import com.wxn.reader.navigation.LocalNavController
+import com.wxn.reader.navigation.Screens
 import com.wxn.reader.presentation.bookReader.components.OfflineChapterQualityDialog
 import com.wxn.reader.presentation.bookReader.components.formatOfflineBytesCompact
 import com.wxn.reader.presentation.mainReader.MainReadViewModel
 import com.wxn.reader.presentation.sharedComponents.FloatingMenuCard
 import com.wxn.reader.util.tts.offline.OfflineChapterDownloadState
+import com.wxn.reader.util.tts.offline.OfflineTtsMode
 import com.wxn.reader.util.tts.offline.SavedChapterVoiceInfo
 import com.wxn.reader.util.tts.offline.ScopedChapterDownloadStatus
 import kotlinx.coroutines.launch
@@ -111,6 +117,8 @@ fun ReaderDrawer(
     val state = rememberPagerState(0) { 5 }
     val scope = rememberCoroutineScope()
     val tabListState = rememberLazyListState()
+    val navController = LocalNavController.current
+    val currentBook by viewModel.book.collectAsStateWithLifecycle()
 
     LaunchedEffect(state.currentPage) {
         tabListState.animateScrollToItem(state.currentPage)
@@ -141,19 +149,48 @@ fun ReaderDrawer(
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f),
                 )
-                Surface(
-                    onClick = onClose,
-                    shape = CircleShape,
-                    color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                    contentColor = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.size(34.dp),
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    Box(contentAlignment = Alignment.Center) {
-                        Icon(
-                            imageVector = Icons.Rounded.Close,
-                            contentDescription = stringResource(R.string.dismiss),
-                            modifier = Modifier.size(18.dp),
-                        )
+                    if (currentBook != null) {
+                        Surface(
+                            onClick = {
+                                val book = currentBook ?: return@Surface
+                                onClose()
+                                val encodedUri = Uri.encode(book.filePath)
+                                navController.navigate(
+                                    Screens.BookDetailsScreen.route + "/${book.id}/${encodedUri}"
+                                )
+                            },
+                            shape = CircleShape,
+                            color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                            contentColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(34.dp),
+                        ) {
+                            Box(contentAlignment = Alignment.Center) {
+                                Icon(
+                                    imageVector = Icons.Outlined.Info,
+                                    contentDescription = stringResource(R.string.cd_book_info),
+                                    modifier = Modifier.size(18.dp),
+                                )
+                            }
+                        }
+                    }
+                    Surface(
+                        onClick = onClose,
+                        shape = CircleShape,
+                        color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                        contentColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.size(34.dp),
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Icon(
+                                imageVector = Icons.Rounded.Close,
+                                contentDescription = stringResource(R.string.dismiss),
+                                modifier = Modifier.size(18.dp),
+                            )
+                        }
                     }
                 }
             }
@@ -356,12 +393,185 @@ fun ChaptersPager(
     val curChapterIndex by viewModel.curChapterIndex.collectAsStateWithLifecycle()
     val currentBook by viewModel.book.collectAsStateWithLifecycle()
     val geminiApiKey by viewModel.geminiApiKey.collectAsStateWithLifecycle()
+    val batchDownloadState by viewModel.batchDownloadState.collectAsStateWithLifecycle()
     val scopedStatuses by remember(currentBook?.id) {
         viewModel.observeScopedOfflineChapterStatuses()
     }.collectAsStateWithLifecycle(initialValue = emptyMap())
+
+    ChaptersListContent(
+        tableOfContents = tableOfContents,
+        curChapterIndex = curChapterIndex,
+        hasGeminiKey = geminiApiKey.isNotBlank(),
+        scopedStatuses = scopedStatuses,
+        isDrawerOpen = isDrawerOpen,
+        batchDownloadState = batchDownloadState,
+        onChapterSelect = onChapterSelect,
+        onDownloadChapter = { chapterIndex, mode ->
+            viewModel.downloadOfflineChapter(chapterIndex, mode)
+        },
+        onDownloadAllChapters = { mode ->
+            viewModel.downloadAllOfflineChapters(mode)
+        },
+        onCancelAllDownloads = {
+            viewModel.cancelAllOfflineChapterDownloads()
+        },
+        onCancelChapterDownload = { chapterIndex ->
+            viewModel.cancelOfflineChapterDownload(chapterIndex)
+        },
+        onDeleteChapter = { chapterIndex ->
+            viewModel.deleteOfflineChapter(chapterIndex)
+        },
+        onRebuildChapter = { chapterIndex ->
+            viewModel.rebuildOfflineChapter(chapterIndex)
+        },
+        onExportChapter = { chapterIndex, chapterName ->
+            viewModel.exportOfflineChapterAudiobook(chapterIndex, chapterName)
+        },
+    )
+}
+
+@Composable
+fun PdfChaptersDrawer(
+    book: Book?,
+    chapters: List<BookChapter>,
+    curChapterIndex: Int,
+    hasGeminiKey: Boolean,
+    scopedStatuses: Map<Int, ScopedChapterDownloadStatus>,
+    batchDownloadState: MainReadViewModel.BatchChapterDownloadState,
+    isOpen: Boolean,
+    bottomClearance: Dp = 112.dp,
+    onClose: () -> Unit,
+    onChapterSelect: (BookChapter) -> Unit,
+    onDownloadChapter: (Int, OfflineTtsMode) -> Unit,
+    onDownloadAllChapters: (OfflineTtsMode) -> Unit,
+    onCancelAllDownloads: () -> Unit,
+    onCancelChapterDownload: (Int) -> Unit,
+    onDeleteChapter: (Int) -> Unit,
+    onRebuildChapter: (Int) -> Unit,
+    onExportChapter: (Int, String) -> Unit,
+) {
+    val navController = LocalNavController.current
+    val listHeight = (LocalConfiguration.current.screenHeightDp * 0.48f).dp.coerceIn(240.dp, 400.dp)
+
+    FloatingMenuCard(
+        visible = isOpen,
+        onDismiss = onClose,
+        bottomClearance = bottomClearance,
+        topClearance = 76.dp,
+        maxHeightFraction = 0.64f,
+        header = {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 20.dp, vertical = 4.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    text = stringResource(R.string.chapters),
+                    style = MaterialTheme.typography.titleLarge,
+                    fontWeight = FontWeight.Bold,
+                    color = MaterialTheme.colorScheme.onSurface,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f),
+                )
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    if (book != null) {
+                        Surface(
+                            onClick = {
+                                onClose()
+                                val encodedUri = Uri.encode(book.filePath)
+                                navController.navigate(
+                                    Screens.BookDetailsScreen.route + "/${book.id}/${encodedUri}"
+                                )
+                            },
+                            shape = CircleShape,
+                            color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                            contentColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(34.dp),
+                        ) {
+                            Box(contentAlignment = Alignment.Center) {
+                                Icon(
+                                    imageVector = Icons.Outlined.Info,
+                                    contentDescription = stringResource(R.string.cd_book_info),
+                                    modifier = Modifier.size(18.dp),
+                                )
+                            }
+                        }
+                    }
+                    Surface(
+                        onClick = onClose,
+                        shape = CircleShape,
+                        color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                        contentColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.size(34.dp),
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Icon(
+                                imageVector = Icons.Rounded.Close,
+                                contentDescription = stringResource(R.string.dismiss),
+                                modifier = Modifier.size(18.dp),
+                            )
+                        }
+                    }
+                }
+            }
+            Spacer(modifier = Modifier.height(8.dp))
+            HorizontalDivider(
+                color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f),
+            )
+        },
+    ) {
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(listHeight),
+        ) {
+            ChaptersListContent(
+                tableOfContents = chapters,
+                curChapterIndex = curChapterIndex,
+                hasGeminiKey = hasGeminiKey,
+                scopedStatuses = scopedStatuses,
+                isDrawerOpen = isOpen,
+                batchDownloadState = batchDownloadState,
+                onChapterSelect = onChapterSelect,
+                onDownloadChapter = onDownloadChapter,
+                onDownloadAllChapters = onDownloadAllChapters,
+                onCancelAllDownloads = onCancelAllDownloads,
+                onCancelChapterDownload = onCancelChapterDownload,
+                onDeleteChapter = onDeleteChapter,
+                onRebuildChapter = onRebuildChapter,
+                onExportChapter = onExportChapter,
+            )
+        }
+    }
+}
+
+@Composable
+private fun ChaptersListContent(
+    tableOfContents: List<BookChapter>,
+    curChapterIndex: Int,
+    hasGeminiKey: Boolean,
+    scopedStatuses: Map<Int, ScopedChapterDownloadStatus>,
+    isDrawerOpen: Boolean,
+    batchDownloadState: MainReadViewModel.BatchChapterDownloadState,
+    onChapterSelect: (BookChapter) -> Unit,
+    onDownloadChapter: (Int, OfflineTtsMode) -> Unit,
+    onDownloadAllChapters: (OfflineTtsMode) -> Unit,
+    onCancelAllDownloads: () -> Unit,
+    onCancelChapterDownload: (Int) -> Unit,
+    onDeleteChapter: (Int) -> Unit,
+    onRebuildChapter: (Int) -> Unit,
+    onExportChapter: (Int, String) -> Unit,
+) {
     val listState = rememberLazyListState()
 
     var pendingDownloadChapter by remember { mutableStateOf<BookChapter?>(null) }
+    var pendingDownloadAll by remember { mutableStateOf(false) }
     var pendingDeleteChapter by remember { mutableStateOf<Pair<BookChapter, Long>?>(null) }
 
     val activeListIndex = remember(tableOfContents, curChapterIndex) {
@@ -400,50 +610,149 @@ fun ChaptersPager(
         return
     }
 
-    LazyColumn(
-        state = listState,
-        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
-        verticalArrangement = Arrangement.spacedBy(4.dp),
-        modifier = Modifier.fillMaxSize(),
-    ) {
-        itemsIndexed(
-            items = tableOfContents,
-            key = { index, chapter -> "${chapter.chapterIndex}_$index" },
-        ) { index, chapter ->
-            val scopedStatus = scopedStatuses[chapter.chapterIndex] ?: ScopedChapterDownloadStatus()
-            val downloadState = scopedStatus.activeState
-            ChapterItem(
-                chapter = chapter,
-                isCurrentChapter = index == activeListIndex,
-                downloadState = downloadState,
-                otherSavedVoices = scopedStatus.otherSavedVoices,
-                onClick = { onChapterSelect(chapter) },
-                onDownloadAction = {
-                    when (downloadState) {
-                        is OfflineChapterDownloadState.Queued,
-                        is OfflineChapterDownloadState.Downloading -> {
-                            viewModel.cancelOfflineChapterDownload(chapter.chapterIndex)
-                        }
-                        is OfflineChapterDownloadState.Downloaded -> {
-                            pendingDeleteChapter = chapter to downloadState.sizeBytes
-                        }
-                        else -> {
-                            pendingDownloadChapter = chapter
-                        }
-                    }
-                },
-            )
+    val remainingChaptersCount = remember(tableOfContents, scopedStatuses) {
+        tableOfContents.count { ch ->
+            scopedStatuses[ch.chapterIndex]?.activeState !is OfflineChapterDownloadState.Downloaded
         }
+    }
+
+    Column(modifier = Modifier.fillMaxSize()) {
+        Surface(
+            onClick = {
+                if (batchDownloadState.isDownloading) {
+                    onCancelAllDownloads()
+                } else if (remainingChaptersCount > 0) {
+                    pendingDownloadAll = true
+                }
+            },
+            shape = RoundedCornerShape(14.dp),
+            color = if (batchDownloadState.isDownloading) {
+                MaterialTheme.colorScheme.primaryContainer
+            } else {
+                MaterialTheme.colorScheme.surfaceContainerHigh
+            },
+            contentColor = if (batchDownloadState.isDownloading) {
+                MaterialTheme.colorScheme.onPrimaryContainer
+            } else {
+                MaterialTheme.colorScheme.onSurface
+            },
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 12.dp, vertical = 8.dp),
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 14.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                if (batchDownloadState.isDownloading) {
+                    CircularProgressIndicator(
+                        modifier = Modifier.size(18.dp),
+                        strokeWidth = 2.dp,
+                    )
+                    Text(
+                        text = "Downloading ${batchDownloadState.completedCount}/${batchDownloadState.totalCount} · Tap to cancel",
+                        style = MaterialTheme.typography.labelLarge,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f),
+                    )
+                } else if (remainingChaptersCount == 0) {
+                    Icon(
+                        imageVector = Icons.Rounded.CheckCircle,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(18.dp),
+                    )
+                    Text(
+                        text = "All Chapters Downloaded",
+                        style = MaterialTheme.typography.labelLarge,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f),
+                    )
+                } else {
+                    Icon(
+                        imageVector = Icons.Rounded.Download,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(18.dp),
+                    )
+                    Text(
+                        text = "Download All Chapters ($remainingChaptersCount)",
+                        style = MaterialTheme.typography.labelLarge,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f),
+                    )
+                }
+            }
+        }
+
+        LazyColumn(
+            state = listState,
+            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+            verticalArrangement = Arrangement.spacedBy(4.dp),
+            modifier = Modifier
+                .fillMaxWidth()
+                .weight(1f),
+        ) {
+            itemsIndexed(
+                items = tableOfContents,
+                key = { index, chapter -> "${chapter.chapterIndex}_$index" },
+            ) { index, chapter ->
+                val scopedStatus = scopedStatuses[chapter.chapterIndex] ?: ScopedChapterDownloadStatus()
+                val downloadState = scopedStatus.activeState
+                ChapterItem(
+                    chapter = chapter,
+                    isCurrentChapter = index == activeListIndex,
+                    downloadState = downloadState,
+                    otherSavedVoices = scopedStatus.otherSavedVoices,
+                    onClick = { onChapterSelect(chapter) },
+                    onDownloadAction = {
+                        when (downloadState) {
+                            is OfflineChapterDownloadState.Queued,
+                            is OfflineChapterDownloadState.Downloading -> {
+                                onCancelChapterDownload(chapter.chapterIndex)
+                            }
+                            is OfflineChapterDownloadState.Downloaded -> {
+                                pendingDeleteChapter = chapter to downloadState.sizeBytes
+                            }
+                            else -> {
+                                pendingDownloadChapter = chapter
+                            }
+                        }
+                    },
+                )
+            }
+        }
+    }
+
+    if (pendingDownloadAll) {
+        OfflineChapterQualityDialog(
+            chapterTitle = "All remaining chapters ($remainingChaptersCount)",
+            hasGeminiKey = hasGeminiKey,
+            enginePercentages = emptyMap(),
+            onSelectMode = { mode ->
+                onDownloadAllChapters(mode)
+            },
+            onDismiss = { pendingDownloadAll = false },
+        )
     }
 
     pendingDownloadChapter?.let { targetChapter ->
         val percentages = scopedStatuses[targetChapter.chapterIndex]?.enginePercentages ?: emptyMap()
         OfflineChapterQualityDialog(
             chapterTitle = targetChapter.chapterName,
-            hasGeminiKey = geminiApiKey.isNotBlank(),
+            hasGeminiKey = hasGeminiKey,
             enginePercentages = percentages,
             onSelectMode = { mode ->
-                viewModel.downloadOfflineChapter(targetChapter.chapterIndex, mode)
+                onDownloadChapter(targetChapter.chapterIndex, mode)
             },
             onDismiss = { pendingDownloadChapter = null },
         )
@@ -463,7 +772,7 @@ fun ChaptersPager(
                     )
                     FilledTonalButton(
                         onClick = {
-                            viewModel.exportOfflineChapterAudiobook(
+                            onExportChapter(
                                 targetChapter.chapterIndex,
                                 targetChapter.chapterName,
                             )
@@ -475,7 +784,7 @@ fun ChaptersPager(
                     }
                     FilledTonalButton(
                         onClick = {
-                            viewModel.rebuildOfflineChapter(targetChapter.chapterIndex)
+                            onRebuildChapter(targetChapter.chapterIndex)
                             pendingDeleteChapter = null
                         },
                         modifier = Modifier.fillMaxWidth(),
@@ -487,7 +796,7 @@ fun ChaptersPager(
             confirmButton = {
                 TextButton(
                     onClick = {
-                        viewModel.deleteOfflineChapter(targetChapter.chapterIndex)
+                        onDeleteChapter(targetChapter.chapterIndex)
                         pendingDeleteChapter = null
                     },
                 ) {

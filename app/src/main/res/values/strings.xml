@@ -547,7 +547,7 @@
     <string name="tts_engine_system_short">System</string>
     <string name="tts_engine_gemini">Gemini 3.8</string>
     <string name="tts_engine_edge">Edge TTS</string>
-    <string name="tts_engine_offline_ai">Offline Neural AI</string>
+    <string name="tts_engine_offline_ai">Offline Voices</string>
     <string name="tts_error_gemini_api_key_missing">Gemini API key is missing. Add it in TTS Settings to use Gemini 3.8 TTS.</string>
     <string name="tts_gemini_api_key_label">Gemini API Key</string>
     <string name="tts_gemini_api_key_placeholder">Paste AIza… API key</string>
@@ -555,7 +555,7 @@
     <string name="tts_gemini_voice_label">Voice</string>
     <string name="tts_gemini_style_prompt_label">Narrator Style Prompt</string>
     <string name="tts_gemini_style_prompt_placeholder">e.g. Warm, calm audiobook narrator with natural pauses</string>
-    <string name="tts_gemini_style_prompt_helper">Sent via speech_metadata — never spoken aloud</string>
+    <string name="tts_gemini_style_prompt_helper">Guides tone &amp; pacing — never read aloud</string>
     <string name="tts_edge_voice_label">Neural Voice</string>
     <string name="tts_edge_free_badge">Free online neural TTS · No API key needed</string>
     <string name="tts_system_offline_badge">Offline device TTS · Works without internet</string>

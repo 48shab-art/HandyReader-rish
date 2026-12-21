@@ -24,6 +24,7 @@ import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.outlined.BookmarkAdd
 import androidx.compose.material.icons.outlined.Info
 import androidx.compose.material.icons.rounded.BookmarkAdded
+import androidx.compose.material.icons.rounded.Translate
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
@@ -52,6 +53,9 @@ fun TopToolbar(
     bookTitle: String?,
     currentChapter: String,
     readerTextColor: Color = MaterialTheme.colorScheme.onSurface,
+    canEdit: Boolean = false,
+    isTranslateActive: Boolean = false,
+    onTranslateClick: (() -> Unit)? = null,
     bookmark: () -> Unit,
 ) {
     val backDispatcher = LocalOnBackPressedDispatcherOwner.current?.onBackPressedDispatcher
@@ -141,26 +145,52 @@ fun TopToolbar(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(2.dp),
             ) {
-                Surface(
-                    onClick = {
-                        if (book != null) {
-                            val encodedUri = Uri.encode(book.filePath)
-                            navController.navigate(
-                                Screens.BookDetailsScreen.route + "/${book.id}/${encodedUri}"
+                if (canEdit && onTranslateClick != null) {
+                    Surface(
+                        onClick = onTranslateClick,
+                        shape = CircleShape,
+                        color = if (isTranslateActive) {
+                            MaterialTheme.colorScheme.primary
+                        } else {
+                            Color.Transparent
+                        },
+                        contentColor = if (isTranslateActive) {
+                            MaterialTheme.colorScheme.onPrimary
+                        } else {
+                            MaterialTheme.colorScheme.onSurfaceVariant
+                        },
+                        modifier = Modifier.size(38.dp),
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Icon(
+                                imageVector = Icons.Rounded.Translate,
+                                contentDescription = "Translate",
+                                modifier = Modifier.size(20.dp),
                             )
                         }
-                    },
-                    shape = CircleShape,
-                    color = Color.Transparent,
-                    contentColor = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.size(38.dp),
-                ) {
-                    Box(contentAlignment = Alignment.Center) {
-                        Icon(
-                            imageVector = Icons.Outlined.Info,
-                            contentDescription = stringResource(R.string.cd_book_info),
-                            modifier = Modifier.size(20.dp),
-                        )
+                    }
+                } else {
+                    Surface(
+                        onClick = {
+                            if (book != null) {
+                                val encodedUri = Uri.encode(book.filePath)
+                                navController.navigate(
+                                    Screens.BookDetailsScreen.route + "/${book.id}/${encodedUri}"
+                                )
+                            }
+                        },
+                        shape = CircleShape,
+                        color = Color.Transparent,
+                        contentColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.size(38.dp),
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Icon(
+                                imageVector = Icons.Outlined.Info,
+                                contentDescription = stringResource(R.string.cd_book_info),
+                                modifier = Modifier.size(20.dp),
+                            )
+                        }
                     }
                 }
 

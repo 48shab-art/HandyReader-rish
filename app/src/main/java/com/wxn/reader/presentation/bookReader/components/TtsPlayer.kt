@@ -192,8 +192,133 @@ fun TtsPlayer(
     }.collectAsStateWithLifecycle(initialValue = emptySet())
     val activeChapterIdx = if (ttsState.speakingSentences.isNotEmpty()) ttsState.currentChapterIndex else curChapterIndex
     val activeScopedStatus = scopedStatuses[activeChapterIdx] ?: ScopedChapterDownloadStatus()
-    val activeChapterOfflineState = activeScopedStatus.activeState
     val activeChapterTitle = ttsState.chapterTitle.ifBlank { viewModel.getChapterName(activeChapterIdx) }
+
+    TtsPlayerContent(
+        bottomClearance = bottomClearance,
+        ttsPlayStatus = ttsPlayStatus,
+        speed = speed,
+        playTimes = playTimes,
+        language = language,
+        ttsPrefs = ttsPrefs,
+        ttsPanelStatus = ttsPanelStatus,
+        ttsState = ttsState,
+        geminiApiKey = geminiApiKey,
+        regionalGeminiVoices = regionalGeminiVoices,
+        playingPreviewVoiceId = playingPreviewVoiceId,
+        loadingPreviewVoiceId = loadingPreviewVoiceId,
+        previewError = previewError,
+        availablePreviewKeys = availablePreviewKeys,
+        geminiModelCapacity = geminiModelCapacity,
+        localTtsModels = localTtsModels,
+        ttsErrorBanner = ttsErrorBanner,
+        activeChapterTitle = activeChapterTitle,
+        activeScopedStatus = activeScopedStatus,
+        downloadedVoiceTags = downloadedVoiceTags,
+        supportedSystemLanguages = remember(language, ttsState.supportedLanguages) { viewModel.getSupportedLanguages() },
+        onSetTtsPanelStatus = { viewModel.setTtsPanelStatus(it) },
+        onDismissNotice = { viewModel.dismissTtsNotice() },
+        onScrubFinished = { viewModel.seekTtsToProgress(it) },
+        onPlay = onPlay,
+        onPause = onPause,
+        onEnd = onEnd,
+        onSkipPrev = onSkipToPreviousUtterance,
+        onSkipNext = onSkipToNextUtterance,
+        onSpeedChange = onSpeedChange,
+        onPlayTimeChange = onPlayTimeChange,
+        onLanguageChange = onLanguageChange,
+        onToggleDualVoice = { viewModel.toggleDualVoice() },
+        onSwitchToEdge = { viewModel.switchToEdgeFromGeminiLimit() },
+        onSwitchToActiveVoice = { viewModel.switchToActiveVoiceFromSaved() },
+        onDismissError = { viewModel.dismissTtsErrorBanner() },
+        onDismissPreviewError = { viewModel.clearVoicePreviewError() },
+        onToggleGeminiPreview = { voice ->
+            viewModel.toggleGeminiVoicePreview(
+                voice = voice,
+                model = ttsPrefs?.geminiModel ?: TtsPreferences.DEFAULT_GEMINI_MODEL,
+                stylePrompt = ttsPrefs?.geminiStylePrompt.orEmpty(),
+            )
+        },
+        onToggleEdgePreview = { voice -> viewModel.toggleEdgeVoicePreview(voice) },
+        onToggleOfflinePreview = { modelName, speakerId -> viewModel.toggleOfflineNeuralPreview(modelName, speakerId) },
+        onSelectGeminiVoice = { viewModel.updateGeminiVoice(it) },
+        onSelectEdgeVoice = { viewModel.updateEdgeVoice(it) },
+        onSelectOfflineModel = { model ->
+            viewModel.selectTtsModel(model) {
+                viewModel.setTtsPanelStatus(TtsPlayerPanelStatus.PanelShowSettings)
+            }
+        },
+        onSelectOfflineSpeaker = { viewModel.selectSpeaker(it) },
+        onEngineSelect = { viewModel.updateTTSEngineType(it) },
+        onGeminiModelSelect = { viewModel.updateGeminiModel(it) },
+        onPlayerButtonStyleChange = { viewModel.updatePlayerButtonStyle(it) },
+        onHighlightStyleChange = { viewModel.updateTtsHighlightStyle(it) },
+        onAutoScrollChange = { viewModel.setAutoScrollWithNarration(it) },
+        onHighlightSyncOffsetChange = { viewModel.setHighlightSyncOffsetSec(it) },
+        onDownloadChapter = { mode -> viewModel.downloadOfflineChapter(activeChapterIdx, mode) },
+        onCancelChapterDownload = { viewModel.cancelOfflineChapterDownload(activeChapterIdx) },
+        onDeleteChapter = { viewModel.deleteOfflineChapter(activeChapterIdx) },
+    )
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun TtsPlayerContent(
+    bottomClearance: Dp = 24.dp,
+    ttsPlayStatus: TtsPlaybackStatus,
+    speed: Float,
+    playTimes: Float,
+    language: LanguageInfo?,
+    ttsPrefs: TtsPreferences?,
+    ttsPanelStatus: TtsPlayerPanelStatus,
+    ttsState: com.wxn.reader.service.TtsState,
+    geminiApiKey: String,
+    regionalGeminiVoices: List<com.wxn.reader.util.tts.GeminiVoiceOption>,
+    playingPreviewVoiceId: String?,
+    loadingPreviewVoiceId: String?,
+    previewError: String?,
+    availablePreviewKeys: Set<String>,
+    geminiModelCapacity: Map<String, GeminiModelCapacity>,
+    localTtsModels: List<TTSModelData>,
+    ttsErrorBanner: MainReadViewModel.TtsErrorBanner?,
+    activeChapterTitle: String,
+    activeScopedStatus: ScopedChapterDownloadStatus,
+    downloadedVoiceTags: Set<String>,
+    supportedSystemLanguages: List<LanguageInfo>,
+    onSetTtsPanelStatus: (TtsPlayerPanelStatus) -> Unit,
+    onDismissNotice: () -> Unit,
+    onScrubFinished: (Float) -> Unit,
+    onPlay: () -> Unit,
+    onPause: () -> Unit,
+    onEnd: () -> Unit,
+    onSkipPrev: () -> Unit,
+    onSkipNext: () -> Unit,
+    onSpeedChange: (Float) -> Unit,
+    onPlayTimeChange: (Float) -> Unit,
+    onLanguageChange: (LanguageInfo) -> Unit,
+    onToggleDualVoice: () -> Unit,
+    onSwitchToEdge: () -> Unit,
+    onSwitchToActiveVoice: () -> Unit,
+    onDismissError: () -> Unit,
+    onDismissPreviewError: () -> Unit,
+    onToggleGeminiPreview: (com.wxn.reader.util.tts.GeminiVoiceOption) -> Unit,
+    onToggleEdgePreview: (com.wxn.reader.util.tts.EdgeVoiceOption) -> Unit,
+    onToggleOfflinePreview: (String, Int) -> Unit,
+    onSelectGeminiVoice: (String) -> Unit,
+    onSelectEdgeVoice: (String) -> Unit,
+    onSelectOfflineModel: (TTSModelData) -> Unit,
+    onSelectOfflineSpeaker: (Int) -> Unit,
+    onEngineSelect: (TTSEngineType) -> Unit,
+    onGeminiModelSelect: (String) -> Unit,
+    onPlayerButtonStyleChange: (PlayerButtonStyle) -> Unit,
+    onHighlightStyleChange: (TtsHighlightStyle) -> Unit,
+    onAutoScrollChange: (Boolean) -> Unit,
+    onHighlightSyncOffsetChange: (Float) -> Unit,
+    onDownloadChapter: (OfflineTtsMode) -> Unit,
+    onCancelChapterDownload: () -> Unit,
+    onDeleteChapter: () -> Unit,
+) {
+    val activeChapterOfflineState = activeScopedStatus.activeState
 
     var showDownloadQualityDialog by remember { mutableStateOf(false) }
     var showDeleteOfflineDialog by remember { mutableStateOf(false) }
@@ -208,10 +333,10 @@ fun TtsPlayer(
             TtsPlayerPanelStatus.PanelShowLanguageSelect,
             TtsPlayerPanelStatus.PanelShowEngineSelect,
             TtsPlayerPanelStatus.PanelShowModelSelect -> {
-                viewModel.setTtsPanelStatus(TtsPlayerPanelStatus.PanelShowSettings)
+                onSetTtsPanelStatus(TtsPlayerPanelStatus.PanelShowSettings)
             }
             else -> {
-                viewModel.setTtsPanelStatus(TtsPlayerPanelStatus.PanelShowPlayer)
+                onSetTtsPanelStatus(TtsPlayerPanelStatus.PanelShowPlayer)
             }
         }
     }
@@ -297,7 +422,7 @@ fun TtsPlayer(
     LaunchedEffect(ttsState.nonBlockingNotice) {
         if (ttsState.nonBlockingNotice != null) {
             delay(4000L)
-            viewModel.dismissTtsNotice()
+            onDismissNotice()
         }
     }
 
@@ -383,20 +508,20 @@ fun TtsPlayer(
                         isDailyGeminiLimitReached = ttsState.isDailyGeminiLimitReached,
                         playingSavedVoiceLabel = ttsState.playingSavedVoiceLabel,
                         activeTargetVoiceLabel = ttsState.activeTargetVoiceLabel,
-                        onScrubFinished = { target -> viewModel.seekTtsToProgress(target) },
+                        onScrubFinished = onScrubFinished,
                         onPlay = onPlay,
                         onPause = onPause,
                         onEnd = onEnd,
-                        onSkipPrev = onSkipToPreviousUtterance,
-                        onSkipNext = onSkipToNextUtterance,
+                        onSkipPrev = onSkipPrev,
+                        onSkipNext = onSkipNext,
                         onSpeedChange = onSpeedChange,
-                        onToggleDualVoice = { viewModel.toggleDualVoice() },
-                        onSwitchToEdge = { viewModel.switchToEdgeFromGeminiLimit() },
-                        onSwitchToActiveVoice = { viewModel.switchToActiveVoiceFromSaved() },
+                        onToggleDualVoice = onToggleDualVoice,
+                        onSwitchToEdge = onSwitchToEdge,
+                        onSwitchToActiveVoice = onSwitchToActiveVoice,
                         onOpenSettings = {
-                            viewModel.setTtsPanelStatus(TtsPlayerPanelStatus.PanelShowSettings)
+                            onSetTtsPanelStatus(TtsPlayerPanelStatus.PanelShowSettings)
                         },
-                        onDismissError = { viewModel.dismissTtsErrorBanner() },
+                        onDismissError = onDismissError,
                     )
                 }
             }
@@ -409,7 +534,7 @@ fun TtsPlayer(
         val sheetMaxHeight = (LocalConfiguration.current.screenHeightDp * 0.68f).dp.coerceIn(320.dp, 580.dp)
         ModalBottomSheet(
             onDismissRequest = {
-                viewModel.setTtsPanelStatus(TtsPlayerPanelStatus.PanelShowPlayer)
+                onSetTtsPanelStatus(TtsPlayerPanelStatus.PanelShowPlayer)
             },
             sheetState = quickSettingsSheetState,
             dragHandle = { BottomSheetDefaults.DragHandle() },
@@ -418,7 +543,7 @@ fun TtsPlayer(
         ) {
             if (ttsPanelStatus != TtsPlayerPanelStatus.PanelShowSettings) {
                 BackHandler {
-                    viewModel.setTtsPanelStatus(TtsPlayerPanelStatus.PanelShowSettings)
+                    onSetTtsPanelStatus(TtsPlayerPanelStatus.PanelShowSettings)
                 }
             }
             Column(
@@ -463,54 +588,42 @@ fun TtsPlayer(
                                 previewError = previewError,
                                 availablePreviewKeys = availablePreviewKeys,
                                 downloadedVoiceTags = downloadedVoiceTags,
-                                onDismissPreviewError = { viewModel.clearVoicePreviewError() },
-                                onToggleGeminiPreview = { voice ->
-                                    viewModel.toggleGeminiVoicePreview(
-                                        voice = voice,
-                                        model = ttsPrefs?.geminiModel ?: TtsPreferences.DEFAULT_GEMINI_MODEL,
-                                        stylePrompt = ttsPrefs?.geminiStylePrompt.orEmpty(),
-                                    )
-                                },
-                                onToggleEdgePreview = { voice ->
-                                    viewModel.toggleEdgeVoicePreview(voice)
-                                },
-                                onToggleOfflinePreview = { modelName, speakerId ->
-                                    viewModel.toggleOfflineNeuralPreview(modelName, speakerId)
-                                },
+                                onDismissPreviewError = onDismissPreviewError,
+                                onToggleGeminiPreview = onToggleGeminiPreview,
+                                onToggleEdgePreview = onToggleEdgePreview,
+                                onToggleOfflinePreview = onToggleOfflinePreview,
                                 onSelectGeminiVoice = { voiceId ->
-                                    viewModel.updateGeminiVoice(voiceId)
-                                    viewModel.setTtsPanelStatus(TtsPlayerPanelStatus.PanelShowSettings)
+                                    onSelectGeminiVoice(voiceId)
+                                    onSetTtsPanelStatus(TtsPlayerPanelStatus.PanelShowSettings)
                                 },
                                 onSelectEdgeVoice = { shortName ->
-                                    viewModel.updateEdgeVoice(shortName)
-                                    viewModel.setTtsPanelStatus(TtsPlayerPanelStatus.PanelShowSettings)
+                                    onSelectEdgeVoice(shortName)
+                                    onSetTtsPanelStatus(TtsPlayerPanelStatus.PanelShowSettings)
                                 },
                                 onSelectOfflineModel = { model ->
-                                    viewModel.selectTtsModel(model) {
-                                        viewModel.setTtsPanelStatus(TtsPlayerPanelStatus.PanelShowSettings)
-                                    }
+                                    onSelectOfflineModel(model)
                                 },
                                 onSelectOfflineSpeaker = { speakerId ->
-                                    viewModel.selectSpeaker(speakerId)
-                                    viewModel.setTtsPanelStatus(TtsPlayerPanelStatus.PanelShowSettings)
+                                    onSelectOfflineSpeaker(speakerId)
+                                    onSetTtsPanelStatus(TtsPlayerPanelStatus.PanelShowSettings)
                                 },
                                 onOpenOfflineModels = {
-                                    viewModel.setTtsPanelStatus(TtsPlayerPanelStatus.PanelShowPlayer)
+                                    onSetTtsPanelStatus(TtsPlayerPanelStatus.PanelShowPlayer)
                                     navController.navigate(Screens.TTSModelsListPageScreen.route)
                                 },
                                 onBack = {
-                                    viewModel.setTtsPanelStatus(TtsPlayerPanelStatus.PanelShowSettings)
+                                    onSetTtsPanelStatus(TtsPlayerPanelStatus.PanelShowSettings)
                                 },
                             )
                         }
 
                         TtsPlayerPanelStatus.PanelShowLanguageSelect -> {
                             SystemLanguagePickerCardContent(
-                                viewModel = viewModel,
+                                languages = supportedSystemLanguages,
                                 currentLanguage = language,
                                 onLanguageChange = onLanguageChange,
                                 onBack = {
-                                    viewModel.setTtsPanelStatus(TtsPlayerPanelStatus.PanelShowSettings)
+                                    onSetTtsPanelStatus(TtsPlayerPanelStatus.PanelShowSettings)
                                 },
                             )
                         }
@@ -528,7 +641,7 @@ fun TtsPlayer(
                                     when (activeChapterOfflineState) {
                                         is OfflineChapterDownloadState.Downloading,
                                         OfflineChapterDownloadState.Queued -> {
-                                            viewModel.cancelOfflineChapterDownload(activeChapterIdx)
+                                            onCancelChapterDownload()
                                         }
                                         is OfflineChapterDownloadState.Downloaded -> {
                                             showDeleteOfflineDialog = true
@@ -538,34 +651,30 @@ fun TtsPlayer(
                                         }
                                     }
                                 },
-                                onEngineSelect = { engineType ->
-                                    viewModel.updateTTSEngineType(engineType)
-                                },
-                                onGeminiModelSelect = { modelId ->
-                                    viewModel.updateGeminiModel(modelId)
-                                },
-                                onPlayerButtonStyleChange = { style -> viewModel.updatePlayerButtonStyle(style) },
-                                onHighlightStyleChange = { style -> viewModel.updateTtsHighlightStyle(style) },
-                                onAutoScrollChange = { enabled -> viewModel.setAutoScrollWithNarration(enabled) },
-                                onHighlightSyncOffsetChange = { offset -> viewModel.setHighlightSyncOffsetSec(offset) },
+                                onEngineSelect = onEngineSelect,
+                                onGeminiModelSelect = onGeminiModelSelect,
+                                onPlayerButtonStyleChange = onPlayerButtonStyleChange,
+                                onHighlightStyleChange = onHighlightStyleChange,
+                                onAutoScrollChange = onAutoScrollChange,
+                                onHighlightSyncOffsetChange = onHighlightSyncOffsetChange,
                                 onSpeedChange = onSpeedChange,
                                 onPlayTimeChange = onPlayTimeChange,
                                 onOpenVoicePicker = {
-                                    viewModel.setTtsPanelStatus(TtsPlayerPanelStatus.PanelShowVoiceSelect)
+                                    onSetTtsPanelStatus(TtsPlayerPanelStatus.PanelShowVoiceSelect)
                                 },
                                 onOpenLanguagePicker = {
-                                    viewModel.setTtsPanelStatus(TtsPlayerPanelStatus.PanelShowLanguageSelect)
+                                    onSetTtsPanelStatus(TtsPlayerPanelStatus.PanelShowLanguageSelect)
                                 },
                                 onOpenOfflineModels = {
-                                    viewModel.setTtsPanelStatus(TtsPlayerPanelStatus.PanelShowPlayer)
+                                    onSetTtsPanelStatus(TtsPlayerPanelStatus.PanelShowPlayer)
                                     navController.navigate(Screens.TTSModelsListPageScreen.route)
                                 },
                                 onOpenAllAudioSettings = {
-                                    viewModel.setTtsPanelStatus(TtsPlayerPanelStatus.PanelShowPlayer)
+                                    onSetTtsPanelStatus(TtsPlayerPanelStatus.PanelShowPlayer)
                                     navController.navigate(Screens.AudioEnginesVoicesScreen.route)
                                 },
                                 onBack = {
-                                    viewModel.setTtsPanelStatus(TtsPlayerPanelStatus.PanelShowPlayer)
+                                    onSetTtsPanelStatus(TtsPlayerPanelStatus.PanelShowPlayer)
                                 },
                             )
                         }
@@ -580,9 +689,7 @@ fun TtsPlayer(
             chapterTitle = activeChapterTitle,
             hasGeminiKey = geminiApiKey.isNotBlank(),
             enginePercentages = activeScopedStatus.enginePercentages,
-            onSelectMode = { mode ->
-                viewModel.downloadOfflineChapter(activeChapterIdx, mode)
-            },
+            onSelectMode = onDownloadChapter,
             onDismiss = { showDownloadQualityDialog = false },
         )
     }
@@ -603,7 +710,7 @@ fun TtsPlayer(
             confirmButton = {
                 TextButton(
                     onClick = {
-                        viewModel.deleteOfflineChapter(activeChapterIdx)
+                        onDeleteChapter()
                         showDeleteOfflineDialog = false
                     },
                 ) {
@@ -2347,13 +2454,12 @@ private fun VoiceOptionRow(
 
 @Composable
 private fun SystemLanguagePickerCardContent(
-    viewModel: MainReadViewModel,
+    languages: List<LanguageInfo>,
     currentLanguage: LanguageInfo?,
     onLanguageChange: (LanguageInfo) -> Unit,
     onBack: () -> Unit,
 ) {
     val maxPickerHeight = (LocalConfiguration.current.screenHeightDp * 0.58f).dp.coerceIn(260.dp, 460.dp)
-    val languages = remember(currentLanguage) { viewModel.getSupportedLanguages() }
 
     Column(
         modifier = Modifier

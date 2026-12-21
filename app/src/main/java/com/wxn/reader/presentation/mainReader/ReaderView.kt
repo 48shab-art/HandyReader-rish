@@ -12,6 +12,7 @@ import androidx.activity.compose.BackHandler
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -121,6 +122,7 @@ import com.wxn.reader.presentation.bookReader.components.toolbars.TopToolbar
 import com.wxn.reader.presentation.shareQuoteCard.ShareQuoteCardDialog
 import com.wxn.reader.ui.theme.M3Motion
 import com.wxn.reader.util.TopPopupPositionProvider
+import com.wxn.reader.util.translation.TranslationDisplayMode
 import kotlinx.coroutines.launch
 
 
@@ -281,9 +283,18 @@ fun ReaderView(
         androidx.compose.runtime.SideEffect {
             RenderResources.updateTtsThemeColors(ttsThemePrimaryArgb, ttsThemeSecondaryContainerArgb)
         }
+        val rawPageBgColor = remember(readerPreferences.backgroundColor) {
+            readerPreferences.backgroundColor.toComposeColor()
+        }
+        val readerPageBgColor = if (rawPageBgColor == Color.Unspecified || rawPageBgColor.alpha == 0f) {
+            MaterialTheme.colorScheme.surface
+        } else {
+            rawPageBgColor.copy(alpha = 1f)
+        }
         Box(
             modifier = Modifier
                 .fillMaxSize()
+                .background(readerPageBgColor)
         ) {
             if (readerPreferences.scroll != 6) {
                 // 自动阅读揭页分割线颜色：组合层取出，factory/update 直接引用（MaterialTheme.colorScheme 不可在非组合 lambda 内读取）
@@ -369,31 +380,19 @@ fun ReaderView(
 
             NavigationLoadingOverlay(visible = navigationLoading.isLoading)
 
-            val rawPageBgColor = remember(readerPreferences.backgroundColor) {
-                readerPreferences.backgroundColor.toComposeColor()
-            }
-            val readerPageBgColor = if (rawPageBgColor == Color.Unspecified || rawPageBgColor.alpha == 0f) {
-                MaterialTheme.colorScheme.surface
-            } else {
-                rawPageBgColor.copy(alpha = 1f)
-            }
-            AnimatedVisibility(
-                visible = areToolbarsVisible,
-                enter = fadeIn(
-                    animationSpec = tween(
-                        durationMillis = 260,
-                        easing = M3Motion.EmphasizedDecelerate,
-                    )
+            val scrimAlpha by animateFloatAsState(
+                targetValue = if (areToolbarsVisible) 1f else 0f,
+                animationSpec = tween(
+                    durationMillis = if (areToolbarsVisible) 240 else 160,
+                    easing = if (areToolbarsVisible) M3Motion.EmphasizedDecelerate else M3Motion.EmphasizedAccelerate,
                 ),
-                exit = fadeOut(
-                    animationSpec = tween(
-                        durationMillis = 180,
-                        easing = M3Motion.EmphasizedAccelerate,
-                    )
-                ),
-                modifier = Modifier.fillMaxSize(),
-            ) {
-                ReaderOverlayEdgeFades(pageBackgroundColor = readerPageBgColor)
+                label = "readerOverlayEdgeFadeAlpha",
+            )
+            if (scrimAlpha > 0.001f) {
+                ReaderOverlayEdgeFades(
+                    pageBackgroundColor = readerPageBgColor,
+                    scrimAlpha = scrimAlpha,
+                )
             }
 
             val canQuickEdit = remember(book?.fileType, book?.filePath) {
@@ -411,6 +410,7 @@ fun ReaderView(
             val readerTextColor = remember(readerPreferences.textColor) {
                 readerPreferences.textColor.toComposeColor()
             }
+            val chapterTranslationState by viewModel.chapterTranslationState.collectAsStateWithLifecycle()
 
             AnimatedVisibility(
                 visible = areToolbarsVisible,
@@ -440,6 +440,10 @@ fun ReaderView(
                     bookTitle = book?.title,
                     currentChapter = curChapterName,
                     readerTextColor = readerTextColor,
+                    canEdit = canQuickEdit,
+                    isTranslateActive = chapterTranslationState.displayMode != TranslationDisplayMode.ORIGINAL ||
+                        chapterTranslationState.isSheetVisible,
+                    onTranslateClick = { viewModel.openChapterTranslateSheet() },
                     bookmark = {
                         if (isBookmarked) {
                             viewModel.deleteBookmark()
@@ -1111,6 +1115,7 @@ fun ReaderView(
 @Composable
 private fun ReaderOverlayEdgeFades(
     pageBackgroundColor: Color,
+    scrimAlpha: Float,
 ) {
     val topSafeInset = WindowInsets.statusBarsIgnoringVisibility
         .union(WindowInsets.displayCutout)
@@ -1131,10 +1136,10 @@ private fun ReaderOverlayEdgeFades(
                 .height(topFadeHeight)
                 .background(
                     brush = Brush.verticalGradient(
-                        0.0f to pageBackgroundColor.copy(alpha = 0.98f),
-                        0.65f to pageBackgroundColor.copy(alpha = 0.98f),
-                        0.85f to pageBackgroundColor.copy(alpha = 0.44f),
-                        1.0f to pageBackgroundColor.copy(alpha = 0f),
+                        0.0f to pageBackgroundColor.copy(alpha = 0.98f * scrimAlpha),
+                        0.65f to pageBackgroundColor.copy(alpha = 0.98f * scrimAlpha),
+                        0.85f to pageBackgroundColor.copy(alpha = 0.44f * scrimAlpha),
+                        1.0f to Color.Transparent,
                     )
                 )
         )
@@ -1145,10 +1150,10 @@ private fun ReaderOverlayEdgeFades(
                 .height(bottomFadeHeight)
                 .background(
                     brush = Brush.verticalGradient(
-                        0.0f to pageBackgroundColor.copy(alpha = 0f),
-                        0.20f to pageBackgroundColor.copy(alpha = 0.36f),
-                        0.50f to pageBackgroundColor.copy(alpha = 0.82f),
-                        1.0f to pageBackgroundColor.copy(alpha = 0.95f),
+                        0.0f to Color.Transparent,
+                        0.20f to pageBackgroundColor.copy(alpha = 0.36f * scrimAlpha),
+                        0.50f to pageBackgroundColor.copy(alpha = 0.82f * scrimAlpha),
+                        1.0f to pageBackgroundColor.copy(alpha = 0.95f * scrimAlpha),
                     )
                 )
         )

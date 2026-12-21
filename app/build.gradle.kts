@@ -60,8 +60,8 @@ android {
         }
 
         buildConfigField("String", "RELEASE_DATE", "\"${SimpleDateFormat("yyyy-MM-dd HH:mm:ss").format(Date())}\"")
-        buildConfigField("String", "PASS_TAG", "\"Pass5.2a\"")
-        buildConfigField("String", "PASS_LABEL", "\"Pass 5.2a\"")
+        buildConfigField("String", "PASS_TAG", "\"Pass5.2b\"")
+        buildConfigField("String", "PASS_LABEL", "\"Pass 5.2b\"")
         buildConfigField("String", "FEEDBACK_API_URL", "\"https://handyreader.top\"")
         buildConfigField("String", "API_KEY", "\"${apikeyProperties.getProperty("apiKey", "")}\"")
         buildConfigField("String", "EDGE_TTS_KEY", "\"${apikeyProperties.getProperty("EDGE_TTS_API_KEY", "")}\"")
