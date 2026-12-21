@@ -355,6 +355,7 @@ dependencies {
     implementation(fileTree("libs"))
 
     implementation(libs.androidx.core.ktx)
+    implementation(libs.pdfbox.android)
     implementation(libs.androidx.lifecycle.runtime.ktx)
     implementation(libs.androidx.lifecycle.process)
     implementation(libs.androidx.activity.compose)
