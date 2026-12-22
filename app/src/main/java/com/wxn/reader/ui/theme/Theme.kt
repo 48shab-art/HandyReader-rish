@@ -11,9 +11,7 @@ import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.material3.ColorScheme
-import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
-import androidx.compose.material3.MaterialExpressiveTheme
-import androidx.compose.material3.MotionScheme
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
@@ -74,7 +72,6 @@ fun SystemBarContrastEffect(isDarkTheme: Boolean = LocalIsDarkTheme.current) {
     }
 }
 
-@OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
 fun ReadTheme(
     viewModel: AppThemeViewModel = hiltViewModel(),
@@ -181,10 +178,9 @@ fun ReadTheme(
             LocalIsDarkTheme provides darkTheme,
             LocalAmoledBlack provides isAmoledActive,
         ) {
-            MaterialExpressiveTheme(
+            MaterialTheme(
                 colorScheme = animatedScheme,
                 typography = uiTypography,
-                motionScheme = MotionScheme.expressive(),
                 content = content,
             )
         }

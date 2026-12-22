@@ -72,6 +72,7 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -239,7 +240,7 @@ fun TtsPlayer(
         isMinimized = isMinimized,
         onToggleMinimize = onToggleMinimize,
         autoMinimizeFixedPages = autoMinimizeFixedPages,
-        onAutoMinimizeFixedPagesChanged = onAutoMinimizeFixedPagesChanged,
+        onAutoMinimizeFixedPagesChanged = { onAutoMinimizeFixedPagesChanged?.invoke(it) },
         epubOverlapCaption = epubOverlapCaption,
         onSetTtsPanelStatus = { viewModel.setTtsPanelStatus(it) },
         onDismissNotice = { viewModel.dismissTtsNotice() },
@@ -734,6 +735,7 @@ fun TtsPlayerContent(
         val isSheetExpanded = LocalFloatingMenuExpanded.current
         val innerMaxHeight = (configuration.screenHeightDp * (if (isSheetExpanded) 0.62f else 0.31f))
             .dp.coerceIn(210.dp, sheetMaxCardHeight)
+        val navController = LocalNavController.current
         Column(
             modifier = Modifier
                 .fillMaxWidth()
@@ -1260,19 +1262,19 @@ private fun ExpressiveListenCardContent(
 
                         val playCornerRadius by animateDpAsState(
                             targetValue = if (isPlaying) 16.dp else 28.dp,
-                            animationSpec = M3Motion.Spatial.DEFAULT,
+                            animationSpec = M3Motion.spatialDefault(),
                             label = "listenPlayCornerMorph",
                         )
                         val playButtonWidth by animateDpAsState(
                             targetValue = if (isPlaying) 64.dp else 72.dp,
-                            animationSpec = M3Motion.Spatial.DEFAULT,
+                            animationSpec = M3Motion.spatialDefault(),
                             label = "listenPlayWidthMorph",
                         )
                         val playInteractionSource = remember { MutableInteractionSource() }
                         val playPressed by playInteractionSource.collectIsPressedAsState()
                         val playScale by animateFloatAsState(
                             targetValue = if (playPressed) 0.90f else 1f,
-                            animationSpec = M3Motion.Spatial.FAST,
+                            animationSpec = M3Motion.spatialFast(),
                             label = "listenPlayPressBounce",
                         )
 
@@ -1326,7 +1328,7 @@ private fun ExpressiveListenCardContent(
                     val asymPlayPressed by asymPlayInteraction.collectIsPressedAsState()
                     val asymPlayScale by animateFloatAsState(
                         targetValue = if (asymPlayPressed) 0.94f else 1f,
-                        animationSpec = M3Motion.Spatial.FAST,
+                        animationSpec = M3Motion.spatialFast(),
                         label = "serafinaPlayBounce",
                     )
                     Row(
@@ -2088,7 +2090,7 @@ private fun CircularTransportButton(
     val pressed by interactionSource.collectIsPressedAsState()
     val scale by animateFloatAsState(
         targetValue = if (pressed && enabled) 0.88f else 1f,
-        animationSpec = M3Motion.Spatial.FAST,
+        animationSpec = M3Motion.spatialFast(),
         label = "transportPressBounce",
     )
     Surface(
@@ -2244,7 +2246,7 @@ private fun TtsSettingsCardContent(
                 val selected = activeEngine == engine
                 val cornerRadius by animateDpAsState(
                     targetValue = if (selected) 12.dp else 20.dp,
-                    animationSpec = M3Motion.Spatial.FAST,
+                    animationSpec = M3Motion.spatialFast(),
                     label = "engineMorph",
                 )
                 Surface(
@@ -2323,7 +2325,7 @@ private fun TtsSettingsCardContent(
                         val isSelectedModel = selectedModel == modelId || liveModel == modelId
                         val modelCorner by animateDpAsState(
                             targetValue = if (isSelectedModel) 12.dp else 20.dp,
-                            animationSpec = M3Motion.Spatial.FAST,
+                            animationSpec = M3Motion.spatialFast(),
                             label = "geminiModelMorph",
                         )
                         Surface(
@@ -2498,7 +2500,7 @@ private fun TtsSettingsCardContent(
                         val selected = abs(displaySpeed - preset) < 0.03f
                         val presetCorner by animateDpAsState(
                             targetValue = if (selected) 12.dp else 18.dp,
-                            animationSpec = M3Motion.Spatial.FAST,
+                            animationSpec = M3Motion.spatialFast(),
                             label = "speedPresetMorph",
                         )
                         Surface(
@@ -2661,7 +2663,7 @@ private fun TtsSettingsCardContent(
                         val selected = activeHighlight == style
                         val chipCorner by animateDpAsState(
                             targetValue = if (selected) 12.dp else 20.dp,
-                            animationSpec = M3Motion.Spatial.FAST,
+                            animationSpec = M3Motion.spatialFast(),
                             label = "highlightStyleMorph",
                         )
                         Surface(
@@ -2722,7 +2724,7 @@ private fun TtsSettingsCardContent(
                         val selected = activeLayout == style
                         val layoutCorner by animateDpAsState(
                             targetValue = if (selected) 12.dp else 20.dp,
-                            animationSpec = M3Motion.Spatial.FAST,
+                            animationSpec = M3Motion.spatialFast(),
                             label = "layoutMorph",
                         )
                         Surface(

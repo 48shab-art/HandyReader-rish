@@ -2557,7 +2557,7 @@ private fun PdfReaderSettingsCard(
                                     val selected = scrollMode == mode
                                     val modeCorner by animateDpAsState(
                                         targetValue = if (selected) 12.dp else 20.dp,
-                                        animationSpec = M3Motion.Spatial.FAST,
+                                        animationSpec = M3Motion.spatialFast(),
                                         label = "pdfScrollModeMorph",
                                     )
                                     Surface(
@@ -2825,7 +2825,7 @@ private fun PdfStyleCard(
                                         val selected = pageTint == tint
                                         val tintCorner by animateDpAsState(
                                             targetValue = if (selected) 12.dp else 20.dp,
-                                            animationSpec = M3Motion.Spatial.FAST,
+                                            animationSpec = M3Motion.spatialFast(),
                                             label = "pdfTintMorph",
                                         )
                                         Surface(

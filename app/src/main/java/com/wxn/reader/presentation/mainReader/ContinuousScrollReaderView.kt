@@ -1095,7 +1095,7 @@ internal fun ChapterTranslatedOverlay(
                         val change = event.changes.firstOrNull { it.id == down.id } ?: break
                         if ((change.position - down.position).getDistance() > 24f) moved = true
                         if (change.changedToUpIgnoreConsumed()) {
-                            if (!moved) viewModel.toggleMenu()
+                            if (!moved) { if (viewModel.showMenu.value) viewModel.hideMenu() else viewModel.showMenu() }
                             break
                         }
                     }
