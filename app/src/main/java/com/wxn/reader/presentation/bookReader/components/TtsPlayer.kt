@@ -825,7 +825,7 @@ fun TtsPlayerContent(
                             playTimes = playTimes,
                             language = language,
                             autoMinimizeFixedPages = autoMinimizeFixedPages,
-                            onAutoMinimizeFixedPagesChanged = onAutoMinimizeFixedPagesChanged,
+                            onAutoMinimizeFixedPagesChanged = { onAutoMinimizeFixedPagesChanged?.invoke(it) },
                             activeChapterOfflineState = activeChapterOfflineState,
                             onDownloadChapterClick = {
                                 when (activeChapterOfflineState) {
