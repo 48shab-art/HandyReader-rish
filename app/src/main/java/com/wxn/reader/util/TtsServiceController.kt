@@ -128,16 +128,19 @@ class TtsServiceController @Inject constructor(
     }
 
     @OptIn(UnstableApi::class)
-    override fun seekToParagraph(context: Context, paragraphIndex: Int) {
-        Logger.i("TtsServiceController: seekToParagraph=$paragraphIndex")
+    override fun seekToParagraph(context: Context, paragraphIndex: Int, charOffset: Int) {
+        Logger.i("TtsServiceController: seekToParagraph=$paragraphIndex, charOffset=$charOffset")
         executeOnServiceReady {
-            service?.seekToParagraphTts(paragraphIndex)?.let {
+            service?.seekToParagraphTts(paragraphIndex, charOffset)?.let {
                 return@executeOnServiceReady
             }
             sendCommand(
                 context,
                 ACTION_SEEK_TO_PARAGRAPH,
-                applyIntent = { intent -> intent.putExtra(EXTRA_PARAGRAPH_INDEX, paragraphIndex) }
+                applyIntent = { intent ->
+                    intent.putExtra(EXTRA_PARAGRAPH_INDEX, paragraphIndex)
+                    intent.putExtra(EXTRA_CHAR_OFFSET, charOffset)
+                }
             )
         }
     }
@@ -329,6 +332,7 @@ class TtsServiceController @Inject constructor(
                 language = Locale.forLanguageTag(resolvedConfig.language),
 
                 engineType = resolvedConfig.engineType,
+                activeEngineType = resolvedConfig.engineType,
                 engineModel = resolvedConfig.engineModel,
                 modelType = resolvedConfig.modelType,
                 baseModelDatas = resolvedConfig.baseDatas,
@@ -337,6 +341,7 @@ class TtsServiceController @Inject constructor(
                 modelSpeaker = resolvedConfig.speaker,
 
                 geminiModel = resolvedConfig.geminiModel,
+                activeGeminiModel = resolvedConfig.geminiModel,
                 geminiVoice = resolvedConfig.geminiVoice,
                 geminiStylePrompt = resolvedConfig.geminiStylePrompt,
                 edgeVoice = resolvedConfig.edgeVoice,

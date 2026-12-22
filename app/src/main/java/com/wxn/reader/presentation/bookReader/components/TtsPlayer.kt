@@ -501,7 +501,7 @@ fun TtsPlayerContent(
                         speed = speed,
                         engineBadgeLabel = engineBadgeLabel,
                         isCloudEngine = activeEngine == TTSEngineType.GEMINI || activeEngine == TTSEngineType.EDGE_TTS,
-                        showDualVoiceToggle = activeEngine == TTSEngineType.EDGE_TTS,
+                        showDualVoiceToggle = activeEngine == TTSEngineType.GEMINI || activeEngine == TTSEngineType.EDGE_TTS,
                         dualVoiceEnabled = ttsPrefs?.dualVoiceHindiDialogue ?: false,
                         errorBanner = ttsErrorBanner,
                         nonBlockingNotice = ttsState.nonBlockingNotice,

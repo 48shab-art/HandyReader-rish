@@ -12,8 +12,13 @@ import kotlin.math.sqrt
 object GeminiTimingAligner {
 
     private const val FRAME_MS = 20
-    private const val TROUGH_WINDOW_FRAMES = 18 // 18 * 20ms = 360ms moving window (~300-800ms pause)
-    private const val MIN_SEGMENT_MS = 150L
+    private const val TROUGH_WINDOW_FRAMES = 14 // 14 * 20ms = 280ms moving window (>250ms silence trough)
+    private const val MIN_SEGMENT_MS = 180L
+    private const val SHORT_BEAT_MIN_MS = 650L
+
+    private const val PAUSE_PARAGRAPH_MS = 450L
+    private const val PAUSE_SENTENCE_MS = 300L
+    private const val PAUSE_CLAUSE_DIALOGUE_MS = 150L
 
     suspend fun alignBoundaries(
         chunk: SpeakChunk,
@@ -31,14 +36,17 @@ object GeminiTimingAligner {
         val safeRate = audio.sampleRate.coerceAtLeast(8000)
         val totalDurationMs = ((totalFrames * 1000L) / safeRate).coerceAtLeast(1L)
 
-        // 1. Compute spoken text weight for each segment (accounting for Devanagari pre-pass & pronunciations)
+        // 1. Compute pause-weighted spoken weight and inter-segment pause gap for each 2-3 line sub-block
+        val spokenTexts = Array<String>(segments.size) { "" }
         val weights = DoubleArray(segments.size)
+        val interSegPauseMs = LongArray(segments.size)
         for (i in segments.indices) {
             val seg = segments[i]
             val raw = chunk.text.substring(
                 seg.charStartInChunk.coerceIn(0, chunk.text.length),
                 seg.charEndInChunk.coerceIn(0, chunk.text.length),
             )
+            spokenTexts[i] = raw
             var spoken = TtsTextPreprocessor.applyCustomPronunciations(raw, customPronunciationsJson)
             if (devanagariHinglishAudio && context != null && geminiApiKeys.isNotEmpty()) {
                 spoken = TtsTextPreprocessor.convertHinglishToDevanagariCached(
@@ -49,15 +57,29 @@ object GeminiTimingAligner {
                 )
             }
             weights[i] = computeSpokenWeight(spoken)
+            interSegPauseMs[i] = if (i < segments.lastIndex) {
+                classifyInterSegmentPauseMs(
+                    currentText = raw,
+                    sameParagraph = segments[i + 1].paragraphIndex == seg.paragraphIndex,
+                )
+            } else {
+                0L
+            }
         }
-        val totalWeight = weights.sum().coerceAtLeast(1.0)
 
-        // 2. Group segments into paragraph blocks
+        // 2. Compute pause-weighted expected durations with >= 650ms floor for short 1-2 line beats
+        val expectedSegDurMs = computePauseWeightedDurations(
+            weights = weights,
+            interSegPauseMs = interSegPauseMs,
+            totalDurationMs = totalDurationMs,
+        )
+
+        // Group segments into paragraph blocks using pause-weighted expected durations
         data class ParaGroup(
             val paragraphIndex: Int,
             val firstSegIdx: Int,
             val lastSegIdx: Int,
-            val weightSum: Double,
+            val expectedDurationMs: Long,
         )
 
         val paraGroups = ArrayList<ParaGroup>()
@@ -65,73 +87,104 @@ object GeminiTimingAligner {
         while (gStart < segments.size) {
             val pIdx = segments[gStart].paragraphIndex
             var gEnd = gStart
-            var wSum = weights[gStart]
+            var pDurSum = expectedSegDurMs[gStart] + interSegPauseMs[gStart]
             while (gEnd + 1 < segments.size && segments[gEnd + 1].paragraphIndex == pIdx) {
                 gEnd++
-                wSum += weights[gEnd]
+                pDurSum += expectedSegDurMs[gEnd] + interSegPauseMs[gEnd]
             }
-            paraGroups.add(ParaGroup(pIdx, gStart, gEnd, wSum))
+            paraGroups.add(ParaGroup(pIdx, gStart, gEnd, pDurSum.coerceAtLeast(MIN_SEGMENT_MS)))
             gStart = gEnd + 1
         }
 
         // 3. Build 20ms RMS energy envelope from PCM bytes
         val rmsEnvelope = computeRmsEnvelope(audio.pcmBytes, safeRate, audio.channelCount.coerceIn(1, 2))
 
-        // 4. Snap each inter-paragraph boundary to the deepest real silence trough near expected split
+        // 4. Snap each inter-paragraph boundary to the deepest >250ms silence trough near its pause-weighted expected time
         val paraStartsMs = LongArray(paraGroups.size)
         paraStartsMs[0] = 0L
-        var cumulativeWeight = 0.0
+        val expectedTotalParaMs = paraGroups.sumOf { it.expectedDurationMs }.coerceAtLeast(1L)
+        var cumulativeParaExpectedMs = 0L
         for (p in 0 until paraGroups.lastIndex) {
-            cumulativeWeight += paraGroups[p].weightSum
-            val expectedMs = ((totalDurationMs * cumulativeWeight) / totalWeight).toLong()
-            val expectedParaDurMs = ((totalDurationMs * paraGroups[p].weightSum) / totalWeight).toLong()
-            val nextParaDurMs = ((totalDurationMs * paraGroups[p + 1].weightSum) / totalWeight).toLong()
+            cumulativeParaExpectedMs += paraGroups[p].expectedDurationMs
+            val expectedMs = ((totalDurationMs * cumulativeParaExpectedMs) / expectedTotalParaMs)
+                .coerceIn(0L, totalDurationMs)
+            val expectedParaDurMs = paraGroups[p].expectedDurationMs
+            val nextParaDurMs = paraGroups[p + 1].expectedDurationMs
             val searchRadiusMs = maxOf(
-                2500L,
+                2200L,
                 (minOf(expectedParaDurMs, nextParaDurMs) * 0.40).toLong(),
-            ).coerceAtMost(8000L)
+            ).coerceAtMost(7500L)
 
-            val minAllowedMs = paraStartsMs[p] + MIN_SEGMENT_MS
-            val remainingParas = paraGroups.lastIndex - p
-            val maxAllowedMs = (totalDurationMs - remainingParas * MIN_SEGMENT_MS).coerceAtLeast(minAllowedMs)
+            val minAllowedMs = paraStartsMs[p] + minSegmentFloorForGroup(paraGroups[p].lastSegIdx - paraGroups[p].firstSegIdx + 1, totalDurationMs, segments.size)
+            val remainingMinMs = ((segments.size - 1 - paraGroups[p].lastSegIdx).coerceAtLeast(0)) *
+                effectiveBeatFloor(totalDurationMs, segments.size)
+            val maxAllowedMs = (totalDurationMs - remainingMinMs).coerceAtLeast(minAllowedMs)
 
-            val snapped = snapToSilenceTrough(
+            paraStartsMs[p + 1] = snapToSilenceTrough(
                 rmsEnvelope = rmsEnvelope,
                 expectedMs = expectedMs,
                 searchRadiusMs = searchRadiusMs,
                 minMs = minAllowedMs,
                 maxMs = maxAllowedMs,
             )
-            paraStartsMs[p + 1] = snapped
         }
 
-        // 5. Distribute intra-paragraph segments proportionally within each snapped paragraph window
+        // 5. Within each paragraph window, use pause-weighted sub-block timestamps + >250ms silence trough snapping
         val boundaries = ArrayList<EdgeBoundary>(segments.size)
         for (p in paraGroups.indices) {
             val group = paraGroups[p]
             val pStartMs = paraStartsMs[p]
             val pEndMs = if (p < paraGroups.lastIndex) paraStartsMs[p + 1] else totalDurationMs
             val pDurMs = (pEndMs - pStartMs).coerceAtLeast(1L)
-            val pWeight = group.weightSum.coerceAtLeast(1.0)
+            val subCount = group.lastSegIdx - group.firstSegIdx + 1
 
-            var runningWeight = 0.0
-            for (s in group.firstSegIdx..group.lastSegIdx) {
-                val segStart = pStartMs + ((pDurMs * runningWeight) / pWeight).toLong()
-                runningWeight += weights[s]
-                val segEnd = if (s == group.lastSegIdx) {
+            val subStartsMs = LongArray(subCount)
+            subStartsMs[0] = pStartMs
+            if (subCount > 1) {
+                var groupExpectedSum = 0L
+                for (s in group.firstSegIdx..group.lastSegIdx) {
+                    val trailingPause = if (s < group.lastSegIdx) interSegPauseMs[s] else 0L
+                    groupExpectedSum += expectedSegDurMs[s] + trailingPause
+                }
+                groupExpectedSum = groupExpectedSum.coerceAtLeast(1L)
+                val beatFloor = effectiveBeatFloor(pDurMs, subCount)
+                var runningSubExpected = 0L
+                for (localIdx in 0 until subCount - 1) {
+                    val segIdx = group.firstSegIdx + localIdx
+                    val prevSegExpected = expectedSegDurMs[segIdx] + interSegPauseMs[segIdx]
+                    val nextSegExpected = expectedSegDurMs[segIdx + 1]
+                    runningSubExpected += prevSegExpected
+                    val expectedBoundaryMs = pStartMs + ((pDurMs * runningSubExpected) / groupExpectedSum)
+                    val searchRadiusMs = maxOf(
+                        650L,
+                        (minOf(prevSegExpected, nextSegExpected) * 0.35).toLong(),
+                    ).coerceAtMost(1800L)
+                    val minAllowedMs = subStartsMs[localIdx] + beatFloor
+                    val remainingSubs = (subCount - 1) - localIdx
+                    val maxAllowedMs = (pEndMs - remainingSubs * beatFloor).coerceAtLeast(minAllowedMs)
+                    subStartsMs[localIdx + 1] = snapToSilenceTrough(
+                        rmsEnvelope = rmsEnvelope,
+                        expectedMs = expectedBoundaryMs,
+                        searchRadiusMs = searchRadiusMs,
+                        minMs = minAllowedMs,
+                        maxMs = maxAllowedMs,
+                    )
+                }
+            }
+
+            for (localIdx in 0 until subCount) {
+                val segIdx = group.firstSegIdx + localIdx
+                val segStart = subStartsMs[localIdx].coerceIn(pStartMs, pEndMs)
+                val segEnd = if (localIdx == subCount - 1) {
                     pEndMs
                 } else {
-                    (pStartMs + ((pDurMs * runningWeight) / pWeight).toLong()).coerceIn(segStart, pEndMs)
+                    subStartsMs[localIdx + 1].coerceIn(segStart, pEndMs)
                 }
-                val raw = chunk.text.substring(
-                    segments[s].charStartInChunk.coerceIn(0, chunk.text.length),
-                    segments[s].charEndInChunk.coerceIn(0, chunk.text.length),
-                )
                 boundaries.add(
                     EdgeBoundary(
                         offsetMs = segStart.coerceIn(0L, totalDurationMs),
                         durationMs = (segEnd - segStart).coerceAtLeast(0L),
-                        text = raw,
+                        text = spokenTexts[segIdx],
                         isWord = false,
                     )
                 )
@@ -146,12 +199,85 @@ object GeminiTimingAligner {
         for (ch in text) {
             when {
                 ch.isWhitespace() -> weight += 0.15
-                ch == '.' || ch == '!' || ch == '?' || ch == '।' -> weight += 3.5
-                ch == ',' || ch == ';' || ch == ':' || ch == '—' -> weight += 1.8
+                ch == '.' || ch == '!' || ch == '?' || ch == '।' || ch == '॥' -> weight += 4.5
+                ch == ',' || ch == ';' || ch == ':' || ch == '—' || ch == '–' || ch == '"' || ch == '”' -> weight += 2.2
                 else -> weight += 1.0
             }
         }
         return weight.coerceAtLeast(1.0)
+    }
+
+    private fun classifyInterSegmentPauseMs(currentText: String, sameParagraph: Boolean): Long {
+        if (!sameParagraph) return PAUSE_PARAGRAPH_MS
+        val trimmed = currentText.trimEnd()
+        if (trimmed.isEmpty()) return PAUSE_CLAUSE_DIALOGUE_MS
+        val tailChar = trimmed.last()
+        val effectiveChar = if ((tailChar == '"' || tailChar == '”' || tailChar == '\'' || tailChar == '’') && trimmed.length >= 2) {
+            trimmed[trimmed.length - 2]
+        } else {
+            tailChar
+        }
+        return when (effectiveChar) {
+            '.', '!', '?', '।', '॥' -> PAUSE_SENTENCE_MS
+            else -> PAUSE_CLAUSE_DIALOGUE_MS
+        }
+    }
+
+    private fun computePauseWeightedDurations(
+        weights: DoubleArray,
+        interSegPauseMs: LongArray,
+        totalDurationMs: Long,
+    ): LongArray {
+        val n = weights.size
+        val result = LongArray(n)
+        if (n == 0) return result
+
+        val totalRawPauseMs = interSegPauseMs.sum().coerceAtLeast(0L)
+        val pauseScale = if (totalRawPauseMs > 0L && totalRawPauseMs > (totalDurationMs * 0.45)) {
+            (totalDurationMs * 0.45) / totalRawPauseMs.toDouble()
+        } else {
+            1.0
+        }
+        val scaledPauses = LongArray(n) { (interSegPauseMs[it] * pauseScale).toLong() }
+        val speechBudgetMs = (totalDurationMs - scaledPauses.sum()).coerceAtLeast(n * MIN_SEGMENT_MS)
+        val totalWeight = weights.sum().coerceAtLeast(1.0)
+        val floorMs = effectiveBeatFloor(speechBudgetMs, n)
+
+        val locked = BooleanArray(n)
+        var lockedSum = 0L
+        var unlockedWeight = 0.0
+        for (i in 0 until n) {
+            val rawMs = ((speechBudgetMs * weights[i]) / totalWeight).toLong()
+            if (rawMs < floorMs) {
+                result[i] = floorMs
+                locked[i] = true
+                lockedSum += floorMs
+            } else {
+                unlockedWeight += weights[i]
+            }
+        }
+
+        val remainingBudget = (speechBudgetMs - lockedSum).coerceAtLeast(0L)
+        for (i in 0 until n) {
+            if (!locked[i]) {
+                result[i] = if (unlockedWeight > 0.0) {
+                    ((remainingBudget * weights[i]) / unlockedWeight).toLong().coerceAtLeast(floorMs)
+                } else {
+                    floorMs
+                }
+            }
+        }
+        return result
+    }
+
+    private fun effectiveBeatFloor(totalMs: Long, count: Int): Long {
+        if (count <= 0) return SHORT_BEAT_MIN_MS
+        val maxFeasible = (totalMs / count).coerceAtLeast(1L)
+        return minOf(SHORT_BEAT_MIN_MS, maxFeasible).coerceAtLeast(minOf(MIN_SEGMENT_MS, maxFeasible))
+    }
+
+    private fun minSegmentFloorForGroup(subCount: Int, totalDurationMs: Long, totalSegs: Int): Long {
+        return subCount * effectiveBeatFloor(totalDurationMs, totalSegs)
     }
 
     private fun computeRmsEnvelope(

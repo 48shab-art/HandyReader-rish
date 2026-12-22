@@ -7,8 +7,8 @@ on:
   workflow_dispatch:
 
 env:
-  PASS_TAG: Pass5.2b
-  PASS_LABEL: Pass 5.2b
+  PASS_TAG: PassE1
+  PASS_LABEL: Pass E1
 
 jobs:
   build:

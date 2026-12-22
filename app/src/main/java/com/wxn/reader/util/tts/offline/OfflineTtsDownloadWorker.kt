@@ -284,9 +284,15 @@ class OfflineTtsDownloadWorker @AssistedInject constructor(
             }
             val voiceKey = when (mode) {
                 OfflineTtsMode.HIGH_QUALITY_GEMINI -> {
-                    // Clean single-voice Gemini in Pass 5.1
+                    val primaryCore = GeminiTtsClient.sanitizeCoreVoiceName(geminiVoice)
                     val styleTag = if (geminiStyle.isBlank()) "nostyle" else sha256Short(geminiStyle)
-                    "${geminiVoice}_$styleTag"
+                    val baseVoiceKey = "${primaryCore}_$styleTag"
+                    val secondaryCore = if (dualVoiceEnabled) {
+                        TtsVoiceCatalog.resolveSecondaryGeminiVoice(primaryCore, hindiDialogueVoice)
+                    } else {
+                        ""
+                    }
+                    TtsChunkCache.voiceKeyForDualVoice(baseVoiceKey, dualVoiceEnabled, primaryCore, secondaryCore)
                 }
                 OfflineTtsMode.FAST_EDGE -> {
                     val secondaryVoice = if (dualVoiceEnabled) {
@@ -399,6 +405,8 @@ class OfflineTtsDownloadWorker @AssistedInject constructor(
                                     model = geminiModel,
                                     voice = geminiVoice,
                                     stylePrompt = geminiStyle,
+                                    dualVoiceEnabled = dualVoiceEnabled,
+                                    hindiDialogueVoice = hindiDialogueVoice,
                                     chapterTitle = displayChapterTitle,
                                     completedSoFar = completedCount,
                                     totalChunks = chunks.size,
@@ -491,6 +499,8 @@ class OfflineTtsDownloadWorker @AssistedInject constructor(
                         paragraphIndex = it.paragraphIndex,
                         startMs = it.startMs,
                         endMs = it.endMs,
+                        startTextOffset = it.locator.startTextOffset,
+                        endTextOffset = it.locator.endTextOffset,
                     )
                 }
 
@@ -556,6 +566,7 @@ class OfflineTtsDownloadWorker @AssistedInject constructor(
                     paragraphMappings = paragraphMappings.sortedWith(compareBy({ it.chunkIndex }, { it.paragraphIndex })),
                     pinned = false,
                     totalChunksInChapter = chunks.size,
+                    pcmPolished = (mode == OfflineTtsMode.HIGH_QUALITY_GEMINI),
                 )
                 offlineRepo.writeManifest(poolDir, partialManifest)
 
@@ -597,6 +608,7 @@ class OfflineTtsDownloadWorker @AssistedInject constructor(
                 paragraphMappings = paragraphMappings.sortedWith(compareBy({ it.chunkIndex }, { it.paragraphIndex })),
                 pinned = true,
                 totalChunksInChapter = chunks.size,
+                pcmPolished = (mode == OfflineTtsMode.HIGH_QUALITY_GEMINI),
             )
 
             if (!offlineRepo.writeManifest(poolDir, manifest)) {
@@ -775,10 +787,32 @@ class OfflineTtsDownloadWorker @AssistedInject constructor(
         model: String,
         voice: String,
         stylePrompt: String,
+        dualVoiceEnabled: Boolean,
+        hindiDialogueVoice: String,
         chapterTitle: String,
         completedSoFar: Int,
         totalChunks: Int,
     ): PcmAudio {
+        val primaryCore = GeminiTtsClient.sanitizeCoreVoiceName(voice)
+        val turns = if (dualVoiceEnabled) HinglishDialogueRouter.splitNarratorCharacterTurns(text) else emptyList()
+        val useMultiSpeaker = dualVoiceEnabled && turns.any { it.isCharacter } && turns.any { !it.isCharacter }
+        val speakerVoices = if (useMultiSpeaker) {
+            val secondaryCore = TtsVoiceCatalog.resolveSecondaryGeminiVoice(primaryCore, hindiDialogueVoice)
+            mapOf("Narrator" to primaryCore, "Character" to secondaryCore)
+        } else {
+            null
+        }
+        val structuredTurns = if (useMultiSpeaker) {
+            turns.map { t ->
+                GeminiTtsClient.StructuredSpeechTurn(
+                    speaker = if (t.isCharacter) "Character" else "Narrator",
+                    text = t.text,
+                )
+            }
+        } else {
+            null
+        }
+
         var lastError: TtsSynthesisException? = null
         for (attempt in 0 until MAX_GEMINI_RETRIES) {
             if (isStopped) throw CancellationException("Offline TTS download cancelled")
@@ -790,6 +824,8 @@ class OfflineTtsDownloadWorker @AssistedInject constructor(
                     voice = voice,
                     stylePrompt = stylePrompt,
                     alternateModel = true,
+                    speakerVoices = speakerVoices,
+                    turns = structuredTurns,
                     onStatus = { status ->
                         priorityCoordinator.postActiveProgress(
                             chapterTitle = "$chapterTitle · $status",

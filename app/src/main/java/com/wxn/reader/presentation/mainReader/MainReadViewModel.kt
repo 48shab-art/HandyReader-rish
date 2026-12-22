@@ -40,6 +40,7 @@ import com.wxn.base.util.launchMain
 import com.wxn.bookparser.BookParserEngine
 import com.wxn.bookparser.TextParser
 import com.wxn.bookparser.domain.file.BookCacheManager
+import com.wxn.bookparser.domain.file.BookMemoryCache
 import com.wxn.bookparser.parser.txt.TxtCharsetDetector
 import com.wxn.bookread.data.model.InfoBarSlots
 import com.wxn.bookread.data.model.InfoBarSpec
@@ -120,6 +121,7 @@ import com.wxn.reader.domain.use_case.notes.GetNotesForBookUseCase
 import com.wxn.reader.domain.use_case.notes.UpdateNoteUseCase
 import com.wxn.reader.domain.use_case.reading_activity.IncrementReadingActivityTimeUseCase
 import com.wxn.reader.events.VolumeEventBus
+import com.wxn.reader.presentation.bookReader.BookOpenMemoryCache
 import com.wxn.reader.presentation.bookReader.BookReaderUiState
 import com.wxn.reader.presentation.bookReader.components.modals.ReadUiEditType
 import com.wxn.reader.presentation.bookReader.util.TtsPlayerPanelStatus
@@ -140,6 +142,7 @@ import com.wxn.reader.util.tts.BookVoiceMemory
 import com.wxn.reader.util.tts.EdgeVoiceOption
 import com.wxn.reader.util.tts.GeminiKeyHealth
 import com.wxn.reader.util.tts.GeminiModelCapacity
+import com.wxn.reader.util.tts.GeminiTtsClient
 import com.wxn.reader.util.tts.GeminiTtsCredentialStore
 import com.wxn.reader.util.tts.GeminiVoiceOption
 import com.wxn.reader.util.tts.PerBookVoiceStore
@@ -992,6 +995,7 @@ class MainReadViewModel @Inject constructor(
         val targetLang: String = "hi",
         val engine: com.wxn.reader.util.translation.TranslationEngine = com.wxn.reader.util.translation.TranslationEngine.SMART_AI,
         val displayMode: com.wxn.reader.util.translation.TranslationDisplayMode = com.wxn.reader.util.translation.TranslationDisplayMode.ORIGINAL,
+        val bilingualAudioMode: com.wxn.reader.util.translation.BilingualAudioMode = com.wxn.reader.util.translation.BilingualAudioMode.TRANSLATED_ONLY,
         val skipFootnotesInAudio: Boolean = true,
         val isTranslating: Boolean = false,
         val statusMessage: String? = null,
@@ -1007,6 +1011,7 @@ class MainReadViewModel @Inject constructor(
                 context,
                 hasGeminiKeys = geminiTtsCredentialStore.getApiKeys().isNotEmpty(),
             ),
+            bilingualAudioMode = com.wxn.reader.util.translation.BookTranslationManager.getBilingualAudioMode(context),
             skipFootnotesInAudio = com.wxn.reader.util.translation.BookTranslationManager.isSkipFootnotesInAudio(context),
         )
     )
@@ -1338,6 +1343,8 @@ class MainReadViewModel @Inject constructor(
                 Logger.w("MainReadViewModel:removeCurrentBook: no book to delete (book and currentBookId both null)")
                 false
             } else {
+                BookMemoryCache.invalidate(bookToDelete.id)
+                BookOpenMemoryCache.invalidate(bookToDelete.id)
                 deleteBookUseCase.invoke(bookToDelete)
                 _book.value = null
                 true
@@ -1627,6 +1634,88 @@ class MainReadViewModel @Inject constructor(
         ChapterProvider.init(context, readerTipPrefsUtil, readerPrefsUtil)
         resetCurrentDayStartTime()
 
+        val warmEntry = openedBookId?.let { id ->
+            BookOpenMemoryCache.get(
+                bookId = id,
+                expectedFilePath = bookUri,
+                styleVersion = ChapterProvider.styleVersion.get(),
+                layoutWidth = ChapterProvider.viewWidth,
+                layoutHeight = ChapterProvider.viewHeight,
+            )
+        }
+
+        if (warmEntry != null && BookParserEngine.retryLoad()) {
+            val warmBook = warmEntry.book
+            _currentBookId.value = warmBook.id
+            _book.value = warmBook
+            if (_displayCover.value.isNullOrEmpty() && !warmBook.coverImage.isNullOrEmpty()) {
+                _displayCover.value = warmBook.coverImage
+            }
+            allChapters.clear()
+            allChapters.addAll(warmEntry.chapters)
+            _showOutChapters.value = allChapters.filter { it.chapterName.isNotEmpty() }
+            stopAutoReadInternal()
+            pageControllerOwnerToken = pageController.resetBookWithWarmCache(
+                book = warmBook,
+                chaptersCount = allChapters.size,
+                cachedActiveChapter = warmEntry.activeTextChapter,
+            )
+            _uiState.value = BookReaderUiState.LOAD_SUCCESS
+            val isMdOrTxt = isMarkdownOrTextBook(warmBook)
+            _readProgression.value = if (isMdOrTxt && warmBook.progress <= 0f) {
+                computeMdTxtProgression(
+                    chapterIndex = pageController.durChapterIndex,
+                    pageIndex = pageController.durPageIndex,
+                    pageSize = pageController.curTextChapter?.pageSize ?: 1,
+                )
+            } else {
+                (warmBook.progress / 100.0).coerceIn(0.0, 1.0)
+            }
+            _enableTts.value = !pageController.currentPage()?.text.isNullOrEmpty()
+            _showProgressBar.value = isMdOrTxt || warmBook.wordCount > 0L
+
+            viewModelScope.launchIO {
+                val freshBook = runCatching { getBookByIdUseCase(warmBook.id) }.getOrNull()
+                if (freshBook != null) {
+                    val fileResult = FileAccessValidator.check(context, bookUri, freshBook.source)
+                    if (fileResult != FileAccessValidator.Result.ACCESSIBLE) {
+                        _uiState.value = BookReaderUiState.Error(
+                            when (fileResult) {
+                                FileAccessValidator.Result.FILE_NOT_FOUND ->
+                                    context.getString(R.string.file_deleted_externally_simple)
+                                else -> context.getString(R.string.file_not_accessible)
+                            }
+                        )
+                        return@launchIO
+                    }
+                    _book.value = freshBook
+                    if (freshBook.scrollIndex != warmEntry.activeChapterIndex) {
+                        pageControllerOwnerToken = pageController.resetBookActiveChapterFirst(freshBook, allChapters.size) { ok ->
+                            if (ok) {
+                                pageController.curTextChapter?.let { loaded ->
+                                    BookOpenMemoryCache.put(
+                                        book = freshBook,
+                                        chapters = allChapters,
+                                        activeChapterIndex = pageController.durChapterIndex,
+                                        activeTextChapter = loaded,
+                                        styleVersion = ChapterProvider.styleVersion.get(),
+                                        layoutWidth = ChapterProvider.viewWidth,
+                                        layoutHeight = ChapterProvider.viewHeight,
+                                    )
+                                }
+                                pageController.loadAdjacentChaptersInBackground()
+                            }
+                        }
+                    } else {
+                        pageController.loadAdjacentChaptersInBackground()
+                    }
+                } else {
+                    pageController.loadAdjacentChaptersInBackground()
+                }
+                pageController.loadUserOverlaysInBackground(warmBook.id)
+                kickOffBackgroundBookSetup(warmBook, isMdOrTxt)
+            }
+        } else {
         viewModelScope.launchIO {
             Logger.d("MainReadViewModel:bookload:init start， OPEN t0 @ ${System.currentTimeMillis()}，openedBookId=$openedBookId")
             val bookId = openedBookId ?: return@launchIO
@@ -1638,7 +1727,8 @@ class MainReadViewModel @Inject constructor(
 
             Logger.i("MainReadViewModel:bookload:init::bookId=$bookId")
             allChapters.clear()
-            val chapters = getChaptersByBookIdUserCase.invoke(bookId).firstOrNull().orEmpty()
+            val memoryChapters = BookMemoryCache.getChapters(bookId, bookUri)
+            val chapters = memoryChapters ?: getChaptersByBookIdUserCase.invoke(bookId).firstOrNull().orEmpty()
             allChapters.addAll(chapters)
             // 说明：旧版本 DB 章节没有 type 字段，Migration_7_8 已用 DEFAULT 0 补齐。
             // type=0 的章节走原始全量解析路径，与升级前行为一致，不会更差。
@@ -1727,103 +1817,105 @@ class MainReadViewModel @Inject constructor(
             _showOutChapters.value = allChapters.filter {
                 !it.chapterName.isEmpty()
             }
+            if (allChapters.isNotEmpty() && !bookUri.isNullOrBlank()) {
+                BookMemoryCache.putChapters(bookId, bookUri, allChapters)
+            }
 
-            if (fetchBook(bookId)) {
-                var newBook = _book.value ?: return@launchIO
-
-                val cover = newBook.coverImage
-                if (_displayCover.value.isNullOrEmpty() && !cover.isNullOrEmpty()) {
-                    _displayCover.value = cover
-                }
-
-                // ★ 兜底校验：文件可访问性检查（防止深链接/自动恢复绕过第一层校验）
-                val fileResult = FileAccessValidator.check(
-                    context, bookUri, newBook.source
+            val loadedBook = runCatching { getBookByIdUseCase(bookId) }.getOrNull()
+            if (loadedBook == null) {
+                _uiState.value = BookReaderUiState.Error(
+                    context.getString(R.string.book_file_not_found)
                 )
-                if (fileResult != FileAccessValidator.Result.ACCESSIBLE) {
-                    _uiState.value = BookReaderUiState.Error(
-                        when (fileResult) {
-                            FileAccessValidator.Result.FILE_NOT_FOUND ->
-                                context.getString(R.string.file_deleted_externally_simple)
-                            else -> context.getString(R.string.file_not_accessible)
-                        }
-                    )
-                    return@launchIO
-                }
+                Logger.w("MainReadViewModel:bookload: book not found in DB, bookId=$bookId")
+                return@launchIO
+            }
 
-                if (openedBookId >= 0) {
-                    _appPreferences.value?.let { pref ->
-                        if (pref.lastBookId != openedBookId) {
-                            viewModelScope.launch {
-                                appPrefsUtil.updateAppPreferences(pref.copy(lastBookId = openedBookId))
-                            }
-                        }
+            val fileResult = FileAccessValidator.check(
+                context, bookUri, loadedBook.source
+            )
+            if (fileResult != FileAccessValidator.Result.ACCESSIBLE) {
+                _uiState.value = BookReaderUiState.Error(
+                    when (fileResult) {
+                        FileAccessValidator.Result.FILE_NOT_FOUND ->
+                            context.getString(R.string.file_deleted_externally_simple)
+                        else -> context.getString(R.string.file_not_accessible)
                     }
-                }
+                )
+                return@launchIO
+            }
 
-                Logger.d("MainReaderViewModel:bookload:load reset book to pageController:${System.currentTimeMillis()}")
-                // ★ 初始加载看门狗（plan-reader-initial-load-stuck-fix v2.1 改动2）：终态检测覆盖不到
-                // loadChapter 永久挂起（DB/原生库卡死），超时强制落 Error，杜绝任何未知路径的永久
-                // 封面+spinner。复用 LOADING_TIMEOUT_MS（30s）；仅当仍处 Loading 时生效；慢而未死
-                // 场景下 LOAD_SUCCESS 后写覆盖 Error 的边界已声明接受（v2.1 风险 R-3）。
-                val initWatchdogJob = viewModelScope.launch {
-                    delay(LOADING_TIMEOUT_MS)
-                    if (_uiState.value is BookReaderUiState.Loading) {
-                        Logger.e("MainReadViewModel:bookload: init load watchdog timeout (${LOADING_TIMEOUT_MS}ms), force Error")
-                        _uiState.value = BookReaderUiState.Error(context.getString(R.string.chapter_load_failed))
-                    }
-                }
-                stopAutoReadInternal()   // 切书停止自动阅读（方案 §7.6）
-                pageControllerOwnerToken = pageController.resetBook(newBook) { success ->//重新加载章节数
-                    initWatchdogJob.cancel()   // ★ 回调到达即撤销看门狗（成功/失败两分支共用入口）
-                    if (success) {
-                        Logger.d("MainReaderViewModel:bookload: LOAD_SUCCESS @ ${System.currentTimeMillis()}")
-                        _uiState.value = BookReaderUiState.LOAD_SUCCESS
-                        Logger.d("MainReaderViewModel:bookload:load current chapter success:${System.currentTimeMillis()}")
+            _book.value = loadedBook
+            val cover = loadedBook.coverImage
+            if (_displayCover.value.isNullOrEmpty() && !cover.isNullOrEmpty()) {
+                _displayCover.value = cover
+            }
 
-                        val isMdOrTxt = isMarkdownOrTextBook(newBook)
-                        _readProgression.value = if (isMdOrTxt && newBook.progress <= 0f) {
-                            computeMdTxtProgression(
-                                chapterIndex = pageController.durChapterIndex,
-                                pageIndex = pageController.durPageIndex,
-                                pageSize = pageController.curTextChapter?.pageSize ?: 1,
-                            )
-                        } else {
-                            (newBook.progress / 100.0).coerceIn(0.0, 1.0)
+            if (openedBookId >= 0) {
+                _appPreferences.value?.let { pref ->
+                    if (pref.lastBookId != openedBookId) {
+                        viewModelScope.launch {
+                            appPrefsUtil.updateAppPreferences(pref.copy(lastBookId = openedBookId))
                         }
-                        // 初始加载完成后立即检查TTS可用性
-                        _enableTts.value = !pageController.currentPage()?.text.isNullOrEmpty()
-
-                        if (isMdOrTxt) {
-                            // Bypass EPUB word-count pagination for .md/.txt so the progress scrubber is ready immediately
-                            _showProgressBar.value = true
-                        } else {
-                            _showProgressBar.value = newBook.wordCount > 0L
-                            if (newBook.wordCount == 0L) {
-                                loadChapterWords()
-                            }
-                        }
-
-                        val activeTts = pageController.ttsStateHolder.state.value
-                        if (activeTts.ttsPlayerStatus != TtsPlaybackStatus.IDLE && activeTts.bookId == newBook.id) {
-                            pageController.reattachActiveTtsSession()
-                            _ttsPlayStatus.value = activeTts.ttsPlayerStatus
-                            setTtsPanelStatus(TtsPlayerPanelStatus.PanelShowPlayer)
-                            activeTts.currentLocator?.let { syncedLoc ->
-                                viewModelScope.launchIO {
-                                    navigateTo(syncedLoc)
-                                }
-                            }
-                        }
-                    } else {
-                        // P0-2 修复：章节加载失败 → Error（原先无论成败都置 LOAD_CHAPTER_SUCCESS 导致白屏）
-                        Logger.e("MainReaderViewModel:bookload: chapter load failed")
-                        _uiState.value = BookReaderUiState.Error(
-                            context.getString(R.string.chapter_load_failed)
-                        )
                     }
                 }
             }
+
+            Logger.d("MainReaderViewModel:bookload:load active chapter first:${System.currentTimeMillis()}")
+            val initWatchdogJob = viewModelScope.launch {
+                delay(LOADING_TIMEOUT_MS)
+                if (_uiState.value is BookReaderUiState.Loading) {
+                    Logger.e("MainReadViewModel:bookload: init load watchdog timeout (${LOADING_TIMEOUT_MS}ms), force Error")
+                    _uiState.value = BookReaderUiState.Error(context.getString(R.string.chapter_load_failed))
+                }
+            }
+            stopAutoReadInternal()
+            pageControllerOwnerToken = pageController.resetBookActiveChapterFirst(
+                book = loadedBook,
+                chaptersCount = allChapters.size,
+            ) { success ->
+                initWatchdogJob.cancel()
+                if (success) {
+                    Logger.d("MainReadViewModel:bookload: LOAD_SUCCESS @ ${System.currentTimeMillis()}")
+                    _uiState.value = BookReaderUiState.LOAD_SUCCESS
+
+                    val isMdOrTxt = isMarkdownOrTextBook(loadedBook)
+                    _readProgression.value = if (isMdOrTxt && loadedBook.progress <= 0f) {
+                        computeMdTxtProgression(
+                            chapterIndex = pageController.durChapterIndex,
+                            pageIndex = pageController.durPageIndex,
+                            pageSize = pageController.curTextChapter?.pageSize ?: 1,
+                        )
+                    } else {
+                        (loadedBook.progress / 100.0).coerceIn(0.0, 1.0)
+                    }
+                    _enableTts.value = !pageController.currentPage()?.text.isNullOrEmpty()
+                    _showProgressBar.value = isMdOrTxt || loadedBook.wordCount > 0L
+
+                    pageController.curTextChapter?.let { loadedChapter ->
+                        BookOpenMemoryCache.put(
+                            book = loadedBook,
+                            chapters = allChapters,
+                            activeChapterIndex = pageController.durChapterIndex,
+                            activeTextChapter = loadedChapter,
+                            styleVersion = ChapterProvider.styleVersion.get(),
+                            layoutWidth = ChapterProvider.viewWidth,
+                            layoutHeight = ChapterProvider.viewHeight,
+                        )
+                    }
+
+                    viewModelScope.launchIO {
+                        pageController.loadAdjacentChaptersInBackground()
+                        pageController.loadUserOverlaysInBackground(loadedBook.id)
+                        kickOffBackgroundBookSetup(loadedBook, isMdOrTxt)
+                    }
+                } else {
+                    Logger.e("MainReadViewModel:bookload: chapter load failed")
+                    _uiState.value = BookReaderUiState.Error(
+                        context.getString(R.string.chapter_load_failed)
+                    )
+                }
+            }
+        }
         }
 
         viewModelScope.launch {
@@ -1835,6 +1927,42 @@ class MainReadViewModel @Inject constructor(
         viewModelScope.launch {
             VolumeEventBus.volumeDownEvents.collect {
                 onVolumeDown()
+            }
+        }
+    }
+
+    private suspend fun kickOffBackgroundBookSetup(book: Book, isMdOrTxt: Boolean) {
+        val bookId = book.id
+        runCatching {
+            val autoEditorial = ttsPreferencesUtil.ttsPreferencesFlow.firstOrNull()?.autoGenerateEditorialCovers ?: true
+            val generatedCover = if (autoEditorial) {
+                EditorialCoverGenerator.ensureCoverForBook(context, book)
+            } else {
+                book.coverImage
+            }
+            if (!generatedCover.isNullOrBlank() && generatedCover != book.coverImage) {
+                val updated = book.copy(coverImage = generatedCover)
+                runCatching { updateBookUseCase(updated) }
+                _displayCover.value = generatedCover
+                _book.value = updated
+            }
+        }
+        runCatching { restorePerBookVoiceMemory(bookId) }
+        runCatching { loadAnnotations(bookId) }
+        runCatching { loadNotes(bookId) }
+        runCatching { loadBookmarks(bookId) }
+        if (!isMdOrTxt && book.wordCount == 0L) {
+            loadChapterWords()
+        }
+        val activeTts = pageController.ttsStateHolder.state.value
+        if (activeTts.ttsPlayerStatus != TtsPlaybackStatus.IDLE && activeTts.bookId == bookId) {
+            pageController.reattachActiveTtsSession()
+            _ttsPlayStatus.value = activeTts.ttsPlayerStatus
+            setTtsPanelStatus(TtsPlayerPanelStatus.PanelShowPlayer)
+            activeTts.currentLocator?.let { syncedLoc ->
+                viewModelScope.launchIO {
+                    navigateTo(syncedLoc)
+                }
             }
         }
     }
@@ -4581,14 +4709,22 @@ class MainReadViewModel @Inject constructor(
         if (savedFallbackVoice == null && currentEngine == TTSEngineType.GEMINI &&
             geminiTtsCredentialStore.getApiKey().isBlank()
         ) {
-            val isOfflineDownloaded = activeBookId > 0L && currentPrefs != null &&
+            val altGeminiModel = GeminiTtsClient.alternateModelFor(currentPrefs?.geminiModel.orEmpty())
+            val isOfflineDownloaded = activeBookId > 0L && currentPrefs != null && (
                 offlineTtsDownloadManager.isChapterDownloaded(
                     bookId = activeBookId,
                     chapterIndex = activeChapterIdx,
                     engine = TTSEngineType.GEMINI.name,
                     voice = currentPrefs.geminiVoice,
                     model = currentPrefs.geminiModel,
-                )
+                ) || (altGeminiModel != null && offlineTtsDownloadManager.isChapterDownloaded(
+                    bookId = activeBookId,
+                    chapterIndex = activeChapterIdx,
+                    engine = TTSEngineType.GEMINI.name,
+                    voice = currentPrefs.geminiVoice,
+                    model = altGeminiModel,
+                ))
+            )
             if (!isOfflineDownloaded) {
                 _ttsPlayStatus.value = TtsPlaybackStatus.PAUSED
                 _ttsErrorBanner.value = TtsErrorBanner(
@@ -4815,9 +4951,9 @@ class MainReadViewModel @Inject constructor(
                 ttsPref?.geminiModel ?: TtsPreferences.DEFAULT_GEMINI_MODEL
             },
             geminiVoice = if (overrideSaved != null && ttsEngineType == TTSEngineType.GEMINI) {
-                overrideSaved.voice.ifBlank { TtsPreferences.DEFAULT_GEMINI_VOICE }
+                GeminiTtsClient.sanitizeCoreVoiceName(overrideSaved.voice)
             } else {
-                ttsPref?.geminiVoice ?: TtsPreferences.DEFAULT_GEMINI_VOICE
+                GeminiTtsClient.sanitizeCoreVoiceName(ttsPref?.geminiVoice)
             },
             geminiStylePrompt = ttsPref?.geminiStylePrompt.orEmpty(),
             edgeVoice = if (overrideSaved != null && ttsEngineType == TTSEngineType.EDGE_TTS) {
@@ -4827,13 +4963,18 @@ class MainReadViewModel @Inject constructor(
             },
             bookId = _book.value?.id ?: 0L,
             fallbackPolicy = ttsPref?.fallbackPolicy ?: TtsFallbackPolicy.AUTO_SWITCH_EDGE,
-            dualVoiceHindiDialogue = if (ttsEngineType == TTSEngineType.GEMINI) false else (ttsPref?.dualVoiceHindiDialogue ?: false),
+            dualVoiceHindiDialogue = if (overrideSaved != null && overrideSaved.voice.contains("_dv1_")) {
+                true
+            } else {
+                ttsPref?.dualVoiceHindiDialogue ?: false
+            },
             hindiDialogueVoice = ttsPref?.hindiDialogueVoice ?: TtsPreferences.DEFAULT_HINDI_VOICE,
             geminiApiKeys = geminiTtsCredentialStore.getApiKeys(),
             devanagariHinglishAudio = ttsPref?.devanagariHinglishAudio ?: true,
             customPronunciationsJson = ttsPref?.customPronunciationsJson.orEmpty(),
             audioPoolMaxMb = ttsPref?.audioPoolMaxMb ?: TtsPreferences.DEFAULT_AUDIO_POOL_MAX_MB,
             highlightSyncOffsetMs = kotlin.math.round((ttsPref?.highlightSyncOffsetSec ?: 0.0f) * 1000f).toLong(),
+            overrideVoiceKey = overrideSaved?.voice.orEmpty(),
         )
     }
 
@@ -4940,6 +5081,11 @@ class MainReadViewModel @Inject constructor(
     fun setSkipFootnotesInAudio(skip: Boolean) {
         com.wxn.reader.util.translation.BookTranslationManager.setSkipFootnotesInAudio(context, skip)
         _chapterTranslationState.update { it.copy(skipFootnotesInAudio = skip) }
+    }
+
+    fun setBilingualAudioMode(mode: com.wxn.reader.util.translation.BilingualAudioMode) {
+        com.wxn.reader.util.translation.BookTranslationManager.saveBilingualAudioMode(context, mode)
+        _chapterTranslationState.update { it.copy(bilingualAudioMode = mode) }
     }
 
     fun translateCurrentChapter(forceRefresh: Boolean = false) {
@@ -5071,8 +5217,17 @@ class MainReadViewModel @Inject constructor(
             return
         }
         val cached = st.cachedTranslation ?: return
-        val paragraphs = cached.translatedParagraphs
-        if (paragraphs.isEmpty()) return
+        val effectiveAudioMode = if (st.displayMode == com.wxn.reader.util.translation.TranslationDisplayMode.BILINGUAL) {
+            st.bilingualAudioMode
+        } else {
+            com.wxn.reader.util.translation.BilingualAudioMode.TRANSLATED_ONLY
+        }
+        if (effectiveAudioMode == com.wxn.reader.util.translation.BilingualAudioMode.TRANSLATED_ONLY &&
+            cached.translatedParagraphs.isEmpty()
+        ) return
+        if (effectiveAudioMode == com.wxn.reader.util.translation.BilingualAudioMode.ORIGINAL_ONLY &&
+            cached.originalParagraphs.isEmpty()
+        ) return
 
         pageController.stopTts()
         translatedAudioJob?.cancel()
@@ -5083,30 +5238,69 @@ class MainReadViewModel @Inject constructor(
             val speed = prefs?.speed ?: 1.0f
             _chapterTranslationState.update { it.copy(isPlayingTranslatedAudio = true, isSheetVisible = false) }
             _ttsPlayStatus.value = TtsPlaybackStatus.PLAYING
-            com.wxn.reader.util.translation.TranslatedAudioPlayer.speakParagraphs(
-                context = context,
-                paragraphs = paragraphs,
-                targetLang = cached.targetLang,
-                useGemini = useGemini,
-                geminiApiKeys = geminiKeys,
-                geminiModel = prefs?.geminiModel ?: TtsPreferences.DEFAULT_GEMINI_MODEL,
-                geminiVoice = prefs?.geminiVoice ?: TtsPreferences.DEFAULT_GEMINI_VOICE,
-                edgeVoice = prefs?.edgeVoice,
-                skipFootnotes = st.skipFootnotesInAudio,
-                speed = speed,
-                onStateChanged = { playing, status ->
-                    _chapterTranslationState.update {
-                        it.copy(
-                            isPlayingTranslatedAudio = playing,
-                            statusMessage = status,
-                        )
-                    }
-                    _ttsPlayStatus.value = if (playing) TtsPlaybackStatus.PLAYING else TtsPlaybackStatus.IDLE
-                    if (!playing && !status.isNullOrBlank()) {
-                        ToastUtil.show(status)
-                    }
-                },
-            )
+
+            val onState: (Boolean, String?) -> Unit = { playing, status ->
+                _chapterTranslationState.update {
+                    it.copy(
+                        isPlayingTranslatedAudio = playing,
+                        statusMessage = status,
+                    )
+                }
+                _ttsPlayStatus.value = if (playing) TtsPlaybackStatus.PLAYING else TtsPlaybackStatus.IDLE
+                if (!playing && !status.isNullOrBlank()) {
+                    ToastUtil.show(status)
+                }
+            }
+
+            when (effectiveAudioMode) {
+                com.wxn.reader.util.translation.BilingualAudioMode.BOTH -> {
+                    com.wxn.reader.util.translation.TranslatedAudioPlayer.speakBilingualBothParagraphs(
+                        context = context,
+                        originalParagraphs = cached.originalParagraphs,
+                        translatedParagraphs = cached.translatedParagraphs,
+                        sourceLang = cached.sourceLang,
+                        targetLang = cached.targetLang,
+                        useGemini = useGemini,
+                        geminiApiKeys = geminiKeys,
+                        geminiModel = prefs?.geminiModel ?: TtsPreferences.DEFAULT_GEMINI_MODEL,
+                        geminiVoice = prefs?.geminiVoice ?: TtsPreferences.DEFAULT_GEMINI_VOICE,
+                        edgeVoice = prefs?.edgeVoice,
+                        skipFootnotes = st.skipFootnotesInAudio,
+                        speed = speed,
+                        onStateChanged = onState,
+                    )
+                }
+                com.wxn.reader.util.translation.BilingualAudioMode.ORIGINAL_ONLY -> {
+                    com.wxn.reader.util.translation.TranslatedAudioPlayer.speakParagraphs(
+                        context = context,
+                        paragraphs = cached.originalParagraphs,
+                        targetLang = cached.sourceLang,
+                        useGemini = useGemini,
+                        geminiApiKeys = geminiKeys,
+                        geminiModel = prefs?.geminiModel ?: TtsPreferences.DEFAULT_GEMINI_MODEL,
+                        geminiVoice = prefs?.geminiVoice ?: TtsPreferences.DEFAULT_GEMINI_VOICE,
+                        edgeVoice = prefs?.edgeVoice,
+                        skipFootnotes = st.skipFootnotesInAudio,
+                        speed = speed,
+                        onStateChanged = onState,
+                    )
+                }
+                com.wxn.reader.util.translation.BilingualAudioMode.TRANSLATED_ONLY -> {
+                    com.wxn.reader.util.translation.TranslatedAudioPlayer.speakParagraphs(
+                        context = context,
+                        paragraphs = cached.translatedParagraphs,
+                        targetLang = cached.targetLang,
+                        useGemini = useGemini,
+                        geminiApiKeys = geminiKeys,
+                        geminiModel = prefs?.geminiModel ?: TtsPreferences.DEFAULT_GEMINI_MODEL,
+                        geminiVoice = prefs?.geminiVoice ?: TtsPreferences.DEFAULT_GEMINI_VOICE,
+                        edgeVoice = prefs?.edgeVoice,
+                        skipFootnotes = st.skipFootnotesInAudio,
+                        speed = speed,
+                        onStateChanged = onState,
+                    )
+                }
+            }
         }
     }
 
@@ -5220,8 +5414,8 @@ class MainReadViewModel @Inject constructor(
         }
     }
 
-    fun onReaderParagraphTappedForTts(chapterIndex: Int, paragraphIndex: Int): Boolean {
-        return pageController.onTapParagraphForTts(chapterIndex, paragraphIndex)
+    fun onReaderParagraphTappedForTts(chapterIndex: Int, paragraphIndex: Int, charOffset: Int = -1): Boolean {
+        return pageController.onTapParagraphForTts(chapterIndex, paragraphIndex, charOffset)
     }
 
     fun updateTtsFallbackPolicy(policy: TtsFallbackPolicy) {
@@ -5940,6 +6134,8 @@ class MainReadViewModel @Inject constructor(
                 // Clear old parser & cached file entries so reload reads fresh content even if byte length matches.
                 runCatching { BookHelper.closeBook(context, currentBook, textParser) }
                 BookCacheManager.getInstance()?.invalidateByUri(currentBook.filePath)
+                BookMemoryCache.invalidate(currentBook.id)
+                BookOpenMemoryCache.invalidate(currentBook.id)
 
                 val reparsed = runCatching {
                     BookHelper.getChapters(context, currentBook.id, currentBook.filePath, textParser)

@@ -116,6 +116,18 @@ class PageView : FrameLayout, IDataSource, PageCallback {
         return retVal
     }
 
+    override fun turnToNextPage(animated: Boolean): Boolean {
+        if (isScroll) return false
+        val hasNext = pageFactory?.hasNext() == true
+        if (!hasNext) return false
+        if (animated && pageDelegate != null) {
+            pageDelegate?.nextPageByAnim(animationSpeed)
+        } else {
+            pageFactory?.moveToNext(true)
+        }
+        return true
+    }
+
     override fun moveToNextPage() {
         pageDelegate?.nextPageByAnim(animationSpeed)
     }
@@ -719,7 +731,7 @@ class PageView : FrameLayout, IDataSource, PageCallback {
                 lastTtsTapTimeMs = 0L
                 lastTtsTapChapter = -1
                 lastTtsTapParagraph = -1
-                if (dataProvider?.onTapParagraphForTts(curPage.chapterIndex, clickLine.paragraphIndex) == true) {
+                if (dataProvider?.onTapParagraphForTts(curPage.chapterIndex, clickLine.paragraphIndex, clickLine.charStartOffset) == true) {
                     return true
                 }
             } else {

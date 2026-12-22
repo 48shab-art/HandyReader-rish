@@ -4,6 +4,7 @@ import android.content.Intent
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.os.SystemClock
 import android.view.KeyEvent
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
@@ -30,6 +31,7 @@ import com.wxn.bookread.ui.RenderResources
 import com.wxn.reader.data.source.local.AnalysisPrefUtil
 import com.wxn.reader.data.source.local.AppPreferencesUtil
 import com.wxn.reader.data.source.local.ExternalIntentBridge
+import com.wxn.reader.domain.repository.BooksRepository
 import com.wxn.reader.events.VolumeEventBus
 import com.wxn.reader.navigation.LocalNavController
 import com.wxn.reader.navigation.PurchaseHelperController
@@ -44,6 +46,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.firstOrNull
 import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 import javax.inject.Inject
 
 
@@ -70,9 +73,16 @@ class MainActivity : BaseActivity() {
     @Inject
     lateinit var ttsStateHolder: TtsStateHolder
 
+    @Inject
+    lateinit var booksRepository: BooksRepository
+
+    @Volatile
+    private var firstRoomEmissionComplete = false
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         val splashScreen = installSplashScreen()
+        val splashStartMs = SystemClock.elapsedRealtime()
         enableEdgeToEdge()
         @Suppress("DEPRECATION")
         window.statusBarColor = android.graphics.Color.TRANSPARENT
@@ -83,8 +93,16 @@ class MainActivity : BaseActivity() {
             window.isNavigationBarContrastEnforced = false
         }
 
+        lifecycleScope.launch(Dispatchers.IO) {
+            withTimeoutOrNull(800L) {
+                runCatching { booksRepository.getRecentlyReadBooks(1).firstOrNull() }
+            }
+            firstRoomEmissionComplete = true
+        }
+
         splashScreen.setKeepOnScreenCondition {
-            viewModel.isLoading.value
+            val timedOut = SystemClock.elapsedRealtime() - splashStartMs >= 800L
+            !timedOut && (viewModel.isLoading.value || !firstRoomEmissionComplete)
         }
 
         val purchaseHelper = PurchaseHelper(this)

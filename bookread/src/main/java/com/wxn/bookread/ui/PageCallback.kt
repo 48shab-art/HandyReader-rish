@@ -22,4 +22,6 @@ interface PageCallback  : PageChangeCallback{
     fun getSelectedText() : String
 
     fun clearBitmapCache()
+
+    fun turnToNextPage(animated: Boolean = true): Boolean = false
 }

@@ -78,7 +78,9 @@ class TtsStateHolder @Inject constructor(
                         engineModel = preferences.selectedTTSModel.orEmpty(),
                         modelSpeaker = preferences.selectedSpeaker,
                         geminiModel = preferences.geminiModel,
-                        activeGeminiModel = if (!current.ttsPlayerStatus.isPlaying) {
+                        activeGeminiModel = if (preferences.geminiModel != current.geminiModel ||
+                            current.ttsPlayerStatus == TtsPlaybackStatus.IDLE
+                        ) {
                             preferences.geminiModel
                         } else {
                             current.activeGeminiModel
@@ -154,6 +156,7 @@ class TtsStateHolder @Inject constructor(
             it.copy(
                 ttsPlayerStatus = TtsPlaybackStatus.IDLE,
                 activeEngineType = it.engineType,
+                activeGeminiModel = it.geminiModel,
                 currentLocator = null,
                 currentSentenceIndex = 0,
                 speakingSentences = emptyList(),

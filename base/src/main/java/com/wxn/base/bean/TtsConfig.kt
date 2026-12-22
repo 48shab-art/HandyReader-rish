@@ -56,6 +56,7 @@ data class TtsConfig(
     val customPronunciationsJson: String = "",
     val audioPoolMaxMb: Int = 500,
     val highlightSyncOffsetMs: Long = 0L,
+    val overrideVoiceKey: String = "",
 ) : Parcelable {
     companion object {
         const val DEFAULT_GEMINI_STYLE_PROMPT =

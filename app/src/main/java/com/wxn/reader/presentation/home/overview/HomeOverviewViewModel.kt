@@ -12,11 +12,15 @@ import com.wxn.reader.domain.use_case.home.GetRecentBooksUseCase
 import com.wxn.reader.presentation.statistics.components.rollingHeatmapStart
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.onEach
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import javax.inject.Inject
@@ -36,19 +40,44 @@ class HomeOverviewViewModel @Inject constructor(
     /** 供热力图组件作为单一数据源锚点使用(与下方 SQL 查询同源)。 */
     val heatmapWindowStart: Long get() = heatmapStartMillis
 
+    private val _isInitialLoading = MutableStateFlow(true)
+    val isInitialLoading: StateFlow<Boolean> = _isInitialLoading.asStateFlow()
+
+    @Volatile
+    private var heroLoaded = false
+
+    @Volatile
+    private var recentLoaded = false
+
+    init {
+        viewModelScope.launch {
+            delay(800L)
+            _isInitialLoading.value = false
+        }
+    }
+
+    private fun markInitialSectionLoaded(isHero: Boolean) {
+        if (isHero) heroLoaded = true else recentLoaded = true
+        if (heroLoaded && recentLoaded) {
+            _isInitialLoading.value = false
+        }
+    }
+
     @OptIn(ExperimentalCoroutinesApi::class)
     val heroBook: StateFlow<Book?> = appPreferencesUtil.appPrefsFlow
         .map { it.lastBookId }
         .distinctUntilChanged()
         .flatMapLatest { lastBookId -> getHeroBookUseCase(lastBookId) }
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), null)
+        .onEach { markInitialSectionLoaded(isHero = true) }
+        .stateIn(viewModelScope, SharingStarted.Eagerly, null)
 
     @OptIn(ExperimentalCoroutinesApi::class)
     val recentBooks: StateFlow<List<Book>> = appPreferencesUtil.appPrefsFlow
         .map { it.recentBooksToggle }
         .distinctUntilChanged()
         .flatMapLatest { toggle -> getRecentBooksUseCase(toggle, limit = 30) }
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+        .onEach { markInitialSectionLoaded(isHero = false) }
+        .stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
 
     @OptIn(ExperimentalCoroutinesApi::class)
     val recentToggle: StateFlow<RecentToggle> = appPreferencesUtil.appPrefsFlow

@@ -87,11 +87,138 @@ object GeminiTtsClient {
         bucketDailyCapWindow.clear()
     }
 
+    data class StructuredSpeechTurn(
+        val speaker: String,
+        val text: String,
+    )
+
+    sealed class ResolvedVoice {
+        data class Prebuilt(val voiceName: String) : ResolvedVoice()
+        data class ExtendedVoiceId(val voiceId: String) : ResolvedVoice()
+    }
+
+    private val corePrebuiltVoicesByLower: Map<String, String> = listOf(
+        "Zephyr", "Puck", "Charon", "Kore", "Fenrir", "Leda", "Orus", "Aoede",
+        "Callirrhoe", "Autonoe", "Enceladus", "Iapetus", "Umbriel", "Algieba",
+        "Despina", "Erinome", "Algenib", "Rasalgethi", "Laomedeia", "Achernar",
+        "Alnilam", "Schedar", "Gacrux", "Pulcherrima", "Achird", "Zubenelgenubi",
+        "Vindemiatrix", "Sadachbia", "Sadaltager", "Sulafat",
+    ).associateBy { it.lowercase() }
+
+    private val extendedVoiceIdRegex = Regex("^voice_[A-Za-z0-9_-]+$")
+
+    /**
+     * Sanitizes any incoming voice identifier so formatted UI labels, Edge/System IDs,
+     * cache hash tags, or extended `voice_...` IDs never leak into `prebuiltVoiceConfig.voiceName`.
+     */
+    fun resolveVoice(rawVoice: String?, fallbackCoreVoice: String = "Kore"): ResolvedVoice {
+        val safeFallback = sanitizeCoreVoiceNameOrDefault(fallbackCoreVoice, "Kore")
+        var cleaned = rawVoice?.trim().orEmpty()
+        if (cleaned.isEmpty()) return ResolvedVoice.Prebuilt(safeFallback)
+
+        if (cleaned.startsWith("GEMINI:", ignoreCase = true)) {
+            cleaned = cleaned.substringAfter(":").trim()
+        }
+        if (cleaned.contains('/')) {
+            cleaned = cleaned.substringAfterLast('/').trim()
+        }
+
+        if (extendedVoiceIdRegex.matches(cleaned)) {
+            return ResolvedVoice.ExtendedVoiceId(cleaned)
+        }
+
+        // Ignore Edge / System / Sherpa identifiers explicitly
+        if (cleaned.endsWith("Neural", ignoreCase = true) ||
+            cleaned.equals("System", ignoreCase = true) ||
+            cleaned.equals("default", ignoreCase = true) ||
+            cleaned.startsWith("spk", ignoreCase = true)
+        ) {
+            return ResolvedVoice.Prebuilt(safeFallback)
+        }
+
+        // Strip UI display suffixes like "Kore (Warm & steady)" or "Kore · Warm"
+        val baseToken = cleaned
+            .substringBefore(" (")
+            .substringBefore(" ·")
+            .substringBefore(" —")
+            .substringBefore(" - ")
+            .trim()
+
+        corePrebuiltVoicesByLower[baseToken.lowercase()]?.let { canonical ->
+            return ResolvedVoice.Prebuilt(canonical)
+        }
+
+        // Strip cache style/dual-voice suffix like "Kore_a1b2c3"
+        val beforeUnderscore = baseToken.substringBefore('_').trim()
+        corePrebuiltVoicesByLower[beforeUnderscore.lowercase()]?.let { canonical ->
+            return ResolvedVoice.Prebuilt(canonical)
+        }
+
+        // Handle compound voice names ending in a core voice (e.g. "en-US-Chirp3-HD-Kore")
+        val afterLastDash = baseToken.substringAfterLast('-').trim()
+        corePrebuiltVoicesByLower[afterLastDash.lowercase()]?.let { canonical ->
+            return ResolvedVoice.Prebuilt(canonical)
+        }
+
+        return ResolvedVoice.Prebuilt(safeFallback)
+    }
+
+    fun sanitizeCoreVoiceName(rawVoice: String?, fallback: String = "Kore"): String {
+        val safeFallback = sanitizeCoreVoiceNameOrDefault(fallback, "Kore")
+        return when (val resolved = resolveVoice(rawVoice, safeFallback)) {
+            is ResolvedVoice.Prebuilt -> resolved.voiceName
+            is ResolvedVoice.ExtendedVoiceId -> safeFallback
+        }
+    }
+
+    private fun sanitizeCoreVoiceNameOrDefault(raw: String?, defaultVoice: String): String {
+        val token = raw?.trim()?.substringBefore(" (")?.substringBefore(" ·")?.substringBefore('_').orEmpty()
+        return corePrebuiltVoicesByLower[token.lowercase()] ?: defaultVoice
+    }
+
+    fun buildVoiceConfigJson(rawVoice: String?, fallbackCoreVoice: String = "Kore"): JSONObject {
+        return JSONObject().apply {
+            when (val resolved = resolveVoice(rawVoice, fallbackCoreVoice)) {
+                is ResolvedVoice.Prebuilt -> {
+                    put(
+                        "prebuiltVoiceConfig",
+                        JSONObject().apply {
+                            put("voiceName", resolved.voiceName)
+                        },
+                    )
+                }
+                is ResolvedVoice.ExtendedVoiceId -> {
+                    put("voice", resolved.voiceId)
+                }
+            }
+        }
+    }
+
+    private fun lockSingleGenderStyle(baseStyle: String, rawVoice: String): String {
+        val trimmed = baseStyle.trim()
+        val coreName = sanitizeCoreVoiceName(rawVoice)
+        val gender = TtsVoiceCatalog.findGeminiVoice(coreName).gender
+        val lockDirective = when {
+            gender.equals("Female", ignoreCase = true) ->
+                "Keep one steady female narrator voice throughout; do not switch speaker gender."
+            gender.equals("Male", ignoreCase = true) ->
+                "Keep one steady male narrator voice throughout; do not switch speaker gender."
+            else ->
+                "Keep one consistent single narrator voice throughout; do not switch speaker gender."
+        }
+        return when {
+            trimmed.isEmpty() -> lockDirective
+            trimmed.contains("do not switch speaker gender", ignoreCase = true) -> trimmed
+            else -> "$trimmed $lockDirective"
+        }
+    }
+
     fun shortModelLabel(model: String): String {
-        return when (model.trim()) {
-            MODEL_FLASH -> "Gemini Flash"
-            MODEL_FLASH_LITE -> "Gemini Flash-Lite"
-            else -> model.ifBlank { "Gemini Flash-Lite" }
+        val trimmed = model.trim()
+        return when {
+            trimmed == MODEL_FLASH_LITE || trimmed.contains("lite", ignoreCase = true) -> "Gemini Flash-Lite"
+            trimmed == MODEL_FLASH || trimmed.contains("flash", ignoreCase = true) -> "Gemini Flash"
+            else -> trimmed.ifBlank { "Gemini Flash-Lite" }
         }
     }
 
@@ -135,6 +262,7 @@ object GeminiTtsClient {
         stylePrompt: String,
         alternateModel: Boolean = true,
         speakerVoices: Map<String, String>? = null,
+        turns: List<StructuredSpeechTurn>? = null,
         onStatus: ((String) -> Unit)? = null,
     ): PcmAudio {
         return synthesizeWithRotationDetailed(
@@ -145,6 +273,7 @@ object GeminiTtsClient {
             stylePrompt = stylePrompt,
             alternateModel = alternateModel,
             speakerVoices = speakerVoices,
+            turns = turns,
             onStatus = onStatus,
         ).audio
     }
@@ -157,6 +286,7 @@ object GeminiTtsClient {
         stylePrompt: String,
         alternateModel: Boolean = true,
         speakerVoices: Map<String, String>? = null,
+        turns: List<StructuredSpeechTurn>? = null,
         onStatus: ((String) -> Unit)? = null,
     ): GeminiSynthesisResult {
         val cleanedKeys = apiKeys.map { it.trim() }.filter { it.isNotEmpty() }.distinct()
@@ -230,6 +360,7 @@ object GeminiTtsClient {
                     voice = voice,
                     stylePrompt = stylePrompt,
                     speakerVoices = speakerVoices,
+                    turns = turns,
                 )
                 bucketCooldownUntilMs.remove(bucket)
                 quotaListener?.onKeySuccess(candidateKey, candidateModel)
@@ -294,6 +425,7 @@ object GeminiTtsClient {
         voice: String,
         stylePrompt: String,
         speakerVoices: Map<String, String>? = null,
+        turns: List<StructuredSpeechTurn>? = null,
     ): PcmAudio {
         val trimmedKey = apiKey.trim()
         if (trimmedKey.isEmpty()) {
@@ -304,7 +436,7 @@ object GeminiTtsClient {
         }
 
         val cleanText = text.trim()
-        if (cleanText.isEmpty()) {
+        if (cleanText.isEmpty() && turns.isNullOrEmpty()) {
             throw TtsSynthesisException("Nothing to speak in this paragraph.")
         }
 
@@ -318,6 +450,7 @@ object GeminiTtsClient {
             voice = safeVoice,
             stylePrompt = effectiveStyle,
             speakerVoices = speakerVoices,
+            turns = turns,
         )
 
         val request = Request.Builder()
@@ -453,22 +586,52 @@ object GeminiTtsClient {
         voice: String,
         stylePrompt: String,
         speakerVoices: Map<String, String>? = null,
+        turns: List<StructuredSpeechTurn>? = null,
     ): JSONObject {
-        val part = JSONObject().apply {
-            put("text", text)
-            if (stylePrompt.isNotBlank()) {
-                put(
-                    "speech_metadata",
+        val validTurns = turns.orEmpty().filter { it.text.isNotBlank() && it.speaker.isNotBlank() }
+        val distinctTurnSpeakers = validTurns.map { it.speaker }.distinct()
+        val useMultiSpeaker = !speakerVoices.isNullOrEmpty() &&
+            speakerVoices.size >= 2 &&
+            distinctTurnSpeakers.size >= 2
+
+        val partsArray = JSONArray()
+        if (useMultiSpeaker) {
+            for (turn in validTurns) {
+                partsArray.put(
                     JSONObject().apply {
-                        put("style", stylePrompt)
+                        put("text", turn.text.trim())
+                        put(
+                            "speech_metadata",
+                            JSONObject().apply {
+                                put("speaker", turn.speaker)
+                                if (stylePrompt.isNotBlank()) {
+                                    put("style", stylePrompt)
+                                }
+                            },
+                        )
                     },
                 )
             }
+        } else {
+            val singleStyle = lockSingleGenderStyle(stylePrompt, voice)
+            partsArray.put(
+                JSONObject().apply {
+                    put("text", text)
+                    if (singleStyle.isNotBlank()) {
+                        put(
+                            "speech_metadata",
+                            JSONObject().apply {
+                                put("style", singleStyle)
+                            },
+                        )
+                    }
+                },
+            )
         }
 
         val content = JSONObject().apply {
             put("role", "user")
-            put("parts", JSONArray().put(part))
+            put("parts", partsArray)
         }
 
         val generationConfig = JSONObject().apply {
@@ -476,9 +639,10 @@ object GeminiTtsClient {
             put(
                 "speechConfig",
                 JSONObject().apply {
-                    if (!speakerVoices.isNullOrEmpty()) {
+                    if (useMultiSpeaker && speakerVoices != null) {
                         val speakerConfigs = JSONArray()
                         for ((speakerName, speakerVoiceName) in speakerVoices) {
+                            val coreVoice = sanitizeCoreVoiceName(speakerVoiceName)
                             speakerConfigs.put(
                                 JSONObject().apply {
                                     put("speaker", speakerName)
@@ -488,7 +652,7 @@ object GeminiTtsClient {
                                             put(
                                                 "prebuiltVoiceConfig",
                                                 JSONObject().apply {
-                                                    put("voiceName", speakerVoiceName)
+                                                    put("voiceName", coreVoice)
                                                 },
                                             )
                                         },
@@ -503,17 +667,7 @@ object GeminiTtsClient {
                             },
                         )
                     } else {
-                        put(
-                            "voiceConfig",
-                            JSONObject().apply {
-                                put(
-                                    "prebuiltVoiceConfig",
-                                    JSONObject().apply {
-                                        put("voiceName", voice)
-                                    },
-                                )
-                            },
-                        )
+                        put("voiceConfig", buildVoiceConfigJson(voice))
                     }
                 },
             )

@@ -5,6 +5,7 @@ import com.wxn.base.bean.BookChapter
 import com.wxn.base.bean.ReaderText
 import com.wxn.base.util.Logger
 import com.wxn.bookparser.TextParser
+import com.wxn.bookparser.domain.file.BookMemoryCache
 import com.wxn.bookparser.domain.file.CachedFile
 import com.wxn.bookparser.parser.epub.EpubTextParser
 import com.wxn.bookparser.parser.html.HtmlTextParser
@@ -52,6 +53,10 @@ class TextParserImpl @Inject constructor(
      * 解析得到章节列表
      */
     override suspend fun parseChapterInfo(bookId: Long, cachedFile: CachedFile): List<BookChapter> {
+        val cacheKeyPath = cachedFile.uri.toString()
+        BookMemoryCache.getChapters(bookId, cacheKeyPath)?.let { cached ->
+            return cached
+        }
         if (!cachedFile.canAccess()) {
             Log.e(TEXT_PARSER, "File does not exist or no read access is granted.")
             return emptyList()
@@ -60,7 +65,7 @@ class TextParserImpl @Inject constructor(
         val fileFormat = cachedFile.extension
         Logger.d("TextParserImpl:parse:fileFormat=$fileFormat")
         return withContext(Dispatchers.IO) {
-            when (fileFormat) {
+            val parsed = when (fileFormat) {
                 "pdf" -> {
                     pdfTextParser.parseChapterInfo(bookId, cachedFile)
                 }
@@ -94,6 +99,10 @@ class TextParserImpl @Inject constructor(
                     emptyList()
                 }
             }
+            if (parsed.isNotEmpty()) {
+                BookMemoryCache.putChapters(bookId, cacheKeyPath, parsed)
+            }
+            parsed
         }
     }
 
@@ -101,6 +110,10 @@ class TextParserImpl @Inject constructor(
      * 解析得到给定章节数据
      */
     override suspend fun parsedChapterData(bookId: Long, cachedFile: CachedFile, chapter: BookChapter): List<ReaderText> {
+        val cacheKeyPath = cachedFile.uri.toString()
+        BookMemoryCache.getActiveChapterData(bookId, chapter.chapterIndex, cacheKeyPath)?.let { cached ->
+            return cached
+        }
         if (!cachedFile.canAccess()) {
             Log.e(TEXT_PARSER, "File does not exist or no read access is granted.")
             return emptyList()
@@ -109,7 +122,7 @@ class TextParserImpl @Inject constructor(
         val fileFormat = cachedFile.extension
         Logger.d("TextParserImpl:parse:fileFormat=$fileFormat")
         return withContext(Dispatchers.IO) {
-            when (fileFormat) {
+            val parsed = when (fileFormat) {
                 "pdf" -> {
                     pdfTextParser.parsedChapterData(bookId, cachedFile, chapter)
                 }
@@ -147,6 +160,10 @@ class TextParserImpl @Inject constructor(
                     emptyList()
                 }
             }
+            if (parsed.isNotEmpty()) {
+                BookMemoryCache.putActiveChapterData(bookId, cacheKeyPath, chapter.chapterIndex, parsed)
+            }
+            parsed
         }
     }
 

@@ -47,6 +47,7 @@ fun HeroReadingCard(
     onOpenBook: (Book) -> Unit,
     onImportClick: () -> Unit,
     modifier: Modifier = Modifier,
+    isLoading: Boolean = false,
 ) {
     Card(
         elevation = CardDefaults.cardElevation(defaultElevation = 2.dp),
@@ -60,10 +61,14 @@ fun HeroReadingCard(
             .fillMaxWidth()
             .padding(horizontal = 16.dp),
     ) {
-        if (book == null) {
-            HeroEmptyState(onImportClick = onImportClick)
-        } else {
-            HeroContent(book = book, onOpenBook = onOpenBook)
+        when {
+            book != null -> HeroContent(book = book, onOpenBook = onOpenBook)
+            isLoading -> Spacer(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(190.dp)
+            )
+            else -> HeroEmptyState(onImportClick = onImportClick)
         }
     }
 }

@@ -25,7 +25,7 @@ interface ITtsService {
 
     fun seekToSentence(context: Context, sentenceIndex: Int)
 
-    fun seekToParagraph(context: Context, paragraphIndex: Int)
+    fun seekToParagraph(context: Context, paragraphIndex: Int, charOffset: Int = -1)
 
     fun seekToProgress(context: Context, progress: Float)
 
@@ -79,7 +79,7 @@ interface ITtsNavigator {
 
     fun seekToSentence(sentenceIndex: Int): Boolean
 
-    fun seekToParagraph(paragraphIndex: Int): Boolean
+    fun seekToParagraph(paragraphIndex: Int, charOffset: Int = -1): Boolean
 
     fun seekToProgress(progress: Float): Boolean
 

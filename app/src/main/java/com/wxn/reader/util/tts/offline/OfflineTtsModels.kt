@@ -78,6 +78,8 @@ data class ManifestSentenceTiming(
     val paragraphIndex: Int,
     val startMs: Long,
     val endMs: Long,
+    val startTextOffset: Int = 0,
+    val endTextOffset: Int = -1,
 )
 
 data class ManifestChunk(
@@ -124,6 +126,7 @@ data class OfflineChapterManifest(
     val paragraphMappings: List<ManifestParagraphMapping>,
     val pinned: Boolean = true,
     val totalChunksInChapter: Int = chunks.size,
+    val pcmPolished: Boolean = false,
 ) {
     fun toJsonString(): String {
         val chunkArray = JSONArray()
@@ -165,6 +168,12 @@ data class OfflineChapterManifest(
                                     put("paragraphIndex", st.paragraphIndex)
                                     put("startMs", st.startMs)
                                     put("endMs", st.endMs)
+                                    if (st.startTextOffset > 0) {
+                                        put("startTextOffset", st.startTextOffset)
+                                    }
+                                    if (st.endTextOffset >= 0) {
+                                        put("endTextOffset", st.endTextOffset)
+                                    }
                                 }
                             )
                         }
@@ -206,6 +215,9 @@ data class OfflineChapterManifest(
             put("createdAtMs", createdAtMs)
             put("pinned", pinned)
             put("totalChunksInChapter", totalChunksInChapter)
+            if (pcmPolished) {
+                put("pcmPolished", true)
+            }
             put("chunks", chunkArray)
             put("paragraphMappings", paraArray)
         }.toString(2)
@@ -241,6 +253,8 @@ data class OfflineChapterManifest(
                                 paragraphIndex = sObj?.optInt("paragraphIndex", 0) ?: 0,
                                 startMs = sObj?.optLong("startMs", 0L) ?: 0L,
                                 endMs = sObj?.optLong("endMs", 0L) ?: 0L,
+                                startTextOffset = sObj?.optInt("startTextOffset", 0) ?: 0,
+                                endTextOffset = sObj?.optInt("endTextOffset", -1) ?: -1,
                             )
                         }
                     } else {
@@ -300,6 +314,7 @@ data class OfflineChapterManifest(
                     paragraphMappings = paras,
                     pinned = root.optBoolean("pinned", true),
                     totalChunksInChapter = root.optInt("totalChunksInChapter", chunks.size),
+                    pcmPolished = root.optBoolean("pcmPolished", false),
                 )
             }.getOrNull()
         }

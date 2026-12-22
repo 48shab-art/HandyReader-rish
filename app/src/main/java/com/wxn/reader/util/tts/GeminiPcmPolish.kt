@@ -240,6 +240,11 @@ object GeminiPcmPolish {
         return if (x >= 0f) compressed else -compressed
     }
 
+    fun ensurePolished(audio: PcmAudio, alreadyPolished: Boolean): PcmAudio {
+        if (!alreadyPolished) return polish(audio)
+        return applyEdgeFades(audio, fadeMs = FADE_MS)
+    }
+
     /**
      * Applies ~15ms cosine fade-in and fade-out ramps on an arbitrary 16-bit PCM clip
      * (used for voice preview slicing).

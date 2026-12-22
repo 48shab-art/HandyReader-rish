@@ -19,6 +19,7 @@ import javax.inject.Singleton
 data class CachedChunkAudio(
     val audio: PcmAudio,
     val boundaries: List<EdgeBoundary>,
+    val pcmPolished: Boolean = false,
 )
 
 /**
@@ -69,16 +70,18 @@ class TtsChunkCache @Inject constructor(
         if (!wavFile.exists() || wavFile.length() <= 44L) return null
 
         // If a contentHash is supplied on an unpinned live chunk, ensure it matches the same text slice
+        val manifestFile = File(dir, MANIFEST_FILE_NAME)
+        val manifest = if (manifestFile.exists()) {
+            runCatching {
+                OfflineChapterManifest.fromJsonString(manifestFile.readText(Charsets.UTF_8))
+            }.getOrNull()
+        } else {
+            null
+        }
         if (key.contentHash.isNotEmpty()) {
-            val manifestFile = File(dir, MANIFEST_FILE_NAME)
-            if (manifestFile.exists()) {
-                val manifest = runCatching {
-                    OfflineChapterManifest.fromJsonString(manifestFile.readText(Charsets.UTF_8))
-                }.getOrNull()
-                val mc = manifest?.chunks?.firstOrNull { it.chunkIndex == key.chunkIndex }
-                if (mc != null && mc.contentHash.isNotEmpty() && mc.contentHash != key.contentHash) {
-                    return null
-                }
+            val mc = manifest?.chunks?.firstOrNull { it.chunkIndex == key.chunkIndex }
+            if (mc != null && mc.contentHash.isNotEmpty() && mc.contentHash != key.contentHash) {
+                return null
             }
         }
 
@@ -89,7 +92,11 @@ class TtsChunkCache @Inject constructor(
             wavFile.setLastModified(now)
             if (metaFile.exists()) metaFile.setLastModified(now)
             dir.setLastModified(now)
-            CachedChunkAudio(audio = audio, boundaries = boundaries)
+            CachedChunkAudio(
+                audio = audio,
+                boundaries = boundaries,
+                pcmPolished = manifest?.pcmPolished ?: false,
+            )
         } catch (t: Throwable) {
             Logger.w("TtsChunkCache: failed reading chunk ${key.chunkIndex}: ${t.message}")
             null
@@ -115,6 +122,7 @@ class TtsChunkCache @Inject constructor(
         chunk: SpeakChunk? = null,
         totalChunksInChapter: Int = 0,
         maxUnpinnedBytes: Long = DEFAULT_MAX_UNPINNED_BYTES,
+        pcmPolished: Boolean = (key.engine == TTSEngineType.GEMINI.name),
     ) {
         if (audio.pcmBytes.isEmpty()) return
         synchronized(ioLock) {
@@ -151,6 +159,7 @@ class TtsChunkCache @Inject constructor(
                     boundaries = boundaries,
                     chunk = chunk,
                     totalChunksInChapter = totalChunksInChapter,
+                    pcmPolished = pcmPolished,
                 )
 
                 if (maxUnpinnedBytes > 0L) {
@@ -186,6 +195,7 @@ class TtsChunkCache @Inject constructor(
         boundaries: List<EdgeBoundary>,
         chunk: SpeakChunk?,
         totalChunksInChapter: Int,
+        pcmPolished: Boolean,
     ) {
         val manifestFile = File(dir, MANIFEST_FILE_NAME)
         val existing = if (manifestFile.exists()) {
@@ -209,6 +219,8 @@ class TtsChunkCache @Inject constructor(
                     paragraphIndex = it.paragraphIndex,
                     startMs = it.startMs,
                     endMs = it.endMs,
+                    startTextOffset = it.locator.startTextOffset,
+                    endTextOffset = it.locator.endTextOffset,
                 )
             }
         } else {
@@ -267,6 +279,7 @@ class TtsChunkCache @Inject constructor(
             paragraphMappings = existing?.paragraphMappings.orEmpty(),
             pinned = existing?.pinned ?: false,
             totalChunksInChapter = resolvedTotalChunks,
+            pcmPolished = pcmPolished || (existing?.pcmPolished == true) || (key.engine == TTSEngineType.GEMINI.name),
         )
         val tmpManifest = File(dir, "$MANIFEST_FILE_NAME.tmp")
         tmpManifest.writeText(updatedManifest.toJsonString(), Charsets.UTF_8)

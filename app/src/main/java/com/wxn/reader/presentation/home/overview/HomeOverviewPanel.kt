@@ -44,6 +44,7 @@ fun HomeOverviewPanel(
     val recentBooks by viewModel.recentBooks.collectAsStateWithLifecycle()
     val recentToggle by viewModel.recentToggle.collectAsStateWithLifecycle()
     val heatmapData by viewModel.heatmapData.collectAsStateWithLifecycle()
+    val isInitialLoading by viewModel.isInitialLoading.collectAsStateWithLifecycle()
     val layoutDirection = LocalLayoutDirection.current
     val navBarBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
     val statusBarTop = WindowInsets.statusBars.union(WindowInsets.displayCutout)
@@ -66,6 +67,7 @@ fun HomeOverviewPanel(
             item {
                 HeroReadingCard(
                     book = heroBook,
+                    isLoading = isInitialLoading,
                     onOpenBook = onOpenBook,
                     onImportClick = onImportClick,
                 )
@@ -74,6 +76,7 @@ fun HomeOverviewPanel(
             item {
                 RecentBooksSection(
                     books = recentBooks,
+                    isLoading = isInitialLoading,
                     currentToggle = recentToggle,
                     onToggleSelected = viewModel::updateRecentToggle,
                     onOpenBook = onOpenBook,

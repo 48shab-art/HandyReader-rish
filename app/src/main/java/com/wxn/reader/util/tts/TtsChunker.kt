@@ -50,6 +50,10 @@ object TtsChunker {
     const val TARGET_MIN_CHUNK_CHARS = 1200
     const val TARGET_MAX_CHUNK_CHARS = 1800
 
+    const val SUB_BLOCK_MIN_CHARS = 180
+    const val SUB_BLOCK_TARGET_CHARS = 220
+    const val SUB_BLOCK_MAX_CHARS = 260
+
     const val GEMINI_PROBE_MIN_WORDS = 75
     const val GEMINI_PROBE_MAX_WORDS = 100
     const val GEMINI_TARGET_MIN_CHUNK_CHARS = 2800
@@ -299,64 +303,135 @@ object TtsChunker {
     ): SpeakChunk? {
         if (items.isEmpty()) return null
         val sb = StringBuilder(items.sumOf { it.trimmedText.length + 2 })
-        val segments = ArrayList<ChunkSegment>(items.size)
-        var currentSegPara = -1
-        var currentSegFirstSentenceIdx = -1
-        var currentSegCharStart = 0
-        var currentSegFirstLocator: Locator? = null
-        var currentSegEndOffset = 0
+        val segments = ArrayList<ChunkSegment>(items.size * 2)
 
-        fun finishParagraphSegment(charEnd: Int) {
-            val firstLoc = currentSegFirstLocator ?: return
-            val alignedStart = if (currentSegFirstSentenceIdx >= 0 &&
-                items.any {
-                    it.sentence.locator.startParagraphIndex == currentSegPara &&
-                        it.sentence.locator.startTextOffset == 0
-                }
-            ) {
-                0
-            } else {
-                firstLoc.startTextOffset
+        var activePara = -1
+        var activeSubFirstSentenceIdx = -1
+        var activeSubCharStart = 0
+        var activeSubFirstLocator: Locator? = null
+        var activeSubStartOffset = 0
+        var activeSubEndOffset = 0
+
+        fun resetSubBlock() {
+            activeSubFirstLocator = null
+            activeSubFirstSentenceIdx = -1
+            activeSubStartOffset = 0
+            activeSubEndOffset = 0
+        }
+
+        fun flushSubBlock(charEnd: Int) {
+            val firstLoc = activeSubFirstLocator ?: return
+            if (charEnd <= activeSubCharStart) {
+                resetSubBlock()
+                return
             }
+            val safeStart = activeSubStartOffset.coerceAtLeast(0)
+            val safeEnd = maxOf(safeStart, activeSubEndOffset)
             segments.add(
                 ChunkSegment(
-                    sentenceIndex = currentSegFirstSentenceIdx,
-                    paragraphIndex = currentSegPara,
+                    sentenceIndex = activeSubFirstSentenceIdx,
+                    paragraphIndex = activePara,
                     locator = firstLoc.copy(
-                        startTextOffset = alignedStart,
-                        endTextOffset = maxOf(alignedStart, currentSegEndOffset),
+                        startTextOffset = safeStart,
+                        endTextOffset = safeEnd,
                     ),
-                    charStartInChunk = currentSegCharStart,
+                    charStartInChunk = activeSubCharStart,
                     charEndInChunk = charEnd,
                 )
             )
+            resetSubBlock()
         }
 
         var prevPara = -1
         for (item in items) {
+            val itemPara = item.sentence.locator.startParagraphIndex
+            val samePara = itemPara == prevPara && prevPara != -1
             if (sb.isNotEmpty()) {
-                val samePara = item.sentence.locator.startParagraphIndex == prevPara
                 sb.append(if (samePara) ' ' else '\n')
             }
-            val startOffset = sb.length
+            if (!samePara && activeSubFirstLocator != null) {
+                flushSubBlock(sb.length - 1)
+            }
+            if (!samePara) {
+                activePara = itemPara
+            }
+
+            val itemChunkStart = sb.length
             sb.append(item.trimmedText)
-            val itemPara = item.sentence.locator.startParagraphIndex
-            if (prevPara != itemPara) {
-                if (currentSegFirstLocator != null) {
-                    finishParagraphSegment(startOffset - 1)
-                }
-                currentSegPara = itemPara
-                currentSegFirstSentenceIdx = item.index
-                currentSegCharStart = startOffset
-                currentSegFirstLocator = item.sentence.locator
-                currentSegEndOffset = item.sentence.locator.endTextOffset
+            val itemChunkEnd = sb.length
+
+            val baseTextOffset = if (
+                item.sentence.locator.startTextOffset == 0 ||
+                !samePara && items.any {
+                    it.sentence.locator.startParagraphIndex == itemPara &&
+                        it.sentence.locator.startTextOffset == 0
+                } && segments.none { it.paragraphIndex == itemPara }
+            ) {
+                if (item.sentence.locator.startTextOffset <= 2 &&
+                    segments.none { it.paragraphIndex == itemPara }
+                ) 0 else item.sentence.locator.startTextOffset
             } else {
-                currentSegEndOffset = maxOf(currentSegEndOffset, item.sentence.locator.endTextOffset)
+                item.sentence.locator.startTextOffset
+            }
+
+            if (item.trimmedText.length > SUB_BLOCK_MAX_CHARS) {
+                // Split oversized sentence/paragraph internally into crisp 2-3 line (~180-260 char) sub-blocks
+                // without mutating visual paragraphs or SpeakChunk.text.
+                if (activeSubFirstLocator != null) {
+                    flushSubBlock(itemChunkStart - 1)
+                }
+                val slices = splitIntoSubBlockRanges(item.trimmedText)
+                val locEnd = maxOf(item.sentence.locator.startTextOffset, item.sentence.locator.endTextOffset)
+                for ((sliceIdx, range) in slices.withIndex()) {
+                    val sStart = range.first
+                    val sEnd = range.last + 1
+                    val subStartOffset = if (sliceIdx == 0) {
+                        baseTextOffset
+                    } else {
+                        (item.sentence.locator.startTextOffset + sStart).coerceIn(0, locEnd)
+                    }
+                    val subEndOffset = if (sliceIdx == slices.lastIndex) {
+                        locEnd
+                    } else {
+                        (item.sentence.locator.startTextOffset + sEnd).coerceIn(subStartOffset, locEnd)
+                    }
+                    segments.add(
+                        ChunkSegment(
+                            sentenceIndex = item.index,
+                            paragraphIndex = itemPara,
+                            locator = item.sentence.locator.copy(
+                                startTextOffset = subStartOffset,
+                                endTextOffset = subEndOffset,
+                            ),
+                            charStartInChunk = itemChunkStart + sStart,
+                            charEndInChunk = itemChunkStart + sEnd,
+                        )
+                    )
+                }
+                resetSubBlock()
+            } else {
+                // Group consecutive short sentences inside the same paragraph up to ~180-260 chars
+                if (activeSubFirstLocator != null) {
+                    val projectedLen = itemChunkEnd - activeSubCharStart
+                    val currentLen = (itemChunkStart - 1) - activeSubCharStart
+                    if (currentLen >= SUB_BLOCK_MIN_CHARS || projectedLen > SUB_BLOCK_MAX_CHARS) {
+                        flushSubBlock(itemChunkStart - 1)
+                    }
+                }
+                if (activeSubFirstLocator == null) {
+                    activeSubFirstSentenceIdx = item.index
+                    activeSubCharStart = itemChunkStart
+                    activeSubFirstLocator = item.sentence.locator
+                    activeSubStartOffset = baseTextOffset
+                    activeSubEndOffset = item.sentence.locator.endTextOffset
+                } else {
+                    activeSubEndOffset = maxOf(activeSubEndOffset, item.sentence.locator.endTextOffset)
+                }
             }
             prevPara = itemPara
         }
-        if (currentSegFirstLocator != null) {
-            finishParagraphSegment(sb.length)
+        if (activeSubFirstLocator != null) {
+            flushSubBlock(sb.length)
         }
         val chunkText = sb.toString()
         if (chunkText.isEmpty() || segments.isEmpty()) return null
@@ -535,5 +610,93 @@ object TtsChunker {
             }
         }
         return count
+    }
+
+    /**
+     * Splits a long paragraph/sentence string into 2-3 line sub-blocks (~180-260 chars) along
+     * sentence endings, clause punctuation, or word boundaries. Ranges are inclusive `IntRange`s
+     * covering non-blank slices of [text].
+     */
+    private fun splitIntoSubBlockRanges(text: String): List<IntRange> {
+        val len = text.length
+        if (len <= SUB_BLOCK_MAX_CHARS) return listOf(0 until len)
+        val out = ArrayList<IntRange>((len / SUB_BLOCK_TARGET_CHARS) + 2)
+        var start = 0
+        while (start < len) {
+            while (start < len && text[start].isWhitespace()) start++
+            if (start >= len) break
+            val remaining = len - start
+            if (remaining <= SUB_BLOCK_MAX_CHARS) {
+                var end = len
+                while (end > start && text[end - 1].isWhitespace()) end--
+                if (end > start) out.add(start until end)
+                break
+            }
+
+            // Avoid leaving a tiny < 70 char remainder at the end of a long paragraph
+            val maxCut = minOf(len, start + SUB_BLOCK_MAX_CHARS)
+            val minCut = minOf(maxCut, start + SUB_BLOCK_MIN_CHARS)
+            val ideal = minOf(maxCut, start + SUB_BLOCK_TARGET_CHARS)
+
+            var splitAt = -1
+            // 1. Prefer sentence-ending punctuation within [minCut - 50, maxCut]
+            val sentenceFloor = maxOf(start + 100, minCut - 50)
+            for (idx in maxCut - 1 downTo sentenceFloor) {
+                val ch = text[idx]
+                if (ch == '.' || ch == '!' || ch == '?' || ch == '।' || ch == '॥') {
+                    var tail = idx + 1
+                    while (tail < maxCut && (text[tail] == '"' || text[tail] == '”' || text[tail] == '\'' || text[tail] == '’')) {
+                        tail++
+                    }
+                    if (len - tail >= 60 || remaining > SUB_BLOCK_MAX_CHARS + 60) {
+                        splitAt = tail
+                        break
+                    }
+                }
+            }
+
+            // 2. Otherwise prefer clause punctuation / dialogue dash within [minCut - 40, maxCut]
+            if (splitAt < 0) {
+                val clauseFloor = maxOf(start + 100, minCut - 40)
+                for (idx in maxCut - 1 downTo clauseFloor) {
+                    val ch = text[idx]
+                    if (ch == ',' || ch == ';' || ch == ':' || ch == '—' || ch == '–') {
+                        val tail = idx + 1
+                        if (len - tail >= 60) {
+                            splitAt = tail
+                            break
+                        }
+                    }
+                }
+            }
+
+            // 3. Otherwise snap to nearest whitespace around [ideal..maxCut] or [minCut..ideal]
+            if (splitAt < 0) {
+                for (idx in maxCut downTo minCut) {
+                    if (idx < len && text[idx].isWhitespace()) {
+                        splitAt = idx
+                        break
+                    }
+                }
+                if (splitAt < 0) {
+                    for (idx in minCut - 1 downTo start + 80) {
+                        if (text[idx].isWhitespace()) {
+                            splitAt = idx
+                            break
+                        }
+                    }
+                }
+            }
+            if (splitAt <= start) {
+                splitAt = maxCut
+            }
+            var trimmedEnd = splitAt
+            while (trimmedEnd > start && text[trimmedEnd - 1].isWhitespace()) trimmedEnd--
+            if (trimmedEnd > start) {
+                out.add(start until trimmedEnd)
+            }
+            start = splitAt
+        }
+        return out
     }
 }

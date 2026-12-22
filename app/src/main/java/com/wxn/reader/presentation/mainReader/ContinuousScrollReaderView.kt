@@ -1299,7 +1299,7 @@ private fun handleTap(
         val hit = findTappedLineHit(offset, lazyListState, mergedPages)
         if (hit != null && !hit.line.isImage && !hit.line.isLine) {
             if (TtsDoubleTapTracker.registerAndCheckDoubleTap(hit.pageItem.page.chapterIndex, hit.line.paragraphIndex)) {
-                if (viewModel.onReaderParagraphTappedForTts(hit.pageItem.page.chapterIndex, hit.line.paragraphIndex)) {
+                if (viewModel.onReaderParagraphTappedForTts(hit.pageItem.page.chapterIndex, hit.line.paragraphIndex, hit.line.charStartOffset)) {
                     return
                 }
             }

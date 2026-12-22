@@ -3,6 +3,7 @@ package com.wxn.reader.util.tts.offline
 import android.content.Context
 import com.wxn.base.bean.TTSEngineType
 import com.wxn.base.util.Logger
+import com.wxn.reader.util.tts.GeminiTtsClient
 import com.wxn.reader.util.tts.PcmAudio
 import com.wxn.reader.util.tts.TtsChunkCache
 import com.wxn.reader.util.tts.TtsVoiceCatalog
@@ -85,13 +86,29 @@ class OfflineTtsRepository @Inject constructor(
             // Check if a folder on disk matches (engine, voice, model) in its manifest
             val chDir = chapterBaseDir(bookId, chapterIndex)
             if (chDir.exists()) {
-                for (sub in chDir.listFiles().orEmpty().filter { it.isDirectory }) {
+                val subDirs = chDir.listFiles().orEmpty().filter { it.isDirectory }
+                // Prefer exact voice match first
+                for (sub in subDirs) {
                     val m = loadManifestForPool(sub) ?: continue
                     if (m.engine == engine &&
                         (model.isNullOrBlank() || m.model.isBlank() || m.model == model) &&
                         m.voice == voice
                     ) {
                         return sub to m
+                    }
+                }
+                // For Gemini, allow matching base voice when caller passes unhashed voice name
+                if (engine == TTSEngineType.GEMINI.name && !voice.contains("_dv1_")) {
+                    val queryBase = voice.substringBefore("_")
+                    for (sub in subDirs) {
+                        val m = loadManifestForPool(sub) ?: continue
+                        if (m.engine == engine &&
+                            (model.isNullOrBlank() || m.model.isBlank() || m.model == model) &&
+                            !m.voice.contains("_dv1_") &&
+                            m.voice.substringBefore("_") == queryBase
+                        ) {
+                            return sub to m
+                        }
                     }
                 }
             }
@@ -188,6 +205,41 @@ class OfflineTtsRepository @Inject constructor(
         )
     }
 
+    fun findSubBlockTarget(
+        bookId: Long,
+        chapterIndex: Int,
+        paragraphIndex: Int,
+        charOffset: Int,
+        engine: String? = null,
+        voice: String? = null,
+        model: String? = null,
+    ): OfflineParagraphTarget? {
+        val manifest = loadManifest(bookId, chapterIndex, engine, voice, model) ?: return null
+        if (charOffset >= 0) {
+            for (mc in manifest.chunks) {
+                val matchedSt = mc.sentenceTimings.firstOrNull { st ->
+                    st.paragraphIndex == paragraphIndex &&
+                        st.endTextOffset > st.startTextOffset &&
+                        charOffset in st.startTextOffset until st.endTextOffset
+                } ?: mc.sentenceTimings.lastOrNull { st ->
+                    st.paragraphIndex == paragraphIndex &&
+                        st.endTextOffset > st.startTextOffset &&
+                        charOffset >= st.startTextOffset
+                }
+                if (matchedSt != null) {
+                    val startInChunk = matchedSt.startMs.coerceAtLeast(0L)
+                    return OfflineParagraphTarget(
+                        chunkIndex = mc.chunkIndex,
+                        sentenceIndex = matchedSt.sentenceIndex,
+                        offsetMsInChunk = startInChunk,
+                        offsetMsInChapter = mc.startMsInChapter + startInChunk,
+                    )
+                }
+            }
+        }
+        return findParagraphTarget(bookId, chapterIndex, paragraphIndex, engine, voice, model)
+    }
+
     fun findChapterPositionTarget(
         bookId: Long,
         chapterIndex: Int,
@@ -282,7 +334,15 @@ class OfflineTtsRepository @Inject constructor(
         chapterIndex: Int,
         identity: VoicePoolIdentity,
     ): Int {
-        return when (val st = getChapterStatus(bookId, chapterIndex, identity)) {
+        val primary = when (val st = getChapterStatus(bookId, chapterIndex, identity)) {
+            is OfflineChapterDownloadState.Downloaded -> 100
+            is OfflineChapterDownloadState.Downloading -> (st.progress * 100f).toInt().coerceIn(0, 99)
+            is OfflineChapterDownloadState.Partial -> (st.progress * 100f).toInt().coerceIn(1, 99)
+            else -> 0
+        }
+        if (primary > 0 || identity.engine != TTSEngineType.GEMINI.name) return primary
+        val altModel = GeminiTtsClient.alternateModelFor(identity.model) ?: return 0
+        return when (val st = getChapterStatus(bookId, chapterIndex, identity.copy(model = altModel))) {
             is OfflineChapterDownloadState.Downloaded -> 100
             is OfflineChapterDownloadState.Downloading -> (st.progress * 100f).toInt().coerceIn(0, 99)
             is OfflineChapterDownloadState.Partial -> (st.progress * 100f).toInt().coerceIn(1, 99)
@@ -393,7 +453,20 @@ class OfflineTtsRepository @Inject constructor(
             for (chIdx in chapterIndices) {
                 val activeState = statesMap[Triple(bookId, chIdx, activeFolder)]
                     ?.takeIf { it !is OfflineChapterDownloadState.NotDownloaded }
-                    ?: computeDiskStateForVoice(bookId, chIdx, activeIdentity)
+                    ?: computeDiskStateForVoice(bookId, chIdx, activeIdentity).let { primaryDisk ->
+                        if (primaryDisk !is OfflineChapterDownloadState.NotDownloaded ||
+                            activeIdentity.engine != TTSEngineType.GEMINI.name
+                        ) {
+                            primaryDisk
+                        } else {
+                            val altModel = GeminiTtsClient.alternateModelFor(activeIdentity.model)
+                            if (altModel != null) {
+                                computeDiskStateForVoice(bookId, chIdx, activeIdentity.copy(model = altModel))
+                            } else {
+                                primaryDisk
+                            }
+                        }
+                    }
 
                 val allSaved = listSavedVoicesForChapter(bookId, chIdx)
                 val otherSaved = allSaved.filter { saved ->

@@ -34,6 +34,16 @@ enum class TranslationDisplayMode(val label: String) {
 }
 
 /**
+ * Audio playback language mode when reading in Bilingual mode.
+ * Defaults to [TRANSLATED_ONLY].
+ */
+enum class BilingualAudioMode(val label: String) {
+    TRANSLATED_ONLY("Translated"),
+    ORIGINAL_ONLY("Original"),
+    BOTH("Both"),
+}
+
+/**
  * Translation engine choice.
  * - [SMART_AI]: Uses gemini-3.5-flash-lite on the separate text quota pool (works even when Gemini Voice hits 100%).
  * - [OFFLINE]: Uses ML Kit on-device Translation (~30MB pack, NO requireWifi() so 5G/cellular works).
@@ -76,6 +86,7 @@ object BookTranslationManager {
     private const val KEY_TARGET_LANG = "target_lang"
     private const val KEY_ENGINE = "engine"
     private const val KEY_SKIP_FOOTNOTES_AUDIO = "skip_footnotes_audio"
+    private const val KEY_BILINGUAL_AUDIO_MODE = "bilingual_audio_mode"
 
     const val GEMINI_TEXT_MODEL = "gemini-3.5-flash-lite"
 
@@ -140,6 +151,16 @@ object BookTranslationManager {
 
     fun setSkipFootnotesInAudio(context: Context, skip: Boolean) {
         prefs(context).edit().putBoolean(KEY_SKIP_FOOTNOTES_AUDIO, skip).apply()
+    }
+
+    fun getBilingualAudioMode(context: Context): BilingualAudioMode {
+        val raw = prefs(context).getString(KEY_BILINGUAL_AUDIO_MODE, null)
+        return runCatching { raw?.let { BilingualAudioMode.valueOf(it) } }
+            .getOrNull() ?: BilingualAudioMode.TRANSLATED_ONLY
+    }
+
+    fun saveBilingualAudioMode(context: Context, mode: BilingualAudioMode) {
+        prefs(context).edit().putString(KEY_BILINGUAL_AUDIO_MODE, mode.name).apply()
     }
 
     fun cacheFile(context: Context, bookId: Long, chapterOrPageIndex: Int, targetLang: String): File {

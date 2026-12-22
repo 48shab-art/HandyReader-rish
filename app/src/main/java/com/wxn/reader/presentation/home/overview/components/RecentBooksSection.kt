@@ -47,6 +47,7 @@ fun RecentBooksSection(
     onToggleSelected: (RecentToggle) -> Unit,
     onOpenBook: (Book) -> Unit,
     modifier: Modifier = Modifier,
+    isLoading: Boolean = false,
 ) {
     Column(modifier = modifier.fillMaxWidth()) {
         Row(
@@ -92,7 +93,13 @@ fun RecentBooksSection(
 
         Spacer(Modifier.height(10.dp))
 
-        if (books.isEmpty()) {
+        if (books.isEmpty() && isLoading) {
+            Box(
+                modifier = Modifier
+                    .height(152.dp)
+                    .fillMaxWidth(),
+            )
+        } else if (books.isEmpty()) {
             Box(
                 modifier = Modifier
                     .height(152.dp)

@@ -1,0 +1,113 @@
+package com.wxn.reader.presentation.bookReader
+
+import android.util.LruCache
+import com.wxn.base.bean.Book
+import com.wxn.base.bean.BookChapter
+import com.wxn.bookread.data.model.TextChapter
+
+/**
+ * Lightweight singleton in-memory LruCache of the last 3 opened books' chapter list
+ * and paginated active chapter so warm re-opens skip disk parsing and cover spinner (<150ms).
+ */
+object BookOpenMemoryCache {
+
+    data class WarmBookEntry(
+        val book: Book,
+        val chapters: List<BookChapter>,
+        val activeChapterIndex: Int,
+        val activeTextChapter: TextChapter,
+        val styleVersion: Int,
+        val layoutWidth: Int,
+        val layoutHeight: Int,
+    )
+
+    private const val MAX_BOOKS = 3
+    private val cache = LruCache<Long, WarmBookEntry>(MAX_BOOKS)
+
+    @Synchronized
+    fun get(
+        bookId: Long,
+        expectedFilePath: String?,
+        styleVersion: Int,
+        layoutWidth: Int,
+        layoutHeight: Int,
+    ): WarmBookEntry? {
+        if (bookId <= 0L) return null
+        val entry = cache.get(bookId) ?: return null
+        if (!expectedFilePath.isNullOrBlank() && entry.book.filePath != expectedFilePath) {
+            return null
+        }
+        if (entry.styleVersion != styleVersion) return null
+        if (layoutWidth > 0 && layoutHeight > 0 &&
+            (entry.layoutWidth != layoutWidth || entry.layoutHeight != layoutHeight)
+        ) {
+            return null
+        }
+        if (entry.chapters.isEmpty() || entry.activeTextChapter.pages.isEmpty()) {
+            return null
+        }
+        return entry
+    }
+
+    @Synchronized
+    fun put(
+        book: Book,
+        chapters: List<BookChapter>,
+        activeChapterIndex: Int,
+        activeTextChapter: TextChapter,
+        styleVersion: Int,
+        layoutWidth: Int,
+        layoutHeight: Int,
+    ) {
+        if (book.id <= 0L || chapters.isEmpty() || activeTextChapter.pages.isEmpty()) return
+        cache.put(
+            book.id,
+            WarmBookEntry(
+                book = book,
+                chapters = chapters.toList(),
+                activeChapterIndex = activeChapterIndex,
+                activeTextChapter = activeTextChapter,
+                styleVersion = styleVersion,
+                layoutWidth = layoutWidth,
+                layoutHeight = layoutHeight,
+            ),
+        )
+    }
+
+    @Synchronized
+    fun updateProgress(
+        bookId: Long,
+        chapterIndex: Int,
+        pageIndex: Int,
+        progress: Float,
+        activeTextChapter: TextChapter?,
+        styleVersion: Int,
+        layoutWidth: Int,
+        layoutHeight: Int,
+    ) {
+        if (bookId <= 0L || activeTextChapter == null || activeTextChapter.pages.isEmpty()) return
+        val existing = cache.get(bookId) ?: return
+        cache.put(
+            bookId,
+            existing.copy(
+                book = existing.book.copy(
+                    scrollIndex = chapterIndex,
+                    scrollOffset = pageIndex,
+                    progress = progress,
+                ),
+                activeChapterIndex = chapterIndex,
+                activeTextChapter = activeTextChapter,
+                styleVersion = styleVersion,
+                layoutWidth = layoutWidth,
+                layoutHeight = layoutHeight,
+            ),
+        )
+    }
+
+    @Synchronized
+    fun invalidate(bookId: Long) {
+        if (bookId > 0L) {
+            cache.remove(bookId)
+        }
+    }
+}

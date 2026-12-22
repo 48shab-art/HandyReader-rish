@@ -234,6 +234,9 @@ class HomeViewModel
     private val _isAddingBooks = MutableStateFlow(false)
     val isAddingBooks: StateFlow<Boolean> = _isAddingBooks.asStateFlow()
 
+    private val _isInitialLoading = MutableStateFlow(true)
+    val isInitialLoading: StateFlow<Boolean> = _isInitialLoading.asStateFlow()
+
     private val _isImportingFile = MutableStateFlow(false)
     val isImportingFile: StateFlow<Boolean> = _isImportingFile.asStateFlow()
 
@@ -568,6 +571,10 @@ class HomeViewModel
 
     private fun initializeApp() {
         viewModelScope.launch {
+            launch {
+                delay(800L)
+                _isInitialLoading.value = false
+            }
             val preferences = appPreferencesUtil.appPrefsFlow.first()
             coroutineScope {
                 launch {
@@ -638,6 +645,7 @@ class HomeViewModel
                 }
                 .collect { data ->
                     _books.value = data
+                    _isInitialLoading.value = false
                 }
         }
     }

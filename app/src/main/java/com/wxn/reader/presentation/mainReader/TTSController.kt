@@ -41,9 +41,30 @@ abstract class TTSController(
 
     val scope = Coroutines.scope()
 
+    @Volatile
+    protected var autoPageTurnPausedByUser: Boolean = false
+
+    @Volatile
+    protected var expectedProgrammaticChapter: Int = -1
+
+    @Volatile
+    protected var expectedProgrammaticPage: Int = -1
+
+    @Volatile
+    protected var expectedProgrammaticUntilMs: Long = 0L
+
+    open fun resumeAutoPageTurn() {
+        autoPageTurnPausedByUser = false
+    }
+
+    open fun isPaginatedModeActive(): Boolean = false
+
+    open fun turnToNextPaginatedPage(animated: Boolean = true): Boolean = false
+
     //--------------------------TTS methods------------------------
     @OptIn(UnstableApi::class)
     fun resumeTtsPlaying(): Boolean {
+        resumeAutoPageTurn()
         val hasInit = (ttsStateHolder.state.value.ttsEngineStatus == TtsEngineStatus.READY)
         Logger.d("TTSController::resumeTtsPlaying::hasInit=$hasInit")
         return if (hasInit) {
@@ -116,20 +137,30 @@ abstract class TTSController(
     fun setTtsTimer(timer: Float) =
         ttsServiceController.setPlayTime(context, timer)
     @OptIn(UnstableApi::class)
-    fun skipToNextUtterance() =
+    fun skipToNextUtterance() {
+        resumeAutoPageTurn()
         ttsServiceController.skipToNextUtterance(context)
+    }
     @OptIn(UnstableApi::class)
-    fun skipToPreviousUtterance() =
+    fun skipToPreviousUtterance() {
+        resumeAutoPageTurn()
         ttsServiceController.skipToPreviousUtterance(context)
+    }
     @OptIn(UnstableApi::class)
-    fun seekToSentence(sentenceIndex: Int) =
+    fun seekToSentence(sentenceIndex: Int) {
+        resumeAutoPageTurn()
         ttsServiceController.seekToSentence(context, sentenceIndex)
+    }
     @OptIn(UnstableApi::class)
-    fun seekToParagraph(paragraphIndex: Int) =
-        ttsServiceController.seekToParagraph(context, paragraphIndex)
+    fun seekToParagraph(paragraphIndex: Int, charOffset: Int = -1) {
+        resumeAutoPageTurn()
+        ttsServiceController.seekToParagraph(context, paragraphIndex, charOffset)
+    }
     @OptIn(UnstableApi::class)
-    fun seekToProgress(progress: Float) =
+    fun seekToProgress(progress: Float) {
+        resumeAutoPageTurn()
         ttsServiceController.seekToProgress(context, progress)
+    }
     @OptIn(UnstableApi::class)
     fun setSpeakerIndex(index: Int) =
         ttsServiceController.setSpeakerIndex(context, index)
@@ -353,6 +384,7 @@ abstract class TTSController(
     @OptIn(UnstableApi::class)
     suspend fun readPageNew(ttsConfig: TtsConfig, onFinished: (StartTtsFinishedStatus) -> Unit) {
         Logger.i("PageViewController::readPageNew")
+        resumeAutoPageTurn()
         val baseChapter = textChapter(0) ?: run {
             Logger.e("当前章节为空")
             onFinished(StartTtsFinishedStatus.NoChapterData)
@@ -419,7 +451,7 @@ abstract class TTSController(
         Logger.d("PageViewController::updateReadingPosition:locator=$locator")
         val chapterIndex = locator.chapterIndex
 
-        // 查找对应的页面
+        // Find the page containing the spoken offset
         val textChapter = getCachedChapter(chapterIndex) ?: return
         var speakingPageIndex = -1
         for (page in textChapter.pages) {
@@ -437,13 +469,46 @@ abstract class TTSController(
                         break
                     }
                 }
+                if (speakingPageIndex < 0) {
+                    val boundaryLine = linesInParagraph.lastOrNull { locator.startTextOffset >= it.charStartOffset }
+                        ?: linesInParagraph.firstOrNull { locator.startTextOffset <= it.charEndOffset }
+                    if (boundaryLine != null) {
+                        speakingPageIndex = page.index
+                    }
+                }
             }
 
             if (speakingPageIndex >= 0) break
         }
 
         if (speakingPageIndex >= 0) {
-            changeChapterAndPage(chapterIndex, speakingPageIndex, newProgress = -1.0)
+            if (isPaginatedModeActive()) {
+                if (autoPageTurnPausedByUser) return
+                val curChapter = durChapterIndex
+                val curPage = durChapterPos()
+                if (chapterIndex == curChapter && speakingPageIndex == curPage) return
+
+                expectedProgrammaticChapter = chapterIndex
+                expectedProgrammaticPage = speakingPageIndex
+                expectedProgrammaticUntilMs = System.currentTimeMillis() + 1500L
+
+                val isNextAdjacentPage =
+                    (chapterIndex == curChapter && speakingPageIndex == curPage + 1) ||
+                        (chapterIndex == curChapter + 1 &&
+                            speakingPageIndex == 0 &&
+                            curPage >= (textChapter(0)?.lastIndex ?: 0))
+                if (isNextAdjacentPage) {
+                    scope.launchMain {
+                        if (!turnToNextPaginatedPage(animated = true)) {
+                            changeChapterAndPage(chapterIndex, speakingPageIndex, newProgress = -1.0)
+                        }
+                    }
+                } else {
+                    changeChapterAndPage(chapterIndex, speakingPageIndex, newProgress = -1.0)
+                }
+            } else {
+                changeChapterAndPage(chapterIndex, speakingPageIndex, newProgress = -1.0)
+            }
         }
     }
 

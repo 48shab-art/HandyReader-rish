@@ -51,7 +51,10 @@ android {
         minSdk = 23
         targetSdk = 36
         versionCode = 28
-        versionName = "1.24.260917"
+        val taskNamesLower = gradle.startParameter.taskNames.map { it.lowercase() }
+        val isDebugOnlyBuild = taskNamesLower.any { it.contains("debug") } &&
+            taskNamesLower.none { it.contains("release") || it.contains("bundle") }
+        versionName = if (isDebugOnlyBuild) "Pass E1" else "1.24.260917"
         multiDexEnabled = true
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
@@ -60,8 +63,8 @@ android {
         }
 
         buildConfigField("String", "RELEASE_DATE", "\"${SimpleDateFormat("yyyy-MM-dd HH:mm:ss").format(Date())}\"")
-        buildConfigField("String", "PASS_TAG", "\"Pass5.2b\"")
-        buildConfigField("String", "PASS_LABEL", "\"Pass 5.2b\"")
+        buildConfigField("String", "PASS_TAG", "\"PassE1\"")
+        buildConfigField("String", "PASS_LABEL", "\"Pass E1\"")
         buildConfigField("String", "FEEDBACK_API_URL", "\"https://handyreader.top\"")
         buildConfigField("String", "API_KEY", "\"${apikeyProperties.getProperty("apiKey", "")}\"")
         buildConfigField("String", "EDGE_TTS_KEY", "\"${apikeyProperties.getProperty("EDGE_TTS_API_KEY", "")}\"")
@@ -148,6 +151,7 @@ android {
             isShrinkResources = false
             ndk {
                 debugSymbolLevel = "FULL"
+                abiFilters += listOf("arm64-v8a")
             }
         }
     }
@@ -233,7 +237,7 @@ android {
         variant.outputs
             .map { it as com.android.build.gradle.internal.api.BaseVariantOutputImpl }
             .forEach { output ->
-                val versionName = variant.versionName ?: ""
+                val versionName = (if (variant.buildType.name == "debug") "PassE1" else variant.versionName) ?: ""
                 val versionCode = variant.versionCode
                 val variantName = variant.name // 例如 "release" 或 "debug"
                 // splits.abi 开启后，每个 ABI 产出一个独立 APK；将 ABI 标识写入文件名以便区分。
@@ -243,6 +247,14 @@ android {
                 val newName = "handyreader_${variantName}${abiPart}_v${versionName}_${versionCode}.apk"
                 output.outputFileName = newName
             }
+    }
+}
+
+androidComponents {
+    onVariants(selector().withBuildType("debug")) { variant ->
+        variant.outputs.forEach { output ->
+            output.versionName.set("Pass E1")
+        }
     }
 }
 

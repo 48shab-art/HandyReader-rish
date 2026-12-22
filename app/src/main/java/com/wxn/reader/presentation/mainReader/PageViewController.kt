@@ -46,6 +46,7 @@ import com.wxn.base.ext.statusBarHeight
 import com.wxn.bookread.data.model.textIndexAt
 import com.wxn.bookread.ext.getPageIndexFromLocator
 import com.wxn.bookread.ext.orZero
+import com.wxn.reader.presentation.bookReader.BookOpenMemoryCache
 import com.wxn.reader.presentation.mainReader.helpers.JumpHelper
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -350,6 +351,170 @@ class PageViewController @OptIn(UnstableApi::class)
     }
 
     /**
+     * Warm-open fast path: immediately attaches cached active TextChapter without disk parsing or spinner.
+     */
+    fun resetBookWithWarmCache(
+        book: Book,
+        chaptersCount: Int,
+        cachedActiveChapter: TextChapter,
+    ): Long {
+        val token = ownerTokenGenerator.incrementAndGet()
+        currentOwnerToken.set(token)
+        contentLoadVersion.set(0)
+        loadContentJob?.cancel()
+        loadContentJob = null
+        this.prevTextChapter = null
+        this.curTextChapter = cachedActiveChapter
+        this.nextTextChapter = null
+        this.book = book
+        onInitChapterLoadListener = null
+        userAnnotations = userAnnotations?.apply { clear() } ?: arrayListOf()
+        userNotes = userNotes?.apply { clear() } ?: arrayListOf()
+        userBookmakrs = userBookmakrs?.apply { clear() } ?: arrayListOf()
+        searchedLocators = emptyList()
+        this.chapterSize = chaptersCount
+        durChapterIndex = book.scrollIndex.coerceIn(0, (chaptersCount - 1).coerceAtLeast(0))
+        durPageIndex = book.scrollOffset.coerceIn(0, (cachedActiveChapter.pageSize - 1).coerceAtLeast(0))
+        isScroll = false
+        isInitFinish = true
+        callBack?.upContent()
+        callBack?.upView()
+        return token
+    }
+
+    /**
+     * Active-chapter-first cold open: loads ONLY the active chapter on Dispatchers.IO first
+     * so the reader becomes interactive immediately before adjacent chapters / notes / TTS setup.
+     */
+    fun resetBookActiveChapterFirst(
+        book: Book,
+        chaptersCount: Int,
+        initChapterLoadListener: ((Boolean) -> Unit),
+    ): Long {
+        val token = ownerTokenGenerator.incrementAndGet()
+        currentOwnerToken.set(token)
+        contentLoadVersion.set(0)
+        loadContentJob?.cancel()
+        loadContentJob = null
+        this.prevTextChapter = null
+        this.curTextChapter = null
+        this.nextTextChapter = null
+        this.book = book
+        onInitChapterLoadListener = initChapterLoadListener
+        userAnnotations = userAnnotations?.apply { clear() } ?: arrayListOf()
+        userNotes = userNotes?.apply { clear() } ?: arrayListOf()
+        userBookmakrs = userBookmakrs?.apply { clear() } ?: arrayListOf()
+        searchedLocators = emptyList()
+        this.chapterSize = chaptersCount
+        durChapterIndex = book.scrollIndex.coerceIn(0, (chaptersCount - 1).coerceAtLeast(0))
+        durPageIndex = book.scrollOffset.coerceAtLeast(0)
+        isScroll = false
+        isInitFinish = true
+        loadActiveChapterOnly(resetPageOffset = true)
+        return token
+    }
+
+    private fun loadActiveChapterOnly(resetPageOffset: Boolean) {
+        if (!isInitFinish) return
+        val currentVersion = contentLoadVersion.incrementAndGet()
+        loadContentJob?.cancel()
+        isBatchLoading = true
+        loadContentJob = scope.launchIO {
+            if (!isActive || currentVersion != contentLoadVersion.get()) return@launchIO
+            try {
+                loadChapter(durChapterIndex, resetPageOffset = resetPageOffset)
+            } finally {
+                if (currentVersion == contentLoadVersion.get()) {
+                    isBatchLoading = false
+                    if (isInitFinish && onInitChapterLoadListener != null) {
+                        val listener = onInitChapterLoadListener
+                        onInitChapterLoadListener = null
+                        listener?.invoke(curTextChapter != null)
+                    }
+                }
+            }
+            callBack?.upContent()
+        }
+    }
+
+    fun loadAdjacentChaptersInBackground() {
+        if (!isInitFinish) return
+        val activeChapter = durChapterIndex
+        scope.launchIO {
+            if (!isInitFinish || durChapterIndex != activeChapter) return@launchIO
+            if (nextTextChapter == null && activeChapter + 1 < chapterSize) {
+                loadChapter(activeChapter + 1, upContent = true, resetPageOffset = false)
+            }
+            if (!isInitFinish || durChapterIndex != activeChapter) return@launchIO
+            if (prevTextChapter == null && activeChapter - 1 >= 0) {
+                loadChapter(activeChapter - 1, upContent = true, resetPageOffset = false)
+            }
+        }
+    }
+
+    suspend fun loadUserOverlaysInBackground(bookId: Long) {
+        if (!isInitFinish || book?.id != bookId) return
+        val annotations = runCatching { getAnnotationsUseCase(bookId).firstOrNull().orEmpty() }.getOrDefault(emptyList())
+        val notes = runCatching { getNotesForBookUseCase(bookId).firstOrNull().orEmpty() }.getOrDefault(emptyList())
+        val bookmarks = runCatching { getBookmarksForBookUseCase(bookId).firstOrNull().orEmpty() }.getOrDefault(emptyList())
+        if (!isInitFinish || book?.id != bookId) return
+
+        userAnnotations = ArrayList(annotations)
+        userNotes = ArrayList(notes)
+        userBookmakrs = ArrayList(bookmarks)
+
+        if (annotations.isEmpty() && notes.isEmpty() && bookmarks.isEmpty()) return
+        val textChapter = curTextChapter ?: return
+        val chapterIndex = textChapter.position
+        val readerTexts = textChapter.readerTexts
+        if (readerTexts.isNotEmpty()) {
+            val tags = HashMap<Int, List<TextTag>>()
+            readerTexts.forEachIndexed { index, content ->
+                if (content is ReaderText.Text && content.annotations.isNotEmpty()) {
+                    tags[index] = content.annotations
+                }
+            }
+            annotations.forEach { anno ->
+                val textTags = anno.locatorInfo?.toTextTags(
+                    anno.id.toString(),
+                    anno.type.toString(),
+                    anno.color,
+                    chapterIndex,
+                    readerTexts,
+                )
+                if (!textTags.isNullOrEmpty()) {
+                    for (key in textTags.keys) {
+                        tags[key] = tags[key].orEmpty() + textTags[key].orEmpty()
+                    }
+                }
+            }
+            notes.forEach { note ->
+                val textTags = note.locatorInfo?.toTextTags(
+                    note.id.toString(),
+                    "note",
+                    note.color,
+                    chapterIndex,
+                    readerTexts,
+                )
+                if (!textTags.isNullOrEmpty()) {
+                    for (key in textTags.keys) {
+                        tags[key] = tags[key].orEmpty() + textTags[key].orEmpty()
+                    }
+                }
+            }
+            textChapter.annotations = tags
+        }
+        val chapterBookmarks = bookmarks.filter { it.chapterIndex == chapterIndex }
+        textChapter.pages.forEach { page ->
+            page.bookmarkId = getPageBookmark(page, textChapter, chapterBookmarks)?.id ?: -1
+        }
+        withContext(Dispatchers.Main) {
+            callBack?.clearBitmapCache()
+            callBack?.upContent(resetPageOffset = false)
+        }
+    }
+
+    /**
      * chapterOnDur: 0为当前页,1为下一页,-1为上一页
      */
     override fun textChapter(chapterOnDur: Int): TextChapter? {
@@ -595,11 +760,38 @@ class PageViewController @OptIn(UnstableApi::class)
         }
     }
 
+    override fun isPaginatedModeActive(): Boolean {
+        val cb = callBack
+        return cb is com.wxn.bookread.ui.PageView && !cb.isScroll
+    }
+
+    override fun turnToNextPaginatedPage(animated: Boolean): Boolean {
+        val cb = callBack ?: return false
+        return cb.turnToNextPage(animated = animated)
+    }
+
+    private fun notePageNavigation(targetChapter: Int, targetPage: Int) {
+        val now = System.currentTimeMillis()
+        if (targetChapter == expectedProgrammaticChapter &&
+            targetPage == expectedProgrammaticPage &&
+            now <= expectedProgrammaticUntilMs
+        ) {
+            expectedProgrammaticPage = -1
+            return
+        }
+        if (speakingStatus.speakingStatus == TtsPlaybackStatus.PLAYING ||
+            speakingStatus.speakingStatus == TtsPlaybackStatus.PENDING_PLAYING
+        ) {
+            autoPageTurnPausedByUser = true
+        }
+    }
+
     /***
      * 章节内,页面位置跳转
      */
     override fun setPageIndex(index: Int) {
         Logger.i("PageViewController::setPageIndex:index=$index")
+        notePageNavigation(durChapterIndex, index)
         durPageIndex = index
         saveRead()
         clickListener?.onPageChange()
@@ -607,11 +799,21 @@ class PageViewController @OptIn(UnstableApi::class)
 
     internal fun saveRead() {
         val curBook = book ?: return
+        val lastChapterIndex = durChapterIndex
+        val lastPageInChapter = durPageIndex
+        val lastProgress = (progression * 100.0).toFloat()
+        BookOpenMemoryCache.updateProgress(
+            bookId = curBook.id,
+            chapterIndex = lastChapterIndex,
+            pageIndex = lastPageInChapter,
+            progress = lastProgress,
+            activeTextChapter = curTextChapter?.takeIf { it.position == lastChapterIndex },
+            styleVersion = ChapterProvider.styleVersion.get(),
+            layoutWidth = ChapterProvider.viewWidth,
+            layoutHeight = ChapterProvider.viewHeight,
+        )
         scope.launchIO {
             val lastTime = System.currentTimeMillis()
-            val lastChapterIndex = durChapterIndex
-            val lastPageInChapter = durPageIndex
-            val lastProgress = (progression * 100.0).toFloat()
 
             updateProgressFieldsUseCase(
                 bookId = curBook.id,
@@ -1165,6 +1367,7 @@ class PageViewController @OptIn(UnstableApi::class)
         }
 
         val curBook = book ?: return false
+        notePageNavigation(durChapterIndex + 1, 0)
         durPageIndex = 0
         durChapterIndex++
         prevTextChapter = curTextChapter
@@ -1198,11 +1401,13 @@ class PageViewController @OptIn(UnstableApi::class)
         }
         val curBook = book ?: return false
 
-        durPageIndex = if (toLast) {
+        val targetPage = if (toLast) {
             prevTextChapter?.lastIndex ?: 0
         } else {
             0
         }
+        notePageNavigation(durChapterIndex - 1, targetPage)
+        durPageIndex = targetPage
         durChapterIndex--
 
         nextTextChapter = curTextChapter
@@ -1240,11 +1445,16 @@ class PageViewController @OptIn(UnstableApi::class)
     }
 
     @OptIn(UnstableApi::class)
-    override fun onTapParagraphForTts(chapterIndex: Int, paragraphIndex: Int): Boolean {
+    override fun onTapParagraphForTts(chapterIndex: Int, paragraphIndex: Int): Boolean =
+        onTapParagraphForTts(chapterIndex, paragraphIndex, -1)
+
+    @OptIn(UnstableApi::class)
+    override fun onTapParagraphForTts(chapterIndex: Int, paragraphIndex: Int, charOffset: Int): Boolean {
         val status = speakingStatus.speakingStatus
         if (status == TtsPlaybackStatus.IDLE) return false
         if (ttsStateHolder.state.value.currentChapterIndex != chapterIndex) return false
-        seekToParagraph(paragraphIndex)
+        resumeAutoPageTurn()
+        seekToParagraph(paragraphIndex, charOffset)
         return true
     }
 

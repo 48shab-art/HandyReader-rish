@@ -141,6 +141,8 @@ class TtsPlaybackService : MediaSessionService() {
 
         const val EXTRA_PARAGRAPH_INDEX = "extra_paragraph_index"
 
+        const val EXTRA_CHAR_OFFSET = "extra_char_offset"
+
         const val EXTRA_PROGRESS = "extra_progress"
 
         const val EXTRA_POSITION_MS = "extra_position_ms"
@@ -649,10 +651,10 @@ class TtsPlaybackService : MediaSessionService() {
         }
     }
 
-    fun seekToParagraphTts(paragraphIndex: Int) {
-        Logger.i("TtsPlaybackService: seekToParagraphTts=$paragraphIndex")
+    fun seekToParagraphTts(paragraphIndex: Int, charOffset: Int = -1) {
+        Logger.i("TtsPlaybackService: seekToParagraphTts=$paragraphIndex, charOffset=$charOffset")
         scope.launchMain {
-            ttsNavigator?.seekToParagraph(paragraphIndex)
+            ttsNavigator?.seekToParagraph(paragraphIndex, charOffset)
             updateState(ttsStateHolder.state.value)
         }
     }
@@ -707,7 +709,8 @@ class TtsPlaybackService : MediaSessionService() {
 
             ACTION_SEEK_TO_PARAGRAPH -> {
                 val paragraphIndex = intent.getIntExtra(EXTRA_PARAGRAPH_INDEX, 0)
-                seekToParagraphTts(paragraphIndex)
+                val charOffset = intent.getIntExtra(EXTRA_CHAR_OFFSET, -1)
+                seekToParagraphTts(paragraphIndex, charOffset)
             }
 
             ACTION_SEEK_TO_PROGRESS -> {
@@ -799,6 +802,7 @@ class TtsPlaybackService : MediaSessionService() {
                             customPronunciationsJson = config.customPronunciationsJson,
                             audioPoolMaxMb = config.audioPoolMaxMb,
                             highlightSyncOffsetMs = config.highlightSyncOffsetMs,
+                            overrideVoiceKey = config.overrideVoiceKey,
                         )
                     } else null
 

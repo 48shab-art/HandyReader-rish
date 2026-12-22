@@ -65,6 +65,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import com.wxn.reader.util.translation.BilingualAudioMode
 import com.wxn.reader.util.translation.BookTranslationManager
 import com.wxn.reader.util.translation.TranslationDisplayMode
 import com.wxn.reader.util.translation.TranslationEngine
@@ -88,9 +89,11 @@ fun ReaderTranslateBottomSheet(
     errorMessage: String?,
     showFootnoteToggle: Boolean = true,
     bottomClearance: Dp = 96.dp,
+    bilingualAudioMode: BilingualAudioMode = BilingualAudioMode.TRANSLATED_ONLY,
     onTargetLangSelected: (String) -> Unit,
     onEngineSelected: (TranslationEngine) -> Unit,
     onDisplayModeSelected: (TranslationDisplayMode) -> Unit,
+    onBilingualAudioModeSelected: ((BilingualAudioMode) -> Unit)? = null,
     onSkipFootnotesChanged: (Boolean) -> Unit,
     onTranslateClick: (forceRefresh: Boolean) -> Unit,
     onListenClick: (() -> Unit)? = null,
@@ -299,6 +302,70 @@ fun ReaderTranslateBottomSheet(
                                             softWrap = false,
                                             overflow = TextOverflow.Ellipsis,
                                         )
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    AnimatedVisibility(
+                        visible = displayMode == TranslationDisplayMode.BILINGUAL &&
+                            onBilingualAudioModeSelected != null,
+                    ) {
+                        Column(
+                            verticalArrangement = Arrangement.spacedBy(6.dp),
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Text(
+                                text = "Bilingual Audio",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                fontWeight = FontWeight.Medium,
+                            )
+                            Surface(
+                                shape = RoundedCornerShape(16.dp),
+                                color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                                modifier = Modifier.fillMaxWidth(),
+                            ) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(4.dp),
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                ) {
+                                    BilingualAudioMode.entries.forEach { audioMode ->
+                                        val selected = bilingualAudioMode == audioMode
+                                        Surface(
+                                            onClick = { onBilingualAudioModeSelected?.invoke(audioMode) },
+                                            shape = RoundedCornerShape(12.dp),
+                                            color = if (selected) {
+                                                MaterialTheme.colorScheme.secondaryContainer
+                                            } else {
+                                                Color.Transparent
+                                            },
+                                            contentColor = if (selected) {
+                                                MaterialTheme.colorScheme.onSecondaryContainer
+                                            } else {
+                                                MaterialTheme.colorScheme.onSurfaceVariant
+                                            },
+                                            modifier = Modifier.weight(1f),
+                                        ) {
+                                            Box(
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .padding(horizontal = 6.dp, vertical = 8.dp),
+                                                contentAlignment = Alignment.Center,
+                                            ) {
+                                                Text(
+                                                    text = audioMode.label,
+                                                    style = MaterialTheme.typography.labelMedium,
+                                                    fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                                                    maxLines = 1,
+                                                    softWrap = false,
+                                                    overflow = TextOverflow.Ellipsis,
+                                                )
+                                            }
+                                        }
                                     }
                                 }
                             }

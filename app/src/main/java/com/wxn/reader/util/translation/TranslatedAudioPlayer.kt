@@ -8,6 +8,9 @@ import android.speech.tts.UtteranceProgressListener
 import android.util.Base64
 import com.wxn.base.util.Logger
 import com.wxn.bookparser.parser.pdf.PdfTextCleaner
+import com.wxn.reader.util.tts.GeminiPcmPolish
+import com.wxn.reader.util.tts.GeminiTtsClient
+import com.wxn.reader.util.tts.PcmAudioDecoder
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -112,7 +115,7 @@ object TranslatedAudioPlayer {
         targetLang: String,
         useGemini: Boolean,
         geminiApiKeys: List<String>,
-        geminiModel: String = "gemini-2.5-flash-preview-tts",
+        geminiModel: String = GeminiTtsClient.MODEL_FLASH_LITE,
         geminiVoice: String = "Kore",
         edgeVoice: String? = null,
         skipFootnotes: Boolean = true,
@@ -199,6 +202,113 @@ object TranslatedAudioPlayer {
         }
     }
 
+    /**
+     * Speaks interleaved original + translated paragraphs when BilingualAudioMode.BOTH is chosen.
+     */
+    suspend fun speakBilingualBothParagraphs(
+        context: Context,
+        originalParagraphs: List<String>,
+        translatedParagraphs: List<String>,
+        sourceLang: String,
+        targetLang: String,
+        useGemini: Boolean,
+        geminiApiKeys: List<String>,
+        geminiModel: String = GeminiTtsClient.MODEL_FLASH_LITE,
+        geminiVoice: String = "Kore",
+        edgeVoice: String? = null,
+        skipFootnotes: Boolean = true,
+        speed: Float = 1.0f,
+        onStateChanged: (playing: Boolean, status: String?) -> Unit = { _, _ -> },
+    ) = withContext(Dispatchers.IO) {
+        stop()
+        val maxCount = maxOf(originalParagraphs.size, translatedParagraphs.size)
+        val pairs = ArrayList<Pair<String, String>>(maxCount * 2)
+        for (i in 0 until maxCount) {
+            val orig = originalParagraphs.getOrNull(i)?.trim().orEmpty()
+            val trans = translatedParagraphs.getOrNull(i)?.trim().orEmpty()
+            if (orig.isNotEmpty() && !(skipFootnotes && PdfTextCleaner.prepareForAudio(listOf(orig), true).isEmpty())) {
+                pairs.add(sourceLang to orig)
+            }
+            if (trans.isNotEmpty() && !(skipFootnotes && PdfTextCleaner.prepareForAudio(listOf(trans), true).isEmpty())) {
+                pairs.add(targetLang to trans)
+            }
+        }
+        if (pairs.isEmpty()) {
+            withContext(Dispatchers.Main) {
+                onStateChanged(false, "Nothing to read aloud on this page.")
+            }
+            return@withContext
+        }
+
+        val targetLangOption = BookTranslationManager.findLanguage(targetLang)
+        isPlayingFlag = true
+        try {
+            withContext(Dispatchers.Main) {
+                val engineLabel = if (useGemini && geminiApiKeys.isNotEmpty()) {
+                    GeminiTtsClient.shortModelLabel(geminiModel)
+                } else {
+                    preferredEdgeVoiceFor(targetLang, edgeVoice)
+                }
+                onStateChanged(true, "Playing Bilingual (${targetLangOption.displayName} + Original · $engineLabel)...")
+            }
+
+            var playedAny = false
+            for ((langCode, text) in pairs) {
+                if (!isPlayingFlag) break
+                val itemLangOption = BookTranslationManager.findLanguage(langCode)
+                val resolvedEdge = preferredEdgeVoiceFor(langCode, edgeVoice)
+                for (chunk in chunkForSpeech(text, maxChars = 900)) {
+                    if (!isPlayingFlag) break
+                    var audioFile: File? = null
+                    if (useGemini && geminiApiKeys.isNotEmpty()) {
+                        audioFile = synthesizeWithGemini(
+                            context = context,
+                            text = chunk,
+                            apiKeys = geminiApiKeys,
+                            model = geminiModel,
+                            voiceName = geminiVoice,
+                        )
+                    }
+                    if (audioFile == null && isPlayingFlag) {
+                        audioFile = synthesizeWithEdgeTts(
+                            context = context,
+                            text = chunk,
+                            voiceName = resolvedEdge,
+                            ratePercent = ((speed - 1.0f) * 100f).toInt().coerceIn(-40, 60),
+                        )
+                    }
+                    if (audioFile != null && audioFile.exists() && audioFile.length() > 0L && isPlayingFlag) {
+                        playedAny = true
+                        playAudioFileBlocking(audioFile, speed)
+                        runCatching { audioFile.delete() }
+                    } else if (isPlayingFlag) {
+                        playedAny = true
+                        speakWithSystemTtsBlocking(
+                            context = context,
+                            text = chunk,
+                            localeTag = itemLangOption.ttsLocaleTag,
+                            speed = speed,
+                        )
+                    }
+                }
+            }
+
+            withContext(Dispatchers.Main) {
+                onStateChanged(false, if (playedAny) null else "Audio unavailable.")
+            }
+        } catch (ce: CancellationException) {
+            stop()
+            throw ce
+        } catch (e: Exception) {
+            Logger.e("TranslatedAudioPlayer bilingual error: ${e.message}")
+            withContext(Dispatchers.Main) {
+                onStateChanged(false, "Playback failed: ${e.message ?: "unknown error"}")
+            }
+        } finally {
+            isPlayingFlag = false
+        }
+    }
+
     private fun synthesizeWithGemini(
         context: Context,
         text: String,
@@ -206,6 +316,7 @@ object TranslatedAudioPlayer {
         model: String,
         voiceName: String,
     ): File? {
+        val safeModel = model.trim().ifEmpty { GeminiTtsClient.MODEL_FLASH_LITE }
         val payload = JSONObject().apply {
             put(
                 "contents",
@@ -224,10 +335,7 @@ object TranslatedAudioPlayer {
                         "speechConfig",
                         JSONObject().put(
                             "voiceConfig",
-                            JSONObject().put(
-                                "prebuiltVoiceConfig",
-                                JSONObject().put("voiceName", voiceName)
-                            )
+                            GeminiTtsClient.buildVoiceConfigJson(voiceName),
                         )
                     )
                 }
@@ -236,7 +344,7 @@ object TranslatedAudioPlayer {
 
         for (key in apiKeys) {
             try {
-                val url = "https://generativelanguage.googleapis.com/v1beta/models/$model:generateContent?key=${key.trim()}"
+                val url = "https://generativelanguage.googleapis.com/v1beta/models/$safeModel:generateContent?key=${key.trim()}"
                 val request = Request.Builder()
                     .url(url)
                     .post(payload.toString().toRequestBody("application/json; charset=utf-8".toMediaType()))
@@ -259,12 +367,16 @@ object TranslatedAudioPlayer {
                     val mimeType = inlineData.optString("mimeType", "audio/pcm")
                     if (base64Audio.isBlank()) return@use
                     val rawBytes = Base64.decode(base64Audio, Base64.DEFAULT)
+                    val decodedPcm = PcmAudioDecoder.decodeWavOrPcm(rawBytes, mimeType)
+                    val polished = GeminiPcmPolish.polish(decodedPcm)
                     val outFile = File(context.cacheDir, "tr_tts_${System.nanoTime()}.wav")
-                    if (mimeType.contains("wav", ignoreCase = true)) {
-                        outFile.writeBytes(rawBytes)
-                    } else {
-                        writePcmAsWav(outFile, rawBytes, sampleRate = 24000, channels = 1, bitsPerSample = 16)
-                    }
+                    writePcmAsWav(
+                        outFile,
+                        polished.pcmBytes,
+                        sampleRate = polished.sampleRate,
+                        channels = polished.channelCount,
+                        bitsPerSample = 16,
+                    )
                     return outFile
                 }
             } catch (e: Exception) {
@@ -372,9 +484,11 @@ object TranslatedAudioPlayer {
                 true
             }
             mp.prepare()
-            try {
-                mp.playbackParams = mp.playbackParams.setSpeed(speed.coerceIn(0.6f, 2.0f))
-            } catch (_: Exception) {
+            if (kotlin.math.abs(speed.coerceIn(0.6f, 2.0f) - 1.0f) >= 0.01f) {
+                try {
+                    mp.playbackParams = mp.playbackParams.setSpeed(speed.coerceIn(0.6f, 2.0f))
+                } catch (_: Exception) {
+                }
             }
             if (isPlayingFlag) {
                 mp.start()

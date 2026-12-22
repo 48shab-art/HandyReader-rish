@@ -115,6 +115,7 @@ class BookCacheManager private constructor(val cacheDir: File) {
      * from the underlying file (e.g. after in-app editing).
      */
     fun invalidateByUri(uriString: String) {
+        BookMemoryCache.invalidateByPath(uriString)
         val uriHash = Integer.toHexString(uriString.hashCode())
         val marker = "_${uriHash}_"
         cacheDir.listFiles()?.filter { it.isFile && it.name.contains(marker) }?.forEach { file ->

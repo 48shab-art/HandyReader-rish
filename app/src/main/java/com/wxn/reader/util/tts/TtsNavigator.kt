@@ -461,14 +461,21 @@ class TtsNavigator(
         return true
     }
 
-    override fun seekToParagraph(paragraphIndex: Int): Boolean {
-        Logger.i("TtsNavigator:seekToParagraph:$paragraphIndex")
+    override fun seekToParagraph(paragraphIndex: Int, charOffset: Int): Boolean {
+        Logger.i("TtsNavigator:seekToParagraph:$paragraphIndex, charOffset=$charOffset")
         resetShutdownTimer()
         if (isCloudEngineActive()) {
-            return cloudEngine?.seekToParagraph(paragraphIndex) ?: false
+            return cloudEngine?.seekToParagraph(paragraphIndex, charOffset) ?: false
         }
         if (curSentences.isEmpty()) return false
-        val targetIndex = curSentences.indexOfFirst {
+        val targetIndex = (if (charOffset >= 0) {
+            curSentences.indexOfFirst {
+                it.locator.startParagraphIndex == paragraphIndex &&
+                    charOffset in it.locator.startTextOffset until maxOf(it.locator.startTextOffset + 1, it.locator.endTextOffset)
+            }.takeIf { it >= 0 }
+        } else {
+            null
+        }) ?: curSentences.indexOfFirst {
             it.locator.startParagraphIndex == paragraphIndex
         }.takeIf { it >= 0 } ?: curSentences.indexOfFirst {
             it.locator.startParagraphIndex > paragraphIndex
