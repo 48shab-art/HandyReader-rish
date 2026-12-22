@@ -6,7 +6,6 @@ import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectTapGestures
@@ -36,18 +35,24 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
+import androidx.compose.ui.input.nestedscroll.NestedScrollSource
+import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.Velocity
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
@@ -56,8 +61,9 @@ val LocalFloatingMenuExpanded = compositionLocalOf { false }
 
 /**
  * Universal Material 3 Expressive detached floating card container (28dp corner radius).
- * Supports two-stop content-capped detents: opens compact (~40% height) and expands
- * cleanly to a hard cap (~60-70% height) where content ends, never stretching full-screen.
+ * Gemini-style two-stop expand-before-scroll behavior: opens compact (~40% height, wrapping
+ * tightly if content does not overflow) and expands smoothly to 75% height via drag handle OR
+ * nested scroll before inner scrollable content begins scrolling.
  */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -68,7 +74,7 @@ fun FloatingMenuCard(
     modifier: Modifier = Modifier,
     topClearance: Dp = 16.dp,
     compactHeightFraction: Float = 0.40f,
-    maxHeightFraction: Float = 0.68f,
+    maxHeightFraction: Float = 0.75f,
     horizontalMargin: Dp = 16.dp,
     showScrim: Boolean = true,
     header: (@Composable ColumnScope.() -> Unit)? = null,
@@ -76,6 +82,7 @@ fun FloatingMenuCard(
 ) {
     var isMounted by remember { mutableStateOf(visible) }
     var isExpanded by remember { mutableStateOf(false) }
+    var nestedExpandAccumPx by remember { mutableFloatStateOf(0f) }
     val progress = remember { Animatable(if (visible) 1f else 0f) }
     val dragOffsetAnim = remember { Animatable(0f) }
     val coroutineScope = rememberCoroutineScope()
@@ -91,6 +98,7 @@ fun FloatingMenuCard(
     LaunchedEffect(visible) {
         if (visible) {
             isExpanded = false
+            nestedExpandAccumPx = 0f
             dragOffsetAnim.snapTo(0f)
             isMounted = true
             progress.animateTo(
@@ -139,7 +147,7 @@ fun FloatingMenuCard(
     val animatedHeightFraction by animateFloatAsState(
         targetValue = targetFraction,
         animationSpec = spring(
-            dampingRatio = 0.86f,
+            dampingRatio = 0.84f,
             stiffness = Spring.StiffnessMediumLow,
         ),
         label = "floatingMenuHeightFraction",
@@ -151,6 +159,50 @@ fun FloatingMenuCard(
     val collapseThresholdPx = with(density) { 36.dp.toPx() }
     val dismissThresholdPx = with(density) { 64.dp.toPx() }
     val cardShape = RoundedCornerShape(28.dp)
+
+    // Gemini-style 40% -> 75% expand-before-scroll NestedScrollConnection:
+    // Upward scroll (negative available.y) expands the sheet to 75% BEFORE inner list scrolls;
+    // Downward scroll at top of inner list (unconsumed positive available.y) collapses 75% -> 40%.
+    val expandBeforeScrollConnection = remember(expandThresholdPx, collapseThresholdPx) {
+        object : NestedScrollConnection {
+            override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
+                if (source == NestedScrollSource.UserInput && !isExpanded && available.y < -1f) {
+                    nestedExpandAccumPx += -available.y
+                    if (nestedExpandAccumPx >= expandThresholdPx * 0.65f) {
+                        isExpanded = true
+                        nestedExpandAccumPx = 0f
+                    }
+                    return Offset(0f, available.y)
+                }
+                return Offset.Zero
+            }
+
+            override fun onPostScroll(
+                consumed: Offset,
+                available: Offset,
+                source: NestedScrollSource,
+            ): Offset {
+                if (source == NestedScrollSource.UserInput && isExpanded && available.y > 1f) {
+                    nestedExpandAccumPx += available.y
+                    if (nestedExpandAccumPx >= collapseThresholdPx) {
+                        isExpanded = false
+                        nestedExpandAccumPx = 0f
+                    }
+                    return Offset(0f, available.y)
+                }
+                return Offset.Zero
+            }
+
+            override suspend fun onPreFling(available: Velocity): Velocity {
+                if (!isExpanded && available.y < -650f) {
+                    isExpanded = true
+                    nestedExpandAccumPx = 0f
+                    return available
+                }
+                return Velocity.Zero
+            }
+        }
+    }
 
     Box(
         modifier = modifier.fillMaxSize(),
@@ -192,12 +244,13 @@ fun FloatingMenuCard(
             Surface(
                 shape = cardShape,
                 color = MaterialTheme.colorScheme.surfaceContainerLow,
-                tonalElevation = 6.dp,
-                shadowElevation = 14.dp,
+                tonalElevation = 4.dp,
+                shadowElevation = 6.dp,
                 modifier = Modifier
                     .widthIn(max = 560.dp)
                     .fillMaxWidth()
                     .heightIn(max = maxCardHeight)
+                    .nestedScroll(expandBeforeScrollConnection)
                     .graphicsLayer {
                         val p = progress.value
                         val clampedP = p.coerceIn(0f, 1f)

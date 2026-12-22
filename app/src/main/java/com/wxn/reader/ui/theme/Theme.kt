@@ -2,6 +2,7 @@ package com.wxn.reader.ui.theme
 
 import android.app.Activity
 import android.graphics.Color as AndroidColor
+import android.graphics.drawable.ColorDrawable
 import android.os.Build
 import androidx.activity.compose.LocalActivity
 import androidx.annotation.StringRes
@@ -10,7 +11,9 @@ import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.material3.ColorScheme
-import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
+import androidx.compose.material3.MaterialExpressiveTheme
+import androidx.compose.material3.MotionScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
@@ -32,6 +35,7 @@ import com.wxn.reader.BookApplication
 import com.wxn.reader.data.model.AppTheme
 
 val LocalIsDarkTheme = staticCompositionLocalOf { false }
+val LocalAmoledBlack = staticCompositionLocalOf { false }
 
 fun stringResource(@StringRes res: Int, vararg args: Any): String {
     val str = BookApplication.app.applicationContext.getString(res, *args)
@@ -70,12 +74,14 @@ fun SystemBarContrastEffect(isDarkTheme: Boolean = LocalIsDarkTheme.current) {
     }
 }
 
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
 fun ReadTheme(
     viewModel: AppThemeViewModel = hiltViewModel(),
     content: @Composable () -> Unit,
 ) {
     val themePreferences by viewModel.themePreferences.collectAsStateWithLifecycle()
+    val expressiveExtras by viewModel.expressiveExtras.collectAsStateWithLifecycle()
     val view = LocalView.current
     val activity = LocalActivity.current
 
@@ -88,12 +94,36 @@ fun ReadTheme(
             AppTheme.LIGHT -> false
             AppTheme.DARK -> true
         }
+        val isAmoledActive = darkTheme && prefs.amoledBlack
+        val coverSeedColor = if (prefs.coverArtSeedEnabled) {
+            expressiveExtras.coverArtSeedArgb?.let { Color(it) }
+        } else {
+            null
+        }
 
         val context = LocalContext.current
-        val targetScheme = remember(option, darkTheme, context) {
-            val resolved = option.resolve(isDark = darkTheme, context = context)
-            if (option == ColorSchemeOption.DYNAMIC && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                applyExpressiveDualAccent(resolved, isDark = darkTheme)
+        val targetScheme = remember(
+            option,
+            darkTheme,
+            isAmoledActive,
+            prefs.paletteStyle,
+            coverSeedColor,
+            context,
+        ) {
+            val resolved = option.resolve(
+                isDark = darkTheme,
+                context = context,
+                paletteStyle = prefs.paletteStyle,
+                isAmoled = isAmoledActive,
+                customSeedColor = coverSeedColor,
+            )
+            if (option == ColorSchemeOption.DYNAMIC &&
+                Build.VERSION.SDK_INT >= 36 &&
+                prefs.paletteStyle == com.wxn.reader.data.model.DynamicPaletteStyle.AUTO &&
+                coverSeedColor == null
+            ) {
+                val dual = applyExpressiveDualAccent(resolved, isDark = darkTheme)
+                if (isAmoledActive) applyAmoledBlack(dual) else dual
             } else {
                 resolved
             }
@@ -109,7 +139,7 @@ fun ReadTheme(
                 progress.snapTo(0f)
                 progress.animateTo(
                     1f,
-                    animationSpec = tween(durationMillis = 300, easing = FastOutSlowInEasing),
+                    animationSpec = tween(durationMillis = 260, easing = FastOutSlowInEasing),
                 )
                 animFrom = targetScheme
             }
@@ -120,10 +150,15 @@ fun ReadTheme(
         if (!view.isInEditMode) {
             SideEffect {
                 activity?.window?.let { window ->
+                    window.setBackgroundDrawable(ColorDrawable(animatedScheme.background.toArgb()))
                     @Suppress("DEPRECATION")
                     window.statusBarColor = Color.Transparent.toArgb()
                     @Suppress("DEPRECATION")
                     window.navigationBarColor = Color.Transparent.toArgb()
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                        window.isStatusBarContrastEnforced = false
+                        window.isNavigationBarContrastEnforced = false
+                    }
                     WindowCompat.getInsetsController(window, window.decorView).apply {
                         isAppearanceLightStatusBars = isLightBars
                         isAppearanceLightNavigationBars = isLightBars
@@ -142,10 +177,14 @@ fun ReadTheme(
 
         val uiTypography = rememberUiTypography(useGoogleSansFlex = prefs.useGoogleSansFlex)
 
-        CompositionLocalProvider(LocalIsDarkTheme provides darkTheme) {
-            MaterialTheme(
+        CompositionLocalProvider(
+            LocalIsDarkTheme provides darkTheme,
+            LocalAmoledBlack provides isAmoledActive,
+        ) {
+            MaterialExpressiveTheme(
                 colorScheme = animatedScheme,
                 typography = uiTypography,
+                motionScheme = MotionScheme.expressive(),
                 content = content,
             )
         }

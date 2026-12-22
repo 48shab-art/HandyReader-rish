@@ -12,6 +12,7 @@
 
     <!-- postSplashScreenTheme 必须是框架级主题，详见 values/themes.xml 中 Theme.App.Main 注释 -->
     <style name="Theme.App.Main" parent="android:Theme.Material.NoActionBar">
+        <item name="android:windowBackground">@color/splash_background_dark</item>
         <item name="android:statusBarColor">@android:color/transparent</item>
         <item name="android:navigationBarColor">@android:color/transparent</item>
     </style>

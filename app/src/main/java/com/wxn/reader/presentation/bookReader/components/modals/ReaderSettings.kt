@@ -4,7 +4,9 @@ import android.database.ContentObserver
 import android.os.Handler
 import android.os.Looper
 import android.provider.Settings
-import androidx.compose.foundation.BorderStroke
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.spring
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -18,16 +20,21 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.wrapContentWidth
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
+import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import com.wxn.reader.ui.theme.Slider
@@ -259,37 +266,50 @@ fun ReaderSettings(
                             5 to stringResource(R.string.page_trans_anim_slide_vertical),
                             6 to stringResource(R.string.page_trans_anim_scroll),
                         ) .forEach {  (id, label) ->
-                            // v5 S6：scroll=6 在双列开启时置灰；补 disabledContainerColor/disabledContentColor
-                            // 对齐 M3 规范，避免默认灰底与自定义配色冲突
                             val isDisabled = (id == 6 && isDualCol)
                             val isSelected = readerPreferences.scroll == id
-                            FilledTonalButton(
-                                colors = ButtonDefaults.buttonColors(
-                                    containerColor = if (isSelected) {
-                                        MaterialTheme.colorScheme.primary
-                                    } else {
-                                        MaterialTheme.colorScheme.surfaceContainerLow
-                                    },
-                                    contentColor = if (isSelected) {
-                                        MaterialTheme.colorScheme.onPrimary
-                                    } else {
-                                        MaterialTheme.colorScheme.onSurface
-                                    },
-                                    // v5 S6：补 disabled 样式
-                                    disabledContainerColor = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.12f),
-                                    disabledContentColor = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.38f)
+                            val chipCorner by animateDpAsState(
+                                targetValue = if (isSelected) 12.dp else 50.dp,
+                                animationSpec = spring(
+                                    dampingRatio = 0.78f,
+                                    stiffness = Spring.StiffnessMediumLow,
                                 ),
-                                border = if (!isSelected && !isDisabled) {
-                                    BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f))
-                                } else {
-                                    null
-                                },
+                                label = "scrollChipCorner",
+                            )
+                            Surface(
+                                onClick = { viewModel.updateScrollType(scrollType = id) },
                                 enabled = !isDisabled,
-                                onClick = {
-                                    viewModel.updateScrollType(scrollType = id)
-                                }
+                                shape = RoundedCornerShape(chipCorner),
+                                color = when {
+                                    isDisabled -> MaterialTheme.colorScheme.onSurface.copy(alpha = 0.12f)
+                                    isSelected -> MaterialTheme.colorScheme.primary
+                                    else -> MaterialTheme.colorScheme.surfaceContainerHigh
+                                },
+                                contentColor = when {
+                                    isDisabled -> MaterialTheme.colorScheme.onSurface.copy(alpha = 0.38f)
+                                    isSelected -> MaterialTheme.colorScheme.onPrimary
+                                    else -> MaterialTheme.colorScheme.onSurface
+                                },
                             ) {
-                                Text(text = label, style = MaterialTheme.typography.bodySmall)
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 9.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                                ) {
+                                    if (isSelected) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.Check,
+                                            contentDescription = null,
+                                            modifier = Modifier.size(15.dp),
+                                        )
+                                    }
+                                    Text(
+                                        text = label,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Medium,
+                                        maxLines = 1,
+                                    )
+                                }
                             }
                         }
                     }
@@ -329,58 +349,98 @@ fun ReaderSettings(
                             horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
                             val isCenterSelected = readerPreferences.clickAreaMode == 0
-                            FilledTonalButton(
+                            val centerCorner by animateDpAsState(
+                                targetValue = if (isCenterSelected) 12.dp else 50.dp,
+                                animationSpec = spring(
+                                    dampingRatio = 0.78f,
+                                    stiffness = Spring.StiffnessMediumLow,
+                                ),
+                                label = "centerClickCorner",
+                            )
+                            Surface(
                                 onClick = {
                                     viewModel.updateClickAreaMode(0)
                                     viewModel.showClickAreaMode(0)
                                 },
                                 modifier = Modifier.weight(1f),
-                                colors = ButtonDefaults.buttonColors(
-                                    containerColor = if (isCenterSelected) {
-                                        MaterialTheme.colorScheme.primary
-                                    } else {
-                                        MaterialTheme.colorScheme.surfaceContainerLow
-                                    },
-                                    contentColor = if (isCenterSelected) {
-                                        MaterialTheme.colorScheme.onPrimary
-                                    } else {
-                                        MaterialTheme.colorScheme.onSurface
-                                    }
-                                ),
-                                border = if (!isCenterSelected) {
-                                    BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f))
+                                shape = RoundedCornerShape(centerCorner),
+                                color = if (isCenterSelected) {
+                                    MaterialTheme.colorScheme.primary
                                 } else {
-                                    null
+                                    MaterialTheme.colorScheme.surfaceContainerHigh
+                                },
+                                contentColor = if (isCenterSelected) {
+                                    MaterialTheme.colorScheme.onPrimary
+                                } else {
+                                    MaterialTheme.colorScheme.onSurface
                                 },
                             ) {
-                                Text(stringResource(R.string.click_area_center), style = MaterialTheme.typography.bodySmall)
+                                Row(
+                                    modifier = Modifier.padding(vertical = 10.dp, horizontal = 10.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(5.dp, Alignment.CenterHorizontally),
+                                ) {
+                                    if (isCenterSelected) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.Check,
+                                            contentDescription = null,
+                                            modifier = Modifier.size(15.dp),
+                                        )
+                                    }
+                                    Text(
+                                        text = stringResource(R.string.click_area_center),
+                                        style = MaterialTheme.typography.bodySmall,
+                                        fontWeight = if (isCenterSelected) FontWeight.SemiBold else FontWeight.Medium,
+                                        maxLines = 1,
+                                    )
+                                }
                             }
                             val isTopSelected = readerPreferences.clickAreaMode == 1
-                            FilledTonalButton(
+                            val topCorner by animateDpAsState(
+                                targetValue = if (isTopSelected) 12.dp else 50.dp,
+                                animationSpec = spring(
+                                    dampingRatio = 0.78f,
+                                    stiffness = Spring.StiffnessMediumLow,
+                                ),
+                                label = "topClickCorner",
+                            )
+                            Surface(
                                 onClick = {
                                     viewModel.updateClickAreaMode(1)
                                     viewModel.showClickAreaMode(1)
                                 },
                                 modifier = Modifier.weight(1f),
-                                colors = ButtonDefaults.buttonColors(
-                                    containerColor = if (isTopSelected) {
-                                        MaterialTheme.colorScheme.primary
-                                    } else {
-                                        MaterialTheme.colorScheme.surfaceContainerLow
-                                    },
-                                    contentColor = if (isTopSelected) {
-                                        MaterialTheme.colorScheme.onPrimary
-                                    } else {
-                                        MaterialTheme.colorScheme.onSurface
-                                    }
-                                ),
-                                border = if (!isTopSelected) {
-                                    BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f))
+                                shape = RoundedCornerShape(topCorner),
+                                color = if (isTopSelected) {
+                                    MaterialTheme.colorScheme.primary
                                 } else {
-                                    null
+                                    MaterialTheme.colorScheme.surfaceContainerHigh
+                                },
+                                contentColor = if (isTopSelected) {
+                                    MaterialTheme.colorScheme.onPrimary
+                                } else {
+                                    MaterialTheme.colorScheme.onSurface
                                 },
                             ) {
-                                Text(stringResource(R.string.click_area_top), style = MaterialTheme.typography.bodySmall)
+                                Row(
+                                    modifier = Modifier.padding(vertical = 10.dp, horizontal = 10.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(5.dp, Alignment.CenterHorizontally),
+                                ) {
+                                    if (isTopSelected) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.Check,
+                                            contentDescription = null,
+                                            modifier = Modifier.size(15.dp),
+                                        )
+                                    }
+                                    Text(
+                                        text = stringResource(R.string.click_area_top),
+                                        style = MaterialTheme.typography.bodySmall,
+                                        fontWeight = if (isTopSelected) FontWeight.SemiBold else FontWeight.Medium,
+                                        maxLines = 1,
+                                    )
+                                }
                             }
                         }
                     }
@@ -681,7 +741,9 @@ fun SettingsSlider(
                 },
                 valueRange = valueRange,
                 enabled = enabled,
-                modifier = Modifier.weight(1f).height(32.dp),
+                thumbSize = 24.dp,
+                trackHeight = 8.dp,
+                modifier = Modifier.weight(1f),
             )
 
             Text(

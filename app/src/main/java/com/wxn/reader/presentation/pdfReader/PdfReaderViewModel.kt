@@ -4,6 +4,7 @@ import android.app.Application
 import android.content.Context
 import android.graphics.Bitmap
 import android.net.Uri
+import android.os.SystemClock
 import androidx.annotation.OptIn
 import androidx.compose.ui.graphics.Color
 import androidx.lifecycle.AndroidViewModel
@@ -45,6 +46,7 @@ import com.wxn.bookread.data.model.preference.ReaderPreferences
 import com.wxn.bookread.data.model.preference.TtsPreferences
 import com.wxn.bookread.data.source.local.ReaderPreferencesUtil
 import com.wxn.bookread.data.source.local.TtsPreferencesUtil
+import com.wxn.reader.BuildConfig
 import com.wxn.reader.R
 import com.wxn.reader.data.dto.ReadingStatus
 import com.wxn.reader.data.model.AppPreferences
@@ -82,8 +84,10 @@ import com.wxn.reader.util.translation.BookTranslationManager
 import com.wxn.reader.util.translation.CachedTranslation
 import com.wxn.reader.util.translation.TranslationDisplayMode
 import com.wxn.reader.util.translation.TranslationEngine
+import com.wxn.reader.util.tts.EdgeTtsClient
 import com.wxn.reader.util.tts.EdgeVoiceOption
 import com.wxn.reader.util.tts.GeminiModelCapacity
+import com.wxn.reader.util.tts.GeminiTtsClient
 import com.wxn.reader.util.tts.GeminiTtsCredentialStore
 import com.wxn.reader.util.tts.GeminiVoiceOption
 import com.wxn.reader.util.tts.TtsChunkCache
@@ -92,6 +96,7 @@ import com.wxn.reader.util.tts.TtsVoiceCatalog
 import com.wxn.reader.util.tts.TtsVoicePreviewPlayer
 import com.wxn.reader.util.tts.offline.AudiobookExporter
 import com.wxn.reader.util.tts.offline.OfflineChapterDownloadState
+import com.wxn.reader.util.tts.offline.OfflineChapterManifest
 import com.wxn.reader.util.tts.offline.OfflineTtsDownloadManager
 import com.wxn.reader.util.tts.offline.OfflineTtsRepository
 import com.wxn.reader.util.tts.offline.OfflineTtsMode
@@ -131,18 +136,20 @@ enum class PdfScrollMode { VERTICAL, HORIZONTAL }
 
 enum class PdfPageTint(val label: String) {
     PAPER_WHITE("Paper White"),
-    SEPIA("Sepia"),
-    DARK("Dark"),
+    WARM_CREAM("Warm Cream"),
+    NIGHT_DARK("Night Dark"),
+    WARM_DARK("Warm Dark"),
     AMOLED_BLACK("AMOLED Black");
 
     val isLight: Boolean
-        get() = this == PAPER_WHITE || this == SEPIA
+        get() = this == PAPER_WHITE || this == WARM_CREAM
 
     companion object {
         fun fromPersisted(raw: String?): PdfPageTint = when (raw) {
             PAPER_WHITE.name, "NONE", "STANDARD" -> PAPER_WHITE
-            SEPIA.name -> SEPIA
-            DARK.name -> DARK
+            WARM_CREAM.name, "SEPIA" -> WARM_CREAM
+            NIGHT_DARK.name, "DARK" -> NIGHT_DARK
+            WARM_DARK.name, "DARK_SEPIA" -> WARM_DARK
             AMOLED_BLACK.name -> AMOLED_BLACK
             else -> PAPER_WHITE
         }
@@ -277,6 +284,53 @@ class PdfReaderViewModel @Inject constructor(
         pdfPrefs.getFloat("line_height_mult", 1.6f).coerceIn(1.2f, 2.1f)
     )
     val readingTextLineHeightMult: StateFlow<Float> = _readingTextLineHeightMult.asStateFlow()
+
+    private val _readingHeadingScale = MutableStateFlow(
+        pdfPrefs.getFloat("heading_scale", 1.25f).coerceIn(1.0f, 2.0f)
+    )
+    val readingHeadingScale: StateFlow<Float> = _readingHeadingScale.asStateFlow()
+
+    private val initElapsedMs = SystemClock.elapsedRealtime()
+    val openedAtElapsedMs: Long get() = initElapsedMs
+
+    private val ttsUiPrefs by lazy {
+        context.applicationContext.getSharedPreferences("tts_player_ui_prefs", Context.MODE_PRIVATE)
+    }
+
+    private val _autoMinimizeFixedPages = MutableStateFlow(
+        ttsUiPrefs.getBoolean("auto_minimize_fixed", true),
+    )
+    val autoMinimizeFixedPages: StateFlow<Boolean> = _autoMinimizeFixedPages.asStateFlow()
+
+    private val _isTtsPlayerMinimized = MutableStateFlow(false)
+    val isTtsPlayerMinimized: StateFlow<Boolean> = _isTtsPlayerMinimized.asStateFlow()
+
+    fun setTtsPlayerMinimized(minimized: Boolean) {
+        _isTtsPlayerMinimized.value = minimized
+        val bookId = _book.value?.id ?: _pdfId.value
+        if (bookId > 0L) {
+            ttsUiPrefs.edit().putBoolean("book_minimized_$bookId", minimized).apply()
+        }
+    }
+
+    fun setAutoMinimizeFixedPages(enabled: Boolean) {
+        _autoMinimizeFixedPages.value = enabled
+        ttsUiPrefs.edit().putBoolean("auto_minimize_fixed", enabled).apply()
+        if (enabled && ttsSessionActiveForPdf && (_scrollMode.value == PdfScrollMode.HORIZONTAL || !_isReadingTextMode.value)) {
+            _isTtsPlayerMinimized.value = true
+        }
+    }
+
+    private fun syncMinimizeDefaultForPdf() {
+        val bookId = _book.value?.id ?: _pdfId.value
+        val isFixed = !_isReadingTextMode.value || _scrollMode.value == PdfScrollMode.HORIZONTAL
+        val defaultMin = isFixed && _autoMinimizeFixedPages.value
+        _isTtsPlayerMinimized.value = if (bookId > 0L && ttsUiPrefs.contains("book_minimized_$bookId")) {
+            ttsUiPrefs.getBoolean("book_minimized_$bookId", defaultMin)
+        } else {
+            defaultMin
+        }
+    }
 
     private val _bookmarks = MutableStateFlow<List<Bookmark>>(emptyList())
     val bookmarks: StateFlow<List<Bookmark>> = _bookmarks.asStateFlow()
@@ -533,6 +587,12 @@ class PdfReaderViewModel @Inject constructor(
             _currentPage.value = savedPage
 
             _isLoading.value = false
+            if (BuildConfig.DEBUG) {
+                android.util.Log.d(
+                    "StartupPerf",
+                    "PDF metadata ready in ${SystemClock.elapsedRealtime() - initElapsedMs}ms (pages=$total)",
+                )
+            }
 
             // Read ONLY lightweight TOC outline (zero upfront full-book text extraction)
             loadLightweightToc(total)
@@ -783,6 +843,12 @@ class PdfReaderViewModel @Inject constructor(
         val clamped = mult.coerceIn(1.2f, 2.1f)
         _readingTextLineHeightMult.value = clamped
         pdfPrefs.edit().putFloat("line_height_mult", clamped).apply()
+    }
+
+    fun setReadingHeadingScale(scale: Float) {
+        val clamped = scale.coerceIn(1.0f, 2.0f)
+        _readingHeadingScale.value = clamped
+        pdfPrefs.edit().putFloat("heading_scale", clamped).apply()
     }
 
     fun updateKeepScreenOn(enabled: Boolean) {
@@ -1237,6 +1303,7 @@ class PdfReaderViewModel @Inject constructor(
         val chIdx = findChapterIndexForPage(_currentPage.value)
         _activeChapterIndex.value = chIdx
         _isReadingTextMode.value = true
+        syncMinimizeDefaultForPdf()
         _ttsPanelStatus.value = TtsPlayerPanelStatus.PanelShowPlayer
         _ttsErrorBanner.value = null
         _ttsPlayStatus.value = TtsPlaybackStatus.PENDING_PLAYING
@@ -1693,6 +1760,171 @@ class PdfReaderViewModel @Inject constructor(
             .flatMapLatest { bookId ->
                 offlineTtsDownloadManager.observeDownloadedVoiceTags(bookId)
             }
+    }
+
+    @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
+    fun observeSavedLanguageEngineBadges(): Flow<Map<Int, List<String>>> {
+        return combine(_book, _pdfId) { b, id -> b?.id ?: id }
+            .flatMapLatest { bookId ->
+                if (bookId <= 0L) {
+                    flowOf(emptyMap())
+                } else {
+                    offlineTtsDownloadManager.observeBookStatus(bookId).map {
+                        withContext(Dispatchers.IO) {
+                            val cache = TtsChunkCache(context)
+                            val bookDir = File(cache.rootDir, "$bookId")
+                            if (!bookDir.exists()) return@withContext emptyMap()
+                            val out = HashMap<Int, List<String>>()
+                            for (chDir in bookDir.listFiles().orEmpty().filter { it.isDirectory }) {
+                                val chIdx = chDir.name.toIntOrNull() ?: continue
+                                val badges = cache.listSavedLanguageEngineBadges(bookId, chIdx)
+                                if (badges.isNotEmpty()) out[chIdx] = badges
+                            }
+                            out
+                        }
+                    }
+                }
+            }
+    }
+
+    fun downloadOfflineChapterWithLang(chapterIndex: Int, mode: OfflineTtsMode, audioLang: String) {
+        if (audioLang.equals("orig", ignoreCase = true) || audioLang.isBlank()) {
+            downloadOfflineChapter(chapterIndex, mode)
+            return
+        }
+        val bookId = _book.value?.id ?: _pdfId.value
+        if (bookId <= 0L) return
+        val prefs = _ttsPrefs.value
+        val langOpt = BookTranslationManager.findLanguage(audioLang)
+        val useGemini = mode == OfflineTtsMode.HIGH_QUALITY_GEMINI
+        val engineName = if (useGemini) TTSEngineType.GEMINI.name else TTSEngineType.EDGE_TTS.name
+        val modelName = if (useGemini) (prefs?.geminiModel ?: TtsPreferences.DEFAULT_GEMINI_MODEL) else "default"
+        val voiceTag = if (useGemini) {
+            "${GeminiTtsClient.sanitizeCoreVoiceName(prefs?.geminiVoice)}_lang_${langOpt.code}"
+        } else {
+            langOpt.preferredEdgeVoice
+        }
+
+        viewModelScope.launchIO {
+            val content = ensureChapterExtracted(chapterIndex)
+            val paragraphs = content?.paragraphs.orEmpty()
+            if (paragraphs.isEmpty()) {
+                withContext(Dispatchers.Main) { ToastUtil.show("No embedded text found in chapter.") }
+                return@launchIO
+            }
+            val cachedTr = BookTranslationManager.loadCachedTranslation(
+                context = context,
+                bookId = bookId,
+                chapterOrPageIndex = chapterIndex,
+                targetLang = langOpt.code,
+            )
+            val translatedParagraphs = if (cachedTr != null && cachedTr.translatedParagraphs.isNotEmpty()) {
+                cachedTr.translatedParagraphs
+            } else {
+                val keys = geminiTtsCredentialStore.getApiKeys()
+                val trEngine = BookTranslationManager.getSavedEngine(context, hasGeminiKeys = keys.isNotEmpty())
+                withContext(Dispatchers.Main) { ToastUtil.show("Translating chapter to ${langOpt.displayName}…") }
+                val res = BookTranslationManager.translateParagraphs(
+                    context = context,
+                    bookId = bookId,
+                    chapterOrPageIndex = chapterIndex,
+                    originalParagraphs = paragraphs,
+                    targetLang = langOpt.code,
+                    engine = trEngine,
+                    geminiApiKeys = keys,
+                    sourceLang = _book.value?.language ?: "en",
+                )
+                val tr = res.getOrNull()
+                if (tr == null || tr.translatedParagraphs.isEmpty()) {
+                    withContext(Dispatchers.Main) {
+                        ToastUtil.show(res.exceptionOrNull()?.message ?: "Translation failed.")
+                    }
+                    return@launchIO
+                }
+                tr.translatedParagraphs
+            }
+
+            val chunks = buildList {
+                val sb = StringBuilder()
+                for (p in translatedParagraphs) {
+                    val t = p.trim()
+                    if (t.isEmpty() || t == PdfTextCleaner.SKIPPED_PLACEHOLDER) continue
+                    if (sb.length + t.length > 360 && sb.isNotEmpty()) {
+                        add(sb.toString().trim())
+                        sb.clear()
+                    }
+                    if (sb.isNotEmpty()) sb.append("\n")
+                    sb.append(t)
+                }
+                if (sb.isNotEmpty()) add(sb.toString().trim())
+            }
+            if (chunks.isEmpty()) return@launchIO
+
+            val cache = TtsChunkCache(context)
+            val geminiKeys = geminiTtsCredentialStore.getApiKeys()
+            var succeeded = 0
+            chunks.forEachIndexed { idx, chunkText ->
+                runCatching {
+                    if (useGemini && geminiKeys.isNotEmpty()) {
+                        val res = GeminiTtsClient.synthesizeWithRotationDetailed(
+                            text = chunkText,
+                            apiKeys = geminiKeys,
+                            model = modelName,
+                            voice = GeminiTtsClient.sanitizeCoreVoiceName(prefs?.geminiVoice),
+                            stylePrompt = "Speak naturally in ${langOpt.displayName}.",
+                        )
+                        cache.put(
+                            key = TtsChunkCache.CacheKey(bookId, chapterIndex, idx, engineName, modelName, voiceTag),
+                            audio = res.audio,
+                            totalChunksInChapter = chunks.size,
+                        )
+                    } else {
+                        val res = EdgeTtsClient.synthesizeWithBoundaries(
+                            text = chunkText,
+                            voiceShortName = langOpt.preferredEdgeVoice,
+                            locale = langOpt.ttsLocaleTag,
+                        )
+                        cache.put(
+                            key = TtsChunkCache.CacheKey(
+                                bookId,
+                                chapterIndex,
+                                idx,
+                                TTSEngineType.EDGE_TTS.name,
+                                "default",
+                                langOpt.preferredEdgeVoice,
+                            ),
+                            audio = res.audio,
+                            boundaries = res.boundaries,
+                            totalChunksInChapter = chunks.size,
+                        )
+                    }
+                    succeeded++
+                }.onFailure {
+                    Logger.w("PdfReaderViewModel: translated audio chunk $idx failed: ${it.message}")
+                }
+            }
+
+            if (succeeded > 0) {
+                val finalEngine = if (useGemini && geminiKeys.isNotEmpty()) engineName else TTSEngineType.EDGE_TTS.name
+                val finalModel = if (finalEngine == TTSEngineType.GEMINI.name) modelName else "default"
+                val finalVoice = if (finalEngine == TTSEngineType.GEMINI.name) voiceTag else langOpt.preferredEdgeVoice
+                val poolDir = cache.poolDirFor(
+                    TtsChunkCache.CacheKey(bookId, chapterIndex, 0, finalEngine, finalModel, finalVoice)
+                )
+                val mf = File(poolDir, TtsChunkCache.MANIFEST_FILE_NAME)
+                if (mf.exists()) {
+                    val existing = runCatching { OfflineChapterManifest.fromJsonString(mf.readText()) }.getOrNull()
+                    if (existing != null) {
+                        val chTitle = _pdfChapters.value.getOrNull(chapterIndex)?.title.orEmpty()
+                        mf.writeText(existing.copy(pinned = true, chapterTitle = chTitle).toJsonString())
+                    }
+                }
+                offlineTtsRepository.notifyPoolChanged()
+                withContext(Dispatchers.Main) {
+                    ToastUtil.show("Saved ${langOpt.displayName} audio offline")
+                }
+            }
+        }
     }
 
     fun downloadOfflineChapter(chapterIndex: Int, mode: OfflineTtsMode) {

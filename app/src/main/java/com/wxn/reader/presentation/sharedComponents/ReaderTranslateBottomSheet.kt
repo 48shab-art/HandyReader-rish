@@ -4,6 +4,7 @@ import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.detectTapGestures
@@ -155,8 +156,8 @@ fun ReaderTranslateBottomSheet(
             Surface(
                 shape = RoundedCornerShape(28.dp),
                 color = MaterialTheme.colorScheme.surfaceContainerLow,
-                tonalElevation = 6.dp,
-                shadowElevation = 14.dp,
+                tonalElevation = 4.dp,
+                shadowElevation = 6.dp,
                 modifier = Modifier
                     .widthIn(max = 540.dp)
                     .fillMaxWidth()
@@ -261,7 +262,7 @@ fun ReaderTranslateBottomSheet(
 
                     // Borderless tonal Reading Mode selector (Original | Translated | Bilingual)
                     Surface(
-                        shape = RoundedCornerShape(16.dp),
+                        shape = CircleShape,
                         color = MaterialTheme.colorScheme.surfaceContainerHigh,
                         modifier = Modifier.fillMaxWidth(),
                     ) {
@@ -275,14 +276,14 @@ fun ReaderTranslateBottomSheet(
                                 val selected = displayMode == mode
                                 Surface(
                                     onClick = { onDisplayModeSelected(mode) },
-                                    shape = RoundedCornerShape(12.dp),
+                                    shape = if (selected) CircleShape else RoundedCornerShape(12.dp),
                                     color = if (selected) {
-                                        MaterialTheme.colorScheme.primaryContainer
+                                        MaterialTheme.colorScheme.primary
                                     } else {
                                         Color.Transparent
                                     },
                                     contentColor = if (selected) {
-                                        MaterialTheme.colorScheme.onPrimaryContainer
+                                        MaterialTheme.colorScheme.onPrimary
                                     } else {
                                         MaterialTheme.colorScheme.onSurfaceVariant
                                     },
@@ -323,7 +324,7 @@ fun ReaderTranslateBottomSheet(
                                 fontWeight = FontWeight.Medium,
                             )
                             Surface(
-                                shape = RoundedCornerShape(16.dp),
+                                shape = CircleShape,
                                 color = MaterialTheme.colorScheme.surfaceContainerHigh,
                                 modifier = Modifier.fillMaxWidth(),
                             ) {
@@ -337,14 +338,14 @@ fun ReaderTranslateBottomSheet(
                                         val selected = bilingualAudioMode == audioMode
                                         Surface(
                                             onClick = { onBilingualAudioModeSelected?.invoke(audioMode) },
-                                            shape = RoundedCornerShape(12.dp),
+                                            shape = if (selected) CircleShape else RoundedCornerShape(12.dp),
                                             color = if (selected) {
-                                                MaterialTheme.colorScheme.secondaryContainer
+                                                MaterialTheme.colorScheme.primary
                                             } else {
                                                 Color.Transparent
                                             },
                                             contentColor = if (selected) {
-                                                MaterialTheme.colorScheme.onSecondaryContainer
+                                                MaterialTheme.colorScheme.onPrimary
                                             } else {
                                                 MaterialTheme.colorScheme.onSurfaceVariant
                                             },
@@ -679,16 +680,24 @@ private fun LanguageTonalPill(
     selected: Boolean,
     onClick: () -> Unit,
 ) {
+    val corner by animateDpAsState(
+        targetValue = if (selected) 12.dp else 50.dp,
+        animationSpec = spring(
+            dampingRatio = 0.78f,
+            stiffness = Spring.StiffnessMediumLow,
+        ),
+        label = "langPillCorner",
+    )
     Surface(
         onClick = onClick,
-        shape = CircleShape,
+        shape = RoundedCornerShape(corner),
         color = if (selected) {
-            MaterialTheme.colorScheme.primaryContainer
+            MaterialTheme.colorScheme.primary
         } else {
             MaterialTheme.colorScheme.surfaceContainerHigh
         },
         contentColor = if (selected) {
-            MaterialTheme.colorScheme.onPrimaryContainer
+            MaterialTheme.colorScheme.onPrimary
         } else {
             MaterialTheme.colorScheme.onSurface
         },

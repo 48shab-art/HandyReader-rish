@@ -10,7 +10,8 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -397,17 +398,24 @@ fun ChaptersPager(
     val scopedStatuses by remember(currentBook?.id) {
         viewModel.observeScopedOfflineChapterStatuses()
     }.collectAsStateWithLifecycle(initialValue = emptyMap())
+    val savedBadgesByChapter by remember(currentBook?.id) {
+        viewModel.observeSavedLanguageEngineBadges()
+    }.collectAsStateWithLifecycle(initialValue = emptyMap())
 
     ChaptersListContent(
         tableOfContents = tableOfContents,
         curChapterIndex = curChapterIndex,
         hasGeminiKey = geminiApiKey.isNotBlank(),
         scopedStatuses = scopedStatuses,
+        savedBadgesByChapter = savedBadgesByChapter,
         isDrawerOpen = isDrawerOpen,
         batchDownloadState = batchDownloadState,
         onChapterSelect = onChapterSelect,
         onDownloadChapter = { chapterIndex, mode ->
             viewModel.downloadOfflineChapter(chapterIndex, mode)
+        },
+        onDownloadChapterWithLang = { chapterIndex, mode, audioLang ->
+            viewModel.downloadOfflineChapterWithLang(chapterIndex, mode, audioLang)
         },
         onDownloadAllChapters = { mode ->
             viewModel.downloadAllOfflineChapters(mode)
@@ -437,12 +445,14 @@ fun PdfChaptersDrawer(
     curChapterIndex: Int,
     hasGeminiKey: Boolean,
     scopedStatuses: Map<Int, ScopedChapterDownloadStatus>,
+    savedBadgesByChapter: Map<Int, List<String>> = emptyMap(),
     batchDownloadState: MainReadViewModel.BatchChapterDownloadState,
     isOpen: Boolean,
     bottomClearance: Dp = 112.dp,
     onClose: () -> Unit,
     onChapterSelect: (BookChapter) -> Unit,
     onDownloadChapter: (Int, OfflineTtsMode) -> Unit,
+    onDownloadChapterWithLang: ((Int, OfflineTtsMode, String) -> Unit)? = null,
     onDownloadAllChapters: (OfflineTtsMode) -> Unit,
     onCancelAllDownloads: () -> Unit,
     onCancelChapterDownload: (Int) -> Unit,
@@ -536,10 +546,12 @@ fun PdfChaptersDrawer(
                 curChapterIndex = curChapterIndex,
                 hasGeminiKey = hasGeminiKey,
                 scopedStatuses = scopedStatuses,
+                savedBadgesByChapter = savedBadgesByChapter,
                 isDrawerOpen = isOpen,
                 batchDownloadState = batchDownloadState,
                 onChapterSelect = onChapterSelect,
                 onDownloadChapter = onDownloadChapter,
+                onDownloadChapterWithLang = onDownloadChapterWithLang,
                 onDownloadAllChapters = onDownloadAllChapters,
                 onCancelAllDownloads = onCancelAllDownloads,
                 onCancelChapterDownload = onCancelChapterDownload,
@@ -557,10 +569,12 @@ private fun ChaptersListContent(
     curChapterIndex: Int,
     hasGeminiKey: Boolean,
     scopedStatuses: Map<Int, ScopedChapterDownloadStatus>,
+    savedBadgesByChapter: Map<Int, List<String>> = emptyMap(),
     isDrawerOpen: Boolean,
     batchDownloadState: MainReadViewModel.BatchChapterDownloadState,
     onChapterSelect: (BookChapter) -> Unit,
     onDownloadChapter: (Int, OfflineTtsMode) -> Unit,
+    onDownloadChapterWithLang: ((Int, OfflineTtsMode, String) -> Unit)? = null,
     onDownloadAllChapters: (OfflineTtsMode) -> Unit,
     onCancelAllDownloads: () -> Unit,
     onCancelChapterDownload: (Int) -> Unit,
@@ -715,6 +729,7 @@ private fun ChaptersListContent(
                     isCurrentChapter = index == activeListIndex,
                     downloadState = downloadState,
                     otherSavedVoices = scopedStatus.otherSavedVoices,
+                    savedLangEngineBadges = savedBadgesByChapter[chapter.chapterIndex].orEmpty(),
                     onClick = { onChapterSelect(chapter) },
                     onDownloadAction = {
                         when (downloadState) {
@@ -753,8 +768,16 @@ private fun ChaptersListContent(
             chapterTitle = targetChapter.chapterName,
             hasGeminiKey = hasGeminiKey,
             enginePercentages = percentages,
+            savedLangEngineBadges = savedBadgesByChapter[targetChapter.chapterIndex].orEmpty(),
             onSelectMode = { mode ->
                 onDownloadChapter(targetChapter.chapterIndex, mode)
+            },
+            onSelectModeWithLang = { mode, audioLang ->
+                if (onDownloadChapterWithLang != null) {
+                    onDownloadChapterWithLang(targetChapter.chapterIndex, mode, audioLang)
+                } else {
+                    onDownloadChapter(targetChapter.chapterIndex, mode)
+                }
             },
             onDismiss = { pendingDownloadChapter = null },
         )
@@ -814,12 +837,14 @@ private fun ChaptersListContent(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun ChapterItem(
     chapter: BookChapter,
     isCurrentChapter: Boolean,
     downloadState: OfflineChapterDownloadState = OfflineChapterDownloadState.NotDownloaded,
     otherSavedVoices: List<SavedChapterVoiceInfo> = emptyList(),
+    savedLangEngineBadges: List<String> = emptyList(),
     onClick: () -> Unit,
     onDownloadAction: () -> Unit = {},
 ) {
@@ -906,6 +931,28 @@ fun ChapterItem(
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.72f),
                     )
+                }
+                if (savedLangEngineBadges.isNotEmpty()) {
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                        modifier = Modifier.padding(top = 4.dp),
+                    ) {
+                        savedLangEngineBadges.forEach { badge ->
+                            Surface(
+                                shape = CircleShape,
+                                color = MaterialTheme.colorScheme.secondaryContainer,
+                                contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
+                            ) {
+                                Text(
+                                    text = badge,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = FontWeight.Medium,
+                                    modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp),
+                                )
+                            }
+                        }
+                    }
                 }
                 if (otherSavedVoices.isNotEmpty()) {
                     val savedNames = otherSavedVoices.joinToString(", ") { it.displayName }

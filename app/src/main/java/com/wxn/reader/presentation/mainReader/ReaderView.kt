@@ -3,6 +3,7 @@ package com.wxn.reader.presentation.mainReader
 import android.Manifest
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.graphics.BitmapFactory
 import android.net.Uri
 import android.os.Build
 import android.provider.Settings
@@ -76,6 +77,10 @@ import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.window.Popup
 import androidx.compose.ui.window.PopupProperties
 import androidx.core.content.ContextCompat
+import androidx.palette.graphics.Palette
+import com.wxn.base.bean.TtsPlaybackStatus
+import com.wxn.reader.data.model.ExpressiveThemePrefsStore
+import kotlinx.coroutines.withContext
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -163,10 +168,32 @@ fun ReaderView(
     val isBookmarked by viewModel.isBookmarked.collectAsStateWithLifecycle()
 
     val ttsPlayStatus by viewModel.ttsPlayStatus.collectAsStateWithLifecycle()
+    val ttsState by viewModel.ttsState.collectAsStateWithLifecycle()
     val ttsSpeed by viewModel.ttsSpeed.collectAsStateWithLifecycle()
     val ttsPitch by viewModel.ttsPitch.collectAsStateWithLifecycle()
     val ttsLanguage by viewModel.ttsLanguage.collectAsStateWithLifecycle()
     val ttsPlayTimes by viewModel.ttsPlayTimes.collectAsStateWithLifecycle()
+    val isTtsPlayerMinimized by viewModel.isTtsPlayerMinimized.collectAsStateWithLifecycle()
+    val autoMinimizeFixedPages by viewModel.autoMinimizeFixedPages.collectAsStateWithLifecycle()
+
+    LaunchedEffect(book?.coverImage) {
+        val coverPath = book?.coverImage?.takeIf { it.isNotBlank() }
+        if (coverPath != null) {
+            val dominant = withContext(Dispatchers.IO) {
+                runCatching {
+                    val file = java.io.File(coverPath)
+                    if (!file.exists()) return@runCatching null
+                    val bmp = BitmapFactory.decodeFile(file.absolutePath) ?: return@runCatching null
+                    val palette = Palette.from(bmp).generate()
+                    bmp.recycle()
+                    palette.getVibrantColor(palette.getDominantColor(0)).takeIf { it != 0 }
+                }.getOrNull()
+            }
+            ExpressiveThemePrefsStore.updateCoverArtSeedArgb(dominant)
+        } else {
+            ExpressiveThemePrefsStore.updateCoverArtSeedArgb(null)
+        }
+    }
 
     val showBatteryDialog by viewModel.showBatteryOptimizationDialog.collectAsStateWithLifecycle()
 
@@ -376,6 +403,17 @@ fun ReaderView(
             // 阅读信息条（翻页/滚动两模式统一覆盖层；无 pointer 消费，点击穿透到阅读画布）
             ReaderInfoBarHost(viewModel = viewModel)
 
+            val chapterTranslationState by viewModel.chapterTranslationState.collectAsStateWithLifecycle()
+            if (readerPreferences.scroll != 6 &&
+                chapterTranslationState.displayMode != TranslationDisplayMode.ORIGINAL &&
+                chapterTranslationState.cachedTranslation?.translatedParagraphs?.isNotEmpty() == true
+            ) {
+                ChapterTranslatedOverlay(
+                    viewModel = viewModel,
+                    bgColor = readerPageBgColor,
+                )
+            }
+
             val curChapterName by viewModel.curChapterName.collectAsStateWithLifecycle()
 
             NavigationLoadingOverlay(visible = navigationLoading.isLoading)
@@ -410,7 +448,6 @@ fun ReaderView(
             val readerTextColor = remember(readerPreferences.textColor) {
                 readerPreferences.textColor.toComposeColor()
             }
-            val chapterTranslationState by viewModel.chapterTranslationState.collectAsStateWithLifecycle()
 
             AnimatedVisibility(
                 visible = areToolbarsVisible,
@@ -466,6 +503,35 @@ fun ReaderView(
                 navBarBottomDp + 16.dp
             }
 
+            val epubOverlapCaption = remember(
+                readerPreferences.scroll,
+                ttsPlayStatus,
+                isTtsPlayerMinimized,
+                ttsState.currentLocator,
+                ttsState.currentSentenceIndex,
+            ) {
+                if (readerPreferences.scroll == 6 ||
+                    ttsPlayStatus == TtsPlaybackStatus.IDLE ||
+                    isTtsPlayerMinimized
+                ) {
+                    null
+                } else {
+                    val page = viewModel.pageController.currentPage()
+                    val loc = ttsState.currentLocator
+                    val spokenText = ttsState.speakingSentences
+                        .getOrNull(ttsState.currentSentenceIndex)
+                        ?.sentence
+                        ?.trim()
+                    if (page != null && loc != null && !spokenText.isNullOrBlank()) {
+                        val overlapsFade = page.textLines.any { line ->
+                            line.paragraphIndex == loc.startParagraphIndex &&
+                                line.lineBottom > page.height * 0.65f
+                        }
+                        if (overlapsFade) spokenText else null
+                    } else null
+                }
+            }
+
             TtsPlayer(
                 viewModel = viewModel,
                 areToolbarsVisible = areToolbarsVisible,
@@ -476,6 +542,11 @@ fun ReaderView(
                 pitch = ttsPitch,
                 playTimes = ttsPlayTimes,
                 language = ttsLanguage,
+                isMinimized = isTtsPlayerMinimized,
+                onToggleMinimize = { viewModel.setTtsPlayerMinimized(it) },
+                autoMinimizeFixedPages = autoMinimizeFixedPages,
+                onAutoMinimizeFixedPagesChanged = { viewModel.setAutoMinimizeFixedPages(it) },
+                epubOverlapCaption = epubOverlapCaption,
                 onPlay = {
                     viewModel.resumeTtsPlaying()
                 },

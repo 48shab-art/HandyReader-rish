@@ -24,6 +24,7 @@
          与原 AppCompat 主题不一致的闪屏（原行为：框架默认 windowBackground）
     -->
     <style name="Theme.App.Main" parent="android:Theme.Material.Light.NoActionBar">
+        <item name="android:windowBackground">@color/splash_background_light</item>
         <item name="android:statusBarColor">@android:color/transparent</item>
         <item name="android:navigationBarColor">@android:color/transparent</item>
     </style>

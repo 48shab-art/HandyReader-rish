@@ -1,10 +1,13 @@
 package com.wxn.reader
 
 import android.content.Intent
+import android.content.res.Configuration
+import android.graphics.drawable.ColorDrawable
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.os.SystemClock
+import android.util.Log
 import android.view.KeyEvent
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
@@ -79,11 +82,31 @@ class MainActivity : BaseActivity() {
     @Volatile
     private var firstRoomEmissionComplete = false
 
+    private val purchaseHelper: PurchaseHelper by lazy(LazyThreadSafetyMode.NONE) {
+        PurchaseHelper(this)
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
-        super.onCreate(savedInstanceState)
         val splashScreen = installSplashScreen()
         val splashStartMs = SystemClock.elapsedRealtime()
+        super.onCreate(savedInstanceState)
+        if (BuildConfig.DEBUG) {
+            val sinceApp = if (BookApplication.appStartElapsedMs > 0L) {
+                splashStartMs - BookApplication.appStartElapsedMs
+            } else {
+                0L
+            }
+            Log.d("StartupPerf", "MainActivity.onCreate @ +${sinceApp}ms")
+        }
         enableEdgeToEdge()
+        val isNightMode = (resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) ==
+            Configuration.UI_MODE_NIGHT_YES
+        window.setBackgroundDrawable(
+            ColorDrawable(
+                if (isNightMode) android.graphics.Color.parseColor("#171717")
+                else android.graphics.Color.WHITE
+            )
+        )
         @Suppress("DEPRECATION")
         window.statusBarColor = android.graphics.Color.TRANSPARENT
         @Suppress("DEPRECATION")
@@ -94,21 +117,37 @@ class MainActivity : BaseActivity() {
         }
 
         lifecycleScope.launch(Dispatchers.IO) {
-            withTimeoutOrNull(800L) {
+            withTimeoutOrNull(2500L) {
                 runCatching { booksRepository.getRecentlyReadBooks(1).firstOrNull() }
             }
             firstRoomEmissionComplete = true
+            if (BuildConfig.DEBUG) {
+                val base = if (BookApplication.appStartElapsedMs > 0L) BookApplication.appStartElapsedMs else splashStartMs
+                Log.d("StartupPerf", "MainActivity firstRoomEmission @ +${SystemClock.elapsedRealtime() - base}ms")
+            }
         }
 
+        var splashDismissLogged = false
         splashScreen.setKeepOnScreenCondition {
-            val timedOut = SystemClock.elapsedRealtime() - splashStartMs >= 800L
-            !timedOut && (viewModel.isLoading.value || !firstRoomEmissionComplete)
+            val timedOut = SystemClock.elapsedRealtime() - splashStartMs >= 2500L
+            val keep = !timedOut && (
+                viewModel.isLoading.value ||
+                    viewModel.startDestination.value == null ||
+                    !firstRoomEmissionComplete
+                )
+            if (!keep && BuildConfig.DEBUG && !splashDismissLogged) {
+                splashDismissLogged = true
+                val base = if (BookApplication.appStartElapsedMs > 0L) BookApplication.appStartElapsedMs else splashStartMs
+                Log.d("StartupPerf", "Splash dismissed (timedOut=$timedOut) @ +${SystemClock.elapsedRealtime() - base}ms")
+            }
+            keep
         }
 
-        val purchaseHelper = PurchaseHelper(this)
-
-        ChapterProvider.init(this, readTipPreferencesUtil, readerPreferencesUtil)
-        RenderResources.init(this)
+        // Defer non-first-frame reader engine initialization until after first frame
+        window.decorView.post {
+            ChapterProvider.init(this, readTipPreferencesUtil, readerPreferencesUtil)
+            RenderResources.init(this)
+        }
 
         // 记录首次启动时间戳（幂等，仅首次启动写入一次）
         lifecycleScope.launchIO {

@@ -24,7 +24,7 @@ object GeminiPcmPolish {
     private const val ACTIVE_SPEECH_FLOOR = 0.01f     // ~ -40 dBFS
     private const val TARGET_ACTIVE_RMS = 0.1585f     // ~ -16 LUFS
     private const val MIN_GAIN = 0.55f
-    private const val MAX_GAIN = 2.40f
+    private const val MAX_GAIN = 1.75f
     private const val LIMITER_KNEE = 0.80f
     private const val LIMITER_HEADROOM = 0.18f
     private const val DEHARSH_FREQ_HZ = 6000.0

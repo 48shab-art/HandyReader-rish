@@ -1,5 +1,6 @@
 package com.wxn.reader.presentation.home.components
 
+import android.content.res.Configuration
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
@@ -9,16 +10,18 @@ import androidx.compose.animation.SharedTransitionScope
 import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.togetherWith
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -30,12 +33,12 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
-import androidx.compose.foundation.layout.wrapContentHeight
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
@@ -50,14 +53,10 @@ import androidx.compose.material.icons.rounded.SkipNext
 import androidx.compose.material.icons.rounded.SkipPrevious
 import androidx.compose.material3.BottomSheetDefaults
 import androidx.compose.material3.Button
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.SegmentedButton
-import androidx.compose.material3.SegmentedButtonDefaults
-import androidx.compose.material3.SingleChoiceSegmentedButtonRow
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -72,6 +71,7 @@ import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.scale
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.RoundRect
@@ -83,10 +83,11 @@ import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
@@ -104,9 +105,14 @@ import com.wxn.reader.R
 import com.wxn.reader.presentation.bookReader.components.GboardSpeedPill
 import com.wxn.reader.presentation.sharedComponents.BookCover
 import com.wxn.reader.service.TtsState
+import com.wxn.reader.ui.theme.ExpressiveLoadingIndicator
+import com.wxn.reader.ui.theme.LocalAmoledBlack
 import com.wxn.reader.ui.theme.M3Motion
 import com.wxn.reader.ui.theme.Slider
 import com.wxn.reader.ui.theme.SystemBarContrastEffect
+import com.wxn.reader.util.tts.TtsChunkCache
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import kotlin.math.cos
 import kotlin.math.sin
 
@@ -145,9 +151,23 @@ private fun radialScallopedShape(
 }
 
 val Clover4LeafShape: Shape = radialScallopedShape(lobes = 4, baseRadiusFraction = 0.44f, amplitudeFraction = 0.085f)
+val Flower6LobeShape: Shape = radialScallopedShape(lobes = 6, baseRadiusFraction = 0.44f, amplitudeFraction = 0.068f)
 val CookieShape: Shape = radialScallopedShape(lobes = 8, baseRadiusFraction = 0.45f, amplitudeFraction = 0.045f)
 val SoftBurstShape: Shape = radialScallopedShape(lobes = 10, baseRadiusFraction = 0.43f, amplitudeFraction = 0.065f)
 val SunnyShape: Shape = radialScallopedShape(lobes = 12, baseRadiusFraction = 0.42f, amplitudeFraction = 0.070f)
+val SquircleShape: Shape = RoundedCornerShape(32)
+val ArchShape: Shape = RoundedCornerShape(topStartPercent = 50, topEndPercent = 50, bottomStartPercent = 18, bottomEndPercent = 18)
+
+val CuratedCoverArtShapes: List<Shape> = listOf(
+    Clover4LeafShape,
+    CookieShape,
+    SoftBurstShape,
+    SunnyShape,
+    CircleShape,
+    SquircleShape,
+    ArchShape,
+    Flower6LobeShape,
+)
 
 fun miniBarShapeFor(shape: MiniBarThumbnailShape): Shape = when (shape) {
     MiniBarThumbnailShape.CLOVER_4_LEAF -> Clover4LeafShape
@@ -165,8 +185,8 @@ private enum class NowPlayingSheetMode {
 private const val SHARED_NOW_PLAYING_CONTAINER_KEY = "nowPlayingPillToSheetContainer"
 
 /**
- * Rotates only the outer expressive polygon mask ([thumbnailShape]) by [spinDeg] while
- * counter-rotating the inner cover artwork by `-spinDeg` so the book cover stays upright at 0°.
+ * 2.5D Layered Cover Art Frame: renders a soft offset depth card behind the outer expressive
+ * polygon mask ([thumbnailShape]) while counter-rotating the inner artwork so the cover stays upright.
  */
 @Composable
 private fun ExpressiveSpinningCoverFrame(
@@ -175,30 +195,51 @@ private fun ExpressiveSpinningCoverFrame(
     thumbnailShape: Shape,
     spinDeg: Float,
     showText: Boolean,
+    layered25D: Boolean = false,
     modifier: Modifier = Modifier,
 ) {
-    Box(
-        modifier = modifier
-            .graphicsLayer { rotationZ = spinDeg }
-            .clip(thumbnailShape),
-    ) {
-        BookCover(
-            coverImage = coverImage,
-            title = title,
-            author = "",
-            isAudiobook = true,
+    Box(modifier = modifier, contentAlignment = Alignment.Center) {
+        if (layered25D) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize(0.92f)
+                    .offset(x = 7.dp, y = 8.dp)
+                    .graphicsLayer { rotationZ = spinDeg * 0.45f + 8f }
+                    .clip(thumbnailShape)
+                    .background(MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f)),
+            )
+            Box(
+                modifier = Modifier
+                    .fillMaxSize(0.96f)
+                    .offset(x = (-4).dp, y = 4.dp)
+                    .graphicsLayer { rotationZ = -spinDeg * 0.25f - 4f }
+                    .clip(thumbnailShape)
+                    .background(MaterialTheme.colorScheme.tertiaryContainer.copy(alpha = 0.45f)),
+            )
+        }
+        Box(
             modifier = Modifier
                 .fillMaxSize()
-                .graphicsLayer {
-                    rotationZ = -spinDeg
-                    // Slight 6% bleed ensures artwork fills outer polygon tips (max 0.525r) at any rotation.
-                    scaleX = 1.06f
-                    scaleY = 1.06f
-                },
-            shape = RectangleShape,
-            showText = showText,
-            contentScale = ContentScale.Crop,
-        )
+                .graphicsLayer { rotationZ = spinDeg }
+                .clip(thumbnailShape),
+        ) {
+            BookCover(
+                coverImage = coverImage,
+                title = title,
+                author = "",
+                isAudiobook = true,
+                modifier = Modifier
+                    .fillMaxSize()
+                    .graphicsLayer {
+                        rotationZ = -spinDeg
+                        scaleX = 1.06f
+                        scaleY = 1.06f
+                    },
+                shape = RectangleShape,
+                showText = showText,
+                contentScale = ContentScale.Crop,
+            )
+        }
     }
 }
 
@@ -285,10 +326,47 @@ fun MiniNowPlayingBar(
         }
     }
 
-    val isLightTheme = MaterialTheme.colorScheme.surface.luminance() > 0.5f
-    val borderColor = MaterialTheme.colorScheme.outlineVariant.copy(
-        alpha = if (isLightTheme) 0.50f else 0.32f,
-    )
+    val context = LocalContext.current
+    var bufferedRanges by remember { mutableStateOf<List<ClosedFloatingPointRange<Float>>>(emptyList()) }
+    LaunchedEffect(
+        isExpanded,
+        ttsState.bookId,
+        ttsState.currentChapterIndex,
+        liveEngineCode,
+        ttsState.activeGeminiModel,
+        ttsState.geminiVoice,
+        ttsState.edgeVoice,
+        ttsState.engineModel,
+        ttsState.currentChunkIndex,
+    ) {
+        if (!isExpanded || ttsState.bookId <= 0L) {
+            bufferedRanges = emptyList()
+            return@LaunchedEffect
+        }
+        val engineEnum = TTSEngineType.fromCode(liveEngineCode)
+        val model = when (engineEnum) {
+            TTSEngineType.GEMINI -> ttsState.activeGeminiModel.ifBlank { ttsState.geminiModel }
+            TTSEngineType.OFFLINE_NEURAL_AI -> ttsState.engineModel.ifBlank { "default" }
+            else -> "default"
+        }
+        val voice = when (engineEnum) {
+            TTSEngineType.GEMINI -> ttsState.geminiVoice
+            TTSEngineType.EDGE_TTS -> ttsState.edgeVoice
+            TTSEngineType.OFFLINE_NEURAL_AI -> "spk${ttsState.modelSpeaker}"
+            TTSEngineType.SYSTEM -> ttsState.language.toLanguageTag()
+        }
+        val spans = withContext(Dispatchers.IO) {
+            TtsChunkCache(context.applicationContext).getCachedChunkSpans(
+                bookId = ttsState.bookId,
+                chapterIndex = ttsState.currentChapterIndex,
+                engine = engineEnum.name,
+                model = model,
+                voice = voice,
+            )
+        }
+        bufferedRanges = spans
+    }
+
     val dragThresholdPx = with(LocalDensity.current) { 24.dp.toPx() }
 
     val pillToSheetClip = remember {
@@ -358,9 +436,8 @@ fun MiniNowPlayingBar(
                         Surface(
                             shape = CircleShape,
                             color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                            tonalElevation = 6.dp,
-                            shadowElevation = 10.dp,
-                            border = BorderStroke(1.dp, borderColor),
+                            tonalElevation = 4.dp,
+                            shadowElevation = 6.dp,
                             modifier = Modifier
                                 .widthIn(max = 520.dp)
                                 .fillMaxWidth()
@@ -440,7 +517,7 @@ fun MiniNowPlayingBar(
                                     ) {
                                         Box(contentAlignment = Alignment.Center) {
                                             if (isPending) {
-                                                CircularProgressIndicator(
+                                                ExpressiveLoadingIndicator(
                                                     modifier = Modifier.size(18.dp),
                                                     strokeWidth = 2.dp,
                                                     color = MaterialTheme.colorScheme.onPrimaryContainer,
@@ -493,18 +570,16 @@ fun MiniNowPlayingBar(
                     Box(
                         modifier = Modifier
                             .fillMaxSize()
-                            .statusBarsPadding()
-                            .navigationBarsPadding()
-                            .padding(horizontal = 12.dp, vertical = 12.dp),
+                            .statusBarsPadding(),
                         contentAlignment = Alignment.BottomCenter,
                     ) {
                         ExpandedNowPlayingFloatingSheet(
                             ttsState = ttsState,
                             engineLabel = engineLabel,
                             chapterProgress = chapterProgress,
+                            bufferedRanges = bufferedRanges,
                             cloverSpinDeg = cloverSpinDeg,
                             thumbnailShape = thumbnailShape,
-                            borderColor = borderColor,
                             onRememberSheetMode = onRememberSheetMode,
                             onDismiss = { isExpanded = false },
                             onTogglePlayPause = onTogglePlayPause,
@@ -518,7 +593,7 @@ fun MiniNowPlayingBar(
                                 onReadAlong()
                             },
                             modifier = Modifier
-                                .widthIn(max = 520.dp)
+                                .widthIn(max = 780.dp)
                                 .fillMaxWidth(),
                             sharedBoundsModifier = Modifier.sharedBounds(
                                 sharedContentState = rememberSharedContentState(key = SHARED_NOW_PLAYING_CONTAINER_KEY),
@@ -541,9 +616,9 @@ private fun ExpandedNowPlayingFloatingSheet(
     ttsState: TtsState,
     engineLabel: String,
     chapterProgress: Float,
+    bufferedRanges: List<ClosedFloatingPointRange<Float>>,
     cloverSpinDeg: Float,
     thumbnailShape: Shape,
-    borderColor: Color,
     onRememberSheetMode: (String) -> Unit,
     onDismiss: () -> Unit,
     onTogglePlayPause: () -> Unit,
@@ -569,11 +644,19 @@ private fun ExpandedNowPlayingFloatingSheet(
         }
     }
     var mode by rememberSaveable(initialMode) { mutableStateOf(initialMode) }
+    var shapeIdx by rememberSaveable(ttsState.bookId) { mutableStateOf(-1) }
+    val activeCoverShape = if (shapeIdx >= 0) {
+        CuratedCoverArtShapes[shapeIdx % CuratedCoverArtShapes.size]
+    } else {
+        thumbnailShape
+    }
 
     val isPlaying = ttsState.ttsPlayerStatus.isPlaying
     val isPending = ttsState.ttsPlayerStatus == TtsPlaybackStatus.PENDING_PLAYING ||
         ttsState.ttsPlayerStatus == TtsPlaybackStatus.PENDING_PAUSE
     val totalSentences = ttsState.speakingSentences.size
+    val isAmoled = LocalAmoledBlack.current
+    val isLandscape = LocalConfiguration.current.orientation == Configuration.ORIENTATION_LANDSCAPE
 
     var isScrubbing by remember { mutableStateOf(false) }
     var scrubProgress by remember { mutableFloatStateOf(chapterProgress) }
@@ -596,16 +679,15 @@ private fun ExpandedNowPlayingFloatingSheet(
         )
     }
 
-    val isTextMode = mode == NowPlayingSheetMode.TEXT
+    val sheetSurfaceColor = if (isAmoled) Color.Black else MaterialTheme.colorScheme.surfaceContainerLow
 
     Surface(
-        shape = RoundedCornerShape(28.dp),
-        color = MaterialTheme.colorScheme.surfaceContainerLow,
-        tonalElevation = 8.dp,
-        shadowElevation = 16.dp,
-        border = BorderStroke(1.dp, borderColor),
+        shape = RoundedCornerShape(topStart = 32.dp, topEnd = 32.dp),
+        color = sheetSurfaceColor,
+        tonalElevation = if (isAmoled) 0.dp else 6.dp,
+        shadowElevation = 10.dp,
         modifier = modifier
-            .then(if (isTextMode) Modifier.fillMaxHeight(0.92f) else Modifier.wrapContentHeight())
+            .fillMaxHeight(0.94f)
             .animateContentSize(
                 animationSpec = spring(
                     dampingRatio = 0.86f,
@@ -619,12 +701,12 @@ private fun ExpandedNowPlayingFloatingSheet(
     ) {
         Column(
             modifier = Modifier
-                .fillMaxWidth()
-                .then(if (isTextMode) Modifier.fillMaxHeight() else Modifier.wrapContentHeight())
+                .fillMaxSize()
+                .navigationBarsPadding()
                 .padding(horizontal = 22.dp, vertical = 10.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            // Top drag handle + 1-tap Cover | Text toggle + Engine pill (supports swipe-down to collapse)
+            // Top drag handle + 1-tap Cover | Text morph pill + Engine pill
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -641,25 +723,45 @@ private fun ExpandedNowPlayingFloatingSheet(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.SpaceBetween,
                 ) {
-                    SingleChoiceSegmentedButtonRow {
-                        listOf(
-                            NowPlayingSheetMode.COVER to stringResource(R.string.tts_now_playing_cover),
-                            NowPlayingSheetMode.TEXT to stringResource(R.string.tts_now_playing_text),
-                        ).forEachIndexed { index, (tabMode, label) ->
-                            SegmentedButton(
-                                selected = mode == tabMode,
-                                onClick = {
-                                    mode = tabMode
-                                    onRememberSheetMode(tabMode.name)
-                                },
-                                shape = SegmentedButtonDefaults.itemShape(index = index, count = 2),
-                            ) {
-                                Text(
-                                    text = label,
-                                    style = MaterialTheme.typography.labelMedium,
-                                    maxLines = 1,
-                                    softWrap = false,
-                                )
+                    Surface(
+                        shape = CircleShape,
+                        color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(4.dp),
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
+                            listOf(
+                                NowPlayingSheetMode.COVER to stringResource(R.string.tts_now_playing_cover),
+                                NowPlayingSheetMode.TEXT to stringResource(R.string.tts_now_playing_text),
+                            ).forEach { (tabMode, label) ->
+                                val selected = mode == tabMode
+                                Surface(
+                                    onClick = {
+                                        mode = tabMode
+                                        onRememberSheetMode(tabMode.name)
+                                    },
+                                    shape = if (selected) CircleShape else RoundedCornerShape(12.dp),
+                                    color = if (selected) {
+                                        MaterialTheme.colorScheme.primary
+                                    } else {
+                                        Color.Transparent
+                                    },
+                                    contentColor = if (selected) {
+                                        MaterialTheme.colorScheme.onPrimary
+                                    } else {
+                                        MaterialTheme.colorScheme.onSurfaceVariant
+                                    },
+                                ) {
+                                    Text(
+                                        text = label,
+                                        style = MaterialTheme.typography.labelMedium,
+                                        fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                                        maxLines = 1,
+                                        softWrap = false,
+                                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 7.dp),
+                                    )
+                                }
                             }
                         }
                     }
@@ -680,199 +782,358 @@ private fun ExpandedNowPlayingFloatingSheet(
                 }
             }
 
-            // Dual-Mode Content: Cover View OR Full-Height Faded Scrolling Text View
-            AnimatedContent(
-                targetState = mode,
-                transitionSpec = {
-                    fadeIn(tween(M3Motion.Duration.SHORT)) togetherWith
-                        fadeOut(tween(M3Motion.Duration.SHORT))
-                },
-                modifier = if (isTextMode) {
-                    Modifier
+            if (isLandscape) {
+                // Adaptive 2-pane landscape layout
+                Row(
+                    modifier = Modifier
                         .fillMaxWidth()
-                        .weight(1f)
-                } else {
-                    Modifier.fillMaxWidth()
-                },
-                label = "nowPlayingSheetMode",
-            ) { currentMode ->
-                if (currentMode == NowPlayingSheetMode.COVER) {
+                        .weight(1f),
+                    horizontalArrangement = Arrangement.spacedBy(20.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
                     Column(
                         modifier = Modifier
-                            .fillMaxWidth()
-                            .then(swipeDownModifier)
-                            .padding(vertical = 8.dp),
+                            .weight(0.45f)
+                            .fillMaxHeight(),
                         horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.spacedBy(14.dp),
+                        verticalArrangement = Arrangement.Center,
                     ) {
                         ExpressiveSpinningCoverFrame(
                             coverImage = ttsState.bookCover,
                             title = ttsState.bookTitle,
-                            thumbnailShape = thumbnailShape,
+                            thumbnailShape = activeCoverShape,
                             spinDeg = cloverSpinDeg,
                             showText = true,
-                            modifier = Modifier.size(210.dp),
+                            layered25D = true,
+                            modifier = Modifier
+                                .size(172.dp)
+                                .clickable { shapeIdx = (shapeIdx + 1) % CuratedCoverArtShapes.size },
+                        )
+                        Spacer(modifier = Modifier.height(10.dp))
+                        Text(
+                            text = ttsState.chapterTitle.ifBlank { ttsState.bookTitle },
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.Bold,
+                            color = MaterialTheme.colorScheme.onSurface,
+                            textAlign = TextAlign.Center,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        Text(
+                            text = "${ttsState.bookTitle} · $engineLabel",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            textAlign = TextAlign.Center,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+
+                    Column(
+                        modifier = Modifier
+                            .weight(0.55f)
+                            .fillMaxHeight(),
+                        verticalArrangement = Arrangement.SpaceBetween,
+                    ) {
+                        FadedSyncedTextView(
+                            ttsState = ttsState,
+                            sheetBg = sheetSurfaceColor,
+                            onSeekToSentence = onSeekToSentence,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .weight(1f),
                         )
 
-                        Column(
-                            horizontalAlignment = Alignment.CenterHorizontally,
-                            verticalArrangement = Arrangement.spacedBy(4.dp),
-                        ) {
-                            Text(
-                                text = ttsState.chapterTitle.ifBlank { ttsState.bookTitle },
-                                style = MaterialTheme.typography.titleLarge,
-                                fontWeight = FontWeight.Bold,
-                                color = MaterialTheme.colorScheme.onSurface,
-                                textAlign = TextAlign.Center,
-                                maxLines = 2,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                            Text(
-                                text = "${ttsState.bookTitle} · $engineLabel",
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                textAlign = TextAlign.Center,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                        }
+                        Spacer(modifier = Modifier.height(8.dp))
+
+                        ExpandedSheetPlaybackControls(
+                            ttsState = ttsState,
+                            displayedProgress = displayedProgress,
+                            bufferedRanges = bufferedRanges,
+                            totalSentences = totalSentences,
+                            isPlaying = isPlaying,
+                            isPending = isPending,
+                            onScrubChange = { next ->
+                                isScrubbing = true
+                                scrubProgress = next
+                            },
+                            onScrubFinish = {
+                                val committed = scrubProgress
+                                isScrubbing = false
+                                onScrubFinished(committed)
+                            },
+                            onSkipPrev = onSkipPrev,
+                            onSkipNext = onSkipNext,
+                            onTogglePlayPause = onTogglePlayPause,
+                            onSpeedChange = onSpeedChange,
+                            onReadAlong = onReadAlong,
+                        )
                     }
-                } else {
-                    FadedSyncedTextView(
-                        ttsState = ttsState,
-                        onSeekToSentence = onSeekToSentence,
-                        modifier = Modifier.fillMaxSize(),
+                }
+            } else {
+                // Portrait dual-mode content + bottom controls
+                AnimatedContent(
+                    targetState = mode,
+                    transitionSpec = {
+                        fadeIn(tween(M3Motion.Duration.SHORT)) togetherWith
+                            fadeOut(tween(M3Motion.Duration.SHORT))
+                    },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .weight(1f),
+                    label = "nowPlayingSheetMode",
+                ) { currentMode ->
+                    if (currentMode == NowPlayingSheetMode.COVER) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .then(swipeDownModifier)
+                                .padding(vertical = 8.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.Center,
+                        ) {
+                            ExpressiveSpinningCoverFrame(
+                                coverImage = ttsState.bookCover,
+                                title = ttsState.bookTitle,
+                                thumbnailShape = activeCoverShape,
+                                spinDeg = cloverSpinDeg,
+                                showText = true,
+                                layered25D = true,
+                                modifier = Modifier
+                                    .size(224.dp)
+                                    .clickable { shapeIdx = (shapeIdx + 1) % CuratedCoverArtShapes.size },
+                            )
+                            Spacer(modifier = Modifier.height(18.dp))
+                            Column(
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.spacedBy(4.dp),
+                            ) {
+                                Text(
+                                    text = ttsState.chapterTitle.ifBlank { ttsState.bookTitle },
+                                    style = MaterialTheme.typography.titleLarge,
+                                    fontWeight = FontWeight.Bold,
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                    textAlign = TextAlign.Center,
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                                Text(
+                                    text = "${ttsState.bookTitle} · $engineLabel",
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    textAlign = TextAlign.Center,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                        }
+                    } else {
+                        FadedSyncedTextView(
+                            ttsState = ttsState,
+                            sheetBg = sheetSurfaceColor,
+                            onSeekToSentence = onSeekToSentence,
+                            modifier = Modifier.fillMaxSize(),
+                        )
+                    }
+                }
+
+                ExpandedSheetPlaybackControls(
+                    ttsState = ttsState,
+                    displayedProgress = displayedProgress,
+                    bufferedRanges = bufferedRanges,
+                    totalSentences = totalSentences,
+                    isPlaying = isPlaying,
+                    isPending = isPending,
+                    onScrubChange = { next ->
+                        isScrubbing = true
+                        scrubProgress = next
+                    },
+                    onScrubFinish = {
+                        val committed = scrubProgress
+                        isScrubbing = false
+                        onScrubFinished(committed)
+                    },
+                    onSkipPrev = onSkipPrev,
+                    onSkipNext = onSkipNext,
+                    onTogglePlayPause = onTogglePlayPause,
+                    onSpeedChange = onSpeedChange,
+                    onReadAlong = onReadAlong,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun ExpandedSheetPlaybackControls(
+    ttsState: TtsState,
+    displayedProgress: Float,
+    bufferedRanges: List<ClosedFloatingPointRange<Float>>,
+    totalSentences: Int,
+    isPlaying: Boolean,
+    isPending: Boolean,
+    onScrubChange: (Float) -> Unit,
+    onScrubFinish: () -> Unit,
+    onSkipPrev: () -> Unit,
+    onSkipNext: () -> Unit,
+    onTogglePlayPause: () -> Unit,
+    onSpeedChange: (Float) -> Unit,
+    onReadAlong: () -> Unit,
+) {
+    Column(
+        modifier = Modifier.fillMaxWidth(),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        // Wavy buffered scrubber
+        Slider(
+            value = displayedProgress,
+            onValueChange = onScrubChange,
+            onValueChangeFinished = onScrubFinish,
+            enabled = totalSentences > 1,
+            wavyActiveTrack = true,
+            animateWave = isPlaying,
+            bufferedRanges = bufferedRanges,
+            thumbSize = 20.dp,
+            trackHeight = 5.dp,
+            modifier = Modifier.fillMaxWidth(),
+        )
+
+        // Transport controls with spring-push bounce
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(18.dp, Alignment.CenterHorizontally),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            val prevInteraction = remember { MutableInteractionSource() }
+            val prevPressed by prevInteraction.collectIsPressedAsState()
+            val prevScale by animateFloatAsState(
+                targetValue = if (prevPressed) 0.90f else 1f,
+                animationSpec = M3Motion.spatialFast(),
+                label = "sheetPrevScale",
+            )
+            Surface(
+                onClick = onSkipPrev,
+                enabled = ttsState.canSkipPrev,
+                interactionSource = prevInteraction,
+                shape = CircleShape,
+                color = MaterialTheme.colorScheme.surfaceContainerHighest.copy(
+                    alpha = if (ttsState.canSkipPrev) 1f else 0.45f,
+                ),
+                modifier = Modifier
+                    .size(48.dp)
+                    .scale(prevScale),
+            ) {
+                Box(contentAlignment = Alignment.Center) {
+                    Icon(
+                        imageVector = Icons.Rounded.SkipPrevious,
+                        contentDescription = stringResource(R.string.tts_action_prev),
+                        modifier = Modifier.size(24.dp),
                     )
                 }
             }
 
-            // Wavy scrubber
-            Slider(
-                value = displayedProgress,
-                onValueChange = { next ->
-                    isScrubbing = true
-                    scrubProgress = next
-                },
-                onValueChangeFinished = {
-                    val committed = scrubProgress
-                    isScrubbing = false
-                    onScrubFinished(committed)
-                },
-                enabled = totalSentences > 1,
-                wavyActiveTrack = true,
-                animateWave = isPlaying,
-                thumbSize = 16.dp,
-                trackHeight = 3.5.dp,
-                modifier = Modifier.fillMaxWidth(),
+            val playCorner by animateDpAsState(
+                targetValue = if (isPlaying) 16.dp else 28.dp,
+                animationSpec = spring(
+                    dampingRatio = 0.72f,
+                    stiffness = Spring.StiffnessMediumLow,
+                ),
+                label = "sheetPlayCorner",
+            )
+            val playInteraction = remember { MutableInteractionSource() }
+            val playPressed by playInteraction.collectIsPressedAsState()
+            val playScale by animateFloatAsState(
+                targetValue = if (playPressed) 0.92f else 1f,
+                animationSpec = M3Motion.spatialFast(),
+                label = "sheetPlayScale",
+            )
+            Surface(
+                onClick = onTogglePlayPause,
+                interactionSource = playInteraction,
+                shape = RoundedCornerShape(playCorner),
+                color = MaterialTheme.colorScheme.primary,
+                contentColor = MaterialTheme.colorScheme.onPrimary,
+                modifier = Modifier
+                    .size(width = 74.dp, height = 56.dp)
+                    .scale(playScale),
+            ) {
+                Box(contentAlignment = Alignment.Center) {
+                    if (isPending) {
+                        ExpressiveLoadingIndicator(
+                            modifier = Modifier.size(24.dp),
+                            strokeWidth = 2.5.dp,
+                            color = MaterialTheme.colorScheme.onPrimary,
+                        )
+                    } else {
+                        Icon(
+                            imageVector = if (isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
+                            contentDescription = stringResource(
+                                if (isPlaying) R.string.tts_action_pause else R.string.tts_action_play
+                            ),
+                            modifier = Modifier.size(30.dp),
+                        )
+                    }
+                }
+            }
+
+            val nextInteraction = remember { MutableInteractionSource() }
+            val nextPressed by nextInteraction.collectIsPressedAsState()
+            val nextScale by animateFloatAsState(
+                targetValue = if (nextPressed) 0.90f else 1f,
+                animationSpec = M3Motion.spatialFast(),
+                label = "sheetNextScale",
+            )
+            Surface(
+                onClick = onSkipNext,
+                enabled = ttsState.canSkipNext,
+                interactionSource = nextInteraction,
+                shape = CircleShape,
+                color = MaterialTheme.colorScheme.surfaceContainerHighest.copy(
+                    alpha = if (ttsState.canSkipNext) 1f else 0.45f,
+                ),
+                modifier = Modifier
+                    .size(48.dp)
+                    .scale(nextScale),
+            ) {
+                Box(contentAlignment = Alignment.Center) {
+                    Icon(
+                        imageVector = Icons.Rounded.SkipNext,
+                        contentDescription = stringResource(R.string.tts_action_next),
+                        modifier = Modifier.size(24.dp),
+                    )
+                }
+            }
+        }
+
+        // Bottom utility row: Gboard Speed Pill + Read Along CTA
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(bottom = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween,
+        ) {
+            GboardSpeedPill(
+                speed = ttsState.speed,
+                onSpeedChange = onSpeedChange,
             )
 
-            // Transport controls
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(18.dp, Alignment.CenterHorizontally),
-                verticalAlignment = Alignment.CenterVertically,
+            Button(
+                onClick = onReadAlong,
+                shape = CircleShape,
+                contentPadding = PaddingValues(horizontal = 18.dp, vertical = 10.dp),
             ) {
-                Surface(
-                    onClick = onSkipPrev,
-                    enabled = ttsState.canSkipPrev,
-                    shape = CircleShape,
-                    color = MaterialTheme.colorScheme.surfaceContainerHighest.copy(
-                        alpha = if (ttsState.canSkipPrev) 1f else 0.45f,
-                    ),
-                    modifier = Modifier.size(48.dp),
-                ) {
-                    Box(contentAlignment = Alignment.Center) {
-                        Icon(
-                            imageVector = Icons.Rounded.SkipPrevious,
-                            contentDescription = stringResource(R.string.tts_action_prev),
-                            modifier = Modifier.size(24.dp),
-                        )
-                    }
-                }
-
-                val playCorner by animateDpAsState(
-                    targetValue = if (isPlaying) 16.dp else 28.dp,
-                    animationSpec = spring(
-                        dampingRatio = 0.72f,
-                        stiffness = Spring.StiffnessMediumLow,
-                    ),
-                    label = "sheetPlayCorner",
+                Icon(
+                    imageVector = Icons.AutoMirrored.Rounded.MenuBook,
+                    contentDescription = null,
+                    modifier = Modifier.size(18.dp),
                 )
-                Surface(
-                    onClick = onTogglePlayPause,
-                    shape = RoundedCornerShape(playCorner),
-                    color = MaterialTheme.colorScheme.primary,
-                    contentColor = MaterialTheme.colorScheme.onPrimary,
-                    modifier = Modifier.size(width = 74.dp, height = 56.dp),
-                ) {
-                    Box(contentAlignment = Alignment.Center) {
-                        if (isPending) {
-                            CircularProgressIndicator(
-                                modifier = Modifier.size(24.dp),
-                                strokeWidth = 2.5.dp,
-                                color = MaterialTheme.colorScheme.onPrimary,
-                            )
-                        } else {
-                            Icon(
-                                imageVector = if (isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
-                                contentDescription = stringResource(
-                                    if (isPlaying) R.string.tts_action_pause else R.string.tts_action_play
-                                ),
-                                modifier = Modifier.size(30.dp),
-                            )
-                        }
-                    }
-                }
-
-                Surface(
-                    onClick = onSkipNext,
-                    enabled = ttsState.canSkipNext,
-                    shape = CircleShape,
-                    color = MaterialTheme.colorScheme.surfaceContainerHighest.copy(
-                        alpha = if (ttsState.canSkipNext) 1f else 0.45f,
-                    ),
-                    modifier = Modifier.size(48.dp),
-                ) {
-                    Box(contentAlignment = Alignment.Center) {
-                        Icon(
-                            imageVector = Icons.Rounded.SkipNext,
-                            contentDescription = stringResource(R.string.tts_action_next),
-                            modifier = Modifier.size(24.dp),
-                        )
-                    }
-                }
-            }
-
-            // Bottom utility row: Gboard Speed Pill + Read Along CTA
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(bottom = 6.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween,
-            ) {
-                GboardSpeedPill(
-                    speed = ttsState.speed,
-                    onSpeedChange = onSpeedChange,
+                Spacer(modifier = Modifier.width(8.dp))
+                Text(
+                    text = stringResource(R.string.tts_read_along),
+                    style = MaterialTheme.typography.labelLarge,
+                    fontWeight = FontWeight.SemiBold,
                 )
-
-                Button(
-                    onClick = onReadAlong,
-                    shape = CircleShape,
-                    contentPadding = PaddingValues(horizontal = 18.dp, vertical = 10.dp),
-                ) {
-                    Icon(
-                        imageVector = Icons.AutoMirrored.Rounded.MenuBook,
-                        contentDescription = null,
-                        modifier = Modifier.size(18.dp),
-                    )
-                    Spacer(modifier = Modifier.width(8.dp))
-                    Text(
-                        text = stringResource(R.string.tts_read_along),
-                        style = MaterialTheme.typography.labelLarge,
-                        fontWeight = FontWeight.SemiBold,
-                    )
-                }
             }
         }
     }
@@ -881,13 +1142,13 @@ private fun ExpandedNowPlayingFloatingSheet(
 @Composable
 private fun FadedSyncedTextView(
     ttsState: TtsState,
+    sheetBg: Color,
     onSeekToSentence: (Int) -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val sentences = ttsState.speakingSentences
     val activeIdx = ttsState.currentSentenceIndex.coerceIn(0, (sentences.size - 1).coerceAtLeast(0))
     val listState = rememberLazyListState()
-    val sheetBg = MaterialTheme.colorScheme.surfaceContainerLow
 
     LaunchedEffect(activeIdx, sentences.size) {
         if (sentences.isNotEmpty() && activeIdx in sentences.indices) {

@@ -108,7 +108,7 @@ fun BottomToolbar(
         sliderPosition = progression
     }
 
-    val anyMenuOpen = isDrawerOpen || showReaderSettings || showReaderUISettings
+    val anyMenuOpen = isDrawerOpen || showReaderSettings || showReaderUISettings || translateState.isSheetVisible
 
     AnimatedVisibility(
         visible = showToolbar,
@@ -132,11 +132,6 @@ fun BottomToolbar(
         ),
         modifier = Modifier.fillMaxWidth(),
     ) {
-        val isLightTheme = MaterialTheme.colorScheme.surface.luminance() > 0.5f
-        val borderColor = MaterialTheme.colorScheme.outlineVariant.copy(
-            alpha = if (isLightTheme) 0.55f else 0.35f
-        )
-
         Column(
             modifier = Modifier
                 .fillMaxWidth()
@@ -177,9 +172,8 @@ fun BottomToolbar(
                             shape = CircleShape,
                             color = MaterialTheme.colorScheme.surfaceContainerHigh,
                             contentColor = MaterialTheme.colorScheme.onSurface,
-                            tonalElevation = 0.dp,
-                            shadowElevation = 6.dp,
-                            border = BorderStroke(1.dp, borderColor),
+                            tonalElevation = 4.dp,
+                            shadowElevation = 4.dp,
                             modifier = Modifier.size(42.dp),
                         ) {
                             Box(contentAlignment = Alignment.Center) {
@@ -194,9 +188,8 @@ fun BottomToolbar(
                         Surface(
                             shape = CircleShape,
                             color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                            tonalElevation = 0.dp,
-                            shadowElevation = 6.dp,
-                            border = BorderStroke(1.dp, borderColor),
+                            tonalElevation = 4.dp,
+                            shadowElevation = 4.dp,
                             modifier = Modifier
                                 .weight(1f)
                                 .height(48.dp),
@@ -263,9 +256,8 @@ fun BottomToolbar(
                             shape = CircleShape,
                             color = MaterialTheme.colorScheme.surfaceContainerHigh,
                             contentColor = MaterialTheme.colorScheme.onSurface,
-                            tonalElevation = 0.dp,
-                            shadowElevation = 6.dp,
-                            border = BorderStroke(1.dp, borderColor),
+                            tonalElevation = 4.dp,
+                            shadowElevation = 4.dp,
                             modifier = Modifier.size(42.dp),
                         ) {
                             Box(contentAlignment = Alignment.Center) {
@@ -295,9 +287,8 @@ fun BottomToolbar(
                 Surface(
                     shape = CircleShape,
                     color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                    tonalElevation = 0.dp,
-                    shadowElevation = 10.dp,
-                    border = BorderStroke(1.dp, borderColor),
+                    tonalElevation = 4.dp,
+                    shadowElevation = 6.dp,
                     modifier = Modifier.weight(1f),
                 ) {
                     BoxWithConstraints(
@@ -379,9 +370,8 @@ fun BottomToolbar(
                         shape = CircleShape,
                         color = MaterialTheme.colorScheme.surfaceContainerHigh,
                         contentColor = MaterialTheme.colorScheme.onSurface,
-                        tonalElevation = 0.dp,
-                        shadowElevation = 10.dp,
-                        border = BorderStroke(1.dp, borderColor),
+                        tonalElevation = 4.dp,
+                        shadowElevation = 6.dp,
                         modifier = Modifier.size(60.dp),
                     ) {
                         Box(contentAlignment = Alignment.Center) {

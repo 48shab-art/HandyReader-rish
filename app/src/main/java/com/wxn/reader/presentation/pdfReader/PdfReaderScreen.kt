@@ -4,6 +4,7 @@ import android.Manifest
 import android.app.Activity
 import android.content.pm.PackageManager
 import android.os.Build
+import android.os.SystemClock
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -11,7 +12,8 @@ import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.Spring
-import androidx.compose.animation.core.animate
+import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.expandVertically
@@ -32,6 +34,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -40,6 +43,7 @@ import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.displayCutout
 import androidx.compose.foundation.layout.displayCutoutPadding
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -70,7 +74,10 @@ import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowLeft
 import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
 import androidx.compose.material.icons.outlined.BookmarkAdd
 import androidx.compose.material.icons.outlined.ErrorOutline
+import androidx.compose.material.icons.rounded.ArrowDownward
+import androidx.compose.material.icons.rounded.ArrowUpward
 import androidx.compose.material.icons.rounded.BookmarkAdded
+import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Headphones
 import androidx.compose.material.icons.rounded.Menu
@@ -127,9 +134,10 @@ import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.compose.animation.core.animateFloatAsState
 import androidx.core.content.ContextCompat
 import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.WindowInsetsControllerCompat
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.navigation.NavHostController
@@ -137,6 +145,7 @@ import coil3.compose.AsyncImage
 import com.wxn.base.bean.TtsHighlightStyle
 import com.wxn.base.bean.TtsPlaybackStatus
 import com.wxn.bookparser.parser.pdf.PdfTextCleaner
+import com.wxn.reader.BuildConfig
 import com.wxn.reader.R
 import com.wxn.reader.navigation.LocalNavController
 import com.wxn.reader.navigation.navigateToHome
@@ -187,6 +196,9 @@ fun PdfReaderScreen(
     val isReadingTextMode by viewModel.isReadingTextMode.collectAsStateWithLifecycle()
     val readingFontSizeSp by viewModel.readingTextFontSizeSp.collectAsStateWithLifecycle()
     val readingLineHeightMult by viewModel.readingTextLineHeightMult.collectAsStateWithLifecycle()
+    val readingHeadingScale by viewModel.readingHeadingScale.collectAsStateWithLifecycle()
+    val isTtsPlayerMinimized by viewModel.isTtsPlayerMinimized.collectAsStateWithLifecycle()
+    val autoMinimizeFixedPages by viewModel.autoMinimizeFixedPages.collectAsStateWithLifecycle()
     val isBookmarked by viewModel.isBookmarked.collectAsStateWithLifecycle()
     val pdfChapters by viewModel.pdfChapters.collectAsStateWithLifecycle()
     val drawerChapters by viewModel.drawerBookChapters.collectAsStateWithLifecycle()
@@ -228,6 +240,9 @@ fun PdfReaderScreen(
     val scopedStatuses by remember(book?.id) {
         viewModel.observeScopedOfflineChapterStatuses()
     }.collectAsStateWithLifecycle(initialValue = emptyMap())
+    val savedBadgesByChapter by remember(book?.id) {
+        viewModel.observeSavedLanguageEngineBadges()
+    }.collectAsStateWithLifecycle(initialValue = emptyMap())
     val downloadedVoiceTags by remember(book?.id) {
         viewModel.observeDownloadedVoiceTags()
     }.collectAsStateWithLifecycle(initialValue = emptySet())
@@ -241,6 +256,12 @@ fun PdfReaderScreen(
     LaunchedEffect(pdfPages) {
         if (!hasRenderedInitialPage && pdfPages.any { it != null }) {
             hasRenderedInitialPage = true
+            if (BuildConfig.DEBUG) {
+                android.util.Log.d(
+                    "StartupPerf",
+                    "PDF Page 1 rendered in ${SystemClock.elapsedRealtime() - viewModel.openedAtElapsedMs}ms",
+                )
+            }
         }
     }
 
@@ -248,8 +269,17 @@ fun PdfReaderScreen(
     var offsetX by remember { mutableFloatStateOf(0f) }
     var offsetY by remember { mutableFloatStateOf(0f) }
 
-    var coverAlpha by remember { mutableFloatStateOf(1f) }
-    var readerAlpha by remember { mutableFloatStateOf(0f) }
+    val isInitialReady = !isLoading && (hasRenderedInitialPage || errorMessage != null || isReadingTextMode)
+    val coverAlpha by animateFloatAsState(
+        targetValue = if (isInitialReady) 0f else 1f,
+        animationSpec = tween(durationMillis = 180),
+        label = "pdfCoverFade",
+    )
+    val readerAlpha by animateFloatAsState(
+        targetValue = if (isInitialReady) 1f else 0f,
+        animationSpec = tween(durationMillis = 180),
+        label = "pdfReaderFade",
+    )
 
     val notificationPermissionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestPermission()
@@ -279,8 +309,7 @@ fun PdfReaderScreen(
         isDrawerOpen ||
         showTranslateSheet ||
         showReaderSettingsCard ||
-        showStyleCard ||
-        isTtsCardVisible
+        showStyleCard
 
     val colorSchemeOption = themePreferences?.colorScheme ?: ColorSchemeOption.DYNAMIC
     val pdfColorScheme = remember(pageTint, colorSchemeOption, context) {
@@ -321,6 +350,12 @@ fun PdfReaderScreen(
             val controller = WindowCompat.getInsetsController(window, window.decorView)
             controller.isAppearanceLightStatusBars = isLightPageTint
             controller.isAppearanceLightNavigationBars = isLightPageTint
+            controller.systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+            if (showSystemBars) {
+                controller.show(WindowInsetsCompat.Type.statusBars())
+            } else {
+                controller.hide(WindowInsetsCompat.Type.statusBars())
+            }
         }
     }
 
@@ -336,13 +371,6 @@ fun PdfReaderScreen(
 
     LaunchedEffect(Unit) {
         viewModel.loadInitialPages()
-        delay(650)
-        animate(1f, 0f, animationSpec = tween(durationMillis = 360)) { value, _ ->
-            coverAlpha = value
-        }
-        animate(0f, 1f, animationSpec = tween(durationMillis = 360)) { value, _ ->
-            readerAlpha = value
-        }
     }
 
     DisposableEffect(Unit) {
@@ -370,7 +398,7 @@ fun PdfReaderScreen(
     val pdfImageColorFilter = remember(pageTint) {
         when (pageTint) {
             PdfPageTint.PAPER_WHITE -> null
-            PdfPageTint.SEPIA -> ColorFilter.colorMatrix(
+            PdfPageTint.WARM_CREAM -> ColorFilter.colorMatrix(
                 ColorMatrix(
                     floatArrayOf(
                         0.957f, 0f, 0f, 0f, 0f,
@@ -380,7 +408,17 @@ fun PdfReaderScreen(
                     )
                 )
             )
-            PdfPageTint.DARK -> ColorFilter.colorMatrix(
+            PdfPageTint.WARM_DARK -> ColorFilter.colorMatrix(
+                ColorMatrix(
+                    floatArrayOf(
+                        -0.84f, 0f, 0f, 0f, 224f,
+                        0f, -0.82f, 0f, 0f, 212f,
+                        0f, 0f, -0.78f, 0f, 192f,
+                        0f, 0f, 0f, 1f, 0f,
+                    )
+                )
+            )
+            PdfPageTint.NIGHT_DARK -> ColorFilter.colorMatrix(
                 ColorMatrix(
                     floatArrayOf(
                         -0.86f, 0f, 0f, 0f, 237f,
@@ -547,12 +585,14 @@ fun PdfReaderScreen(
                                 displayMode = displayMode,
                                 readingFontSizeSp = readingFontSizeSp,
                                 readingLineHeightMult = readingLineHeightMult,
+                                readingHeadingScale = readingHeadingScale,
                                 pageBackdropColor = pageBackdropColor,
                                 readingTextColor = readingTextColor,
                                 readingMutedColor = readingMutedColor,
                                 ttsPrefs = ttsPrefs,
                                 ttsState = ttsState,
                                 ttsPlayStatus = ttsPlayStatus,
+                                isTtsPlayerMinimized = isTtsPlayerMinimized,
                                 drawerChapters = drawerChapters,
                                 pdfChaptersCount = pdfChapters.size,
                                 onToggleToolbars = { areToolbarsVisible = !areToolbarsVisible },
@@ -573,6 +613,36 @@ fun PdfReaderScreen(
                             val bottomSafeInset = WindowInsets.navigationBarsIgnoringVisibility
                                 .asPaddingValues()
                                 .calculateBottomPadding()
+                            val spokenParaForLift = if (isTtsCardVisible && !isTtsPlayerMinimized) {
+                                ttsState.currentLocator?.startParagraphIndex
+                            } else null
+                            val isBottomThirdActive = remember(
+                                isTtsCardVisible,
+                                isTtsPlayerMinimized,
+                                spokenParaForLift,
+                                currentPage,
+                                activeChapterContent,
+                            ) {
+                                val content = activeChapterContent
+                                if (!isTtsCardVisible || isTtsPlayerMinimized || spokenParaForLift == null || content == null) {
+                                    false
+                                } else {
+                                    val pageParas = content.paragraphPages.withIndex()
+                                        .filter { it.value == currentPage }
+                                        .map { it.index }
+                                    val pos = pageParas.indexOf(spokenParaForLift)
+                                    pos >= 0 && pageParas.size >= 3 && pos >= (pageParas.size * 2) / 3
+                                }
+                            }
+                            val liftOffsetPx by animateFloatAsState(
+                                targetValue = if (isBottomThirdActive) {
+                                    with(LocalDensity.current) { -156.dp.toPx() }
+                                } else {
+                                    0f
+                                },
+                                animationSpec = tween(260),
+                                label = "pdfBottomThirdLift",
+                            )
 
                             if (scrollMode == PdfScrollMode.VERTICAL) {
                                 LaunchedEffect(verticalListState) {
@@ -645,7 +715,7 @@ fun PdfReaderScreen(
                                             colorFilter = pdfImageColorFilter,
                                             scale = scale,
                                             offsetX = offsetX,
-                                            offsetY = offsetY,
+                                            offsetY = offsetY + (if (page == currentPage) liftOffsetPx else 0f),
                                             fillMaxHeight = false,
                                             onRetry = { viewModel.loadPage(page) },
                                         )
@@ -716,7 +786,7 @@ fun PdfReaderScreen(
                                         colorFilter = pdfImageColorFilter,
                                         scale = scale,
                                         offsetX = offsetX,
-                                        offsetY = offsetY,
+                                        offsetY = offsetY + (if (page == currentPage) liftOffsetPx else 0f),
                                         fillMaxHeight = true,
                                         onRetry = { viewModel.loadPage(page) },
                                     )
@@ -730,9 +800,9 @@ fun PdfReaderScreen(
                     }
                 }
 
-                // Theme-matched top readability gradient tied to toolbar visibility (plus status-bar guard when system bars show)
+                // Theme-matched top readability gradient tied strictly to toolbar visibility
                 val topScrimAlpha by animateFloatAsState(
-                    targetValue = if (areToolbarsVisible) 1f else if (showSystemBars) 0.85f else 0f,
+                    targetValue = if (areToolbarsVisible) 1f else 0f,
                     animationSpec = tween(
                         durationMillis = if (areToolbarsVisible) 240 else 160,
                         easing = if (areToolbarsVisible) M3Motion.EmphasizedDecelerate else M3Motion.EmphasizedAccelerate,
@@ -798,9 +868,14 @@ fun PdfReaderScreen(
                 }
                 val ttsBottomClearance = navBarBottomDp + 12.dp
 
-                // Real HandyReader TtsPlayer (Play/Pause, wavy scrubber, buffering spinner, speed, settings, chapter downloads)
+                // Real HandyReader TtsPlayer (Play/Pause, wavy scrubber, buffered track, corner mini-pill, pure page fade)
                 TtsPlayerContent(
                     bottomClearance = ttsBottomClearance,
+                    pageBackgroundColor = pageBackdropColor,
+                    isMinimized = isTtsPlayerMinimized,
+                    onToggleMinimize = { viewModel.setTtsPlayerMinimized(it) },
+                    autoMinimizeFixedPages = autoMinimizeFixedPages,
+                    onAutoMinimizeFixedPagesChanged = { viewModel.setAutoMinimizeFixedPages(it) },
                     ttsPlayStatus = ttsPlayStatus,
                     speed = ttsSpeed,
                     playTimes = ttsPlayTimes,
@@ -865,13 +940,14 @@ fun PdfReaderScreen(
                     onDeleteChapter = { viewModel.deleteOfflineChapter(activeChapterIndex) },
                 )
 
-                // Real Chapters Drawer (TOC / 10-page fallback sections + sequential Download All Chapters)
+                // Real Chapters Drawer (TOC / 10-page fallback sections + sequential Download All Chapters + Saved Badges)
                 PdfChaptersDrawer(
                     book = book,
                     chapters = drawerChapters,
                     curChapterIndex = activeChapterIndex,
                     hasGeminiKey = geminiApiKey.isNotBlank(),
                     scopedStatuses = scopedStatuses,
+                    savedBadgesByChapter = savedBadgesByChapter,
                     batchDownloadState = batchDownloadState,
                     isOpen = isDrawerOpen,
                     bottomClearance = floatingMenuBottomClearance,
@@ -881,6 +957,9 @@ fun PdfReaderScreen(
                         viewModel.selectChapter(chapter)
                     },
                     onDownloadChapter = { chIdx, mode -> viewModel.downloadOfflineChapter(chIdx, mode) },
+                    onDownloadChapterWithLang = { chIdx, mode, lang ->
+                        viewModel.downloadOfflineChapterWithLang(chIdx, mode, lang)
+                    },
                     onDownloadAllChapters = { mode -> viewModel.downloadAllOfflineChapters(mode) },
                     onCancelAllDownloads = { viewModel.cancelAllOfflineChapterDownloads() },
                     onCancelChapterDownload = { chIdx -> viewModel.cancelOfflineChapterDownload(chIdx) },
@@ -903,16 +982,18 @@ fun PdfReaderScreen(
                     )
                 }
 
-                // Single-tap Style (Appearance) Card (Text Size, Line Spacing, Synced Page Tint)
+                // Single-tap Style (Appearance) Card (Text Size, Heading Size, Line Spacing, 5 Synced Page Tints)
                 if (showStyleCard) {
                     PdfStyleCard(
                         pageTint = pageTint,
                         fontSizeSp = readingFontSizeSp,
                         lineHeightMult = readingLineHeightMult,
+                        headingScale = readingHeadingScale,
                         bottomClearance = floatingMenuBottomClearance,
                         onPageTintSelected = { viewModel.setPageTint(it) },
                         onFontSizeChanged = { viewModel.setReadingTextFontSizeSp(it) },
                         onLineHeightChanged = { viewModel.setReadingTextLineHeightMult(it) },
+                        onHeadingScaleChanged = { viewModel.setReadingHeadingScale(it) },
                         onDismiss = { showStyleCard = false },
                     )
                 }
@@ -1042,7 +1123,7 @@ private fun buildPdfSyncedColorScheme(
             surfaceContainerHighest = Color(0xFFE0E2E8),
             outlineVariant = Color(0xFFD2D4DC),
         )
-        PdfPageTint.SEPIA -> base.copy(
+        PdfPageTint.WARM_CREAM -> base.copy(
             background = Color(0xFFF4ECD8),
             onBackground = Color(0xFF3E3022),
             surface = Color(0xFFF4ECD8),
@@ -1060,7 +1141,23 @@ private fun buildPdfSyncedColorScheme(
             onSecondaryContainer = Color(0xFF3E2723),
             outlineVariant = Color(0xFFCBBBA0),
         )
-        PdfPageTint.DARK -> base.copy(
+        PdfPageTint.WARM_DARK -> base.copy(
+            background = Color(0xFF1F1A14),
+            onBackground = Color(0xFFEDE0CE),
+            surface = Color(0xFF1F1A14),
+            onSurface = Color(0xFFEDE0CE),
+            surfaceVariant = Color(0xFF342C23),
+            onSurfaceVariant = Color(0xFFCBBCA8),
+            surfaceDim = Color(0xFF18140F),
+            surfaceBright = Color(0xFF3A3127),
+            surfaceContainerLowest = Color(0xFF15110D),
+            surfaceContainerLow = Color(0xFF262019),
+            surfaceContainer = Color(0xFF2D261E),
+            surfaceContainerHigh = Color(0xFF372E25),
+            surfaceContainerHighest = Color(0xFF42372D),
+            outlineVariant = Color(0xFF504337),
+        )
+        PdfPageTint.NIGHT_DARK -> base.copy(
             background = Color(0xFF121212),
             onBackground = Color(0xFFE6E1D8),
             surface = Color(0xFF121212),
@@ -1146,12 +1243,14 @@ private fun PdfReadingTextView(
     displayMode: TranslationDisplayMode,
     readingFontSizeSp: Float,
     readingLineHeightMult: Float,
+    readingHeadingScale: Float = 1.25f,
     pageBackdropColor: Color,
     readingTextColor: Color,
     readingMutedColor: Color,
     ttsPrefs: com.wxn.bookread.data.model.preference.TtsPreferences?,
     ttsState: com.wxn.reader.service.TtsState,
     ttsPlayStatus: TtsPlaybackStatus,
+    isTtsPlayerMinimized: Boolean = false,
     drawerChapters: List<com.wxn.base.bean.BookChapter>,
     pdfChaptersCount: Int,
     onToggleToolbars: () -> Unit,
@@ -1240,12 +1339,63 @@ private fun PdfReadingTextView(
                 if (scrollMode == PdfScrollMode.VERTICAL) {
                     val readingListState = rememberLazyListState()
                     val coroutineScope = rememberCoroutineScope()
+                    val isPlayingNow = ttsSessionActiveOrPlaying(ttsPlayStatus)
+                    var autoFollowPaused by remember(activeChapterIndex) { mutableStateOf(false) }
+                    var isProgrammaticScroll by remember { mutableStateOf(false) }
+                    var offscreenDir by remember { mutableIntStateOf(0) }
 
-                    LaunchedEffect(spokenParagraphIdx, autoScroll) {
-                        if (autoScroll && spokenParagraphIdx != null && spokenParagraphIdx >= 0) {
-                            readingListState.animateScrollToItem((spokenParagraphIdx + 1).coerceAtLeast(0))
+                    LaunchedEffect(readingListState) {
+                        snapshotFlow { readingListState.isScrollInProgress }
+                            .collect { busy ->
+                                if (busy && !isProgrammaticScroll && isPlayingNow) {
+                                    autoFollowPaused = true
+                                }
+                            }
+                    }
+
+                    LaunchedEffect(isPlayingNow, autoScroll) {
+                        if (!isPlayingNow) {
+                            autoFollowPaused = false
+                            offscreenDir = 0
+                        } else if (autoScroll) {
+                            autoFollowPaused = false
                         }
                     }
+
+                    LaunchedEffect(spokenParagraphIdx, autoScroll, autoFollowPaused, readingListState.firstVisibleItemIndex) {
+                        if (!isPlayingNow || spokenParagraphIdx == null || spokenParagraphIdx < 0) {
+                            offscreenDir = 0
+                            return@LaunchedEffect
+                        }
+                        val targetItem = (spokenParagraphIdx + 1).coerceAtLeast(0)
+                        val vis = readingListState.layoutInfo.visibleItemsInfo
+                        if (autoFollowPaused || !autoScroll) {
+                            offscreenDir = when {
+                                vis.any { it.index == targetItem } -> 0
+                                vis.isNotEmpty() && targetItem < vis.first().index -> -1
+                                vis.isNotEmpty() -> 1
+                                else -> 0
+                            }
+                        } else {
+                            offscreenDir = 0
+                            isProgrammaticScroll = true
+                            try {
+                                readingListState.animateScrollToItem(targetItem)
+                            } finally {
+                                isProgrammaticScroll = false
+                            }
+                        }
+                    }
+
+                    val dynamicBottomPad by animateDpAsState(
+                        targetValue = when {
+                            ttsPlayStatus == TtsPlaybackStatus.IDLE -> 32.dp
+                            isTtsPlayerMinimized -> 96.dp
+                            else -> 252.dp
+                        },
+                        animationSpec = tween(220),
+                        label = "pdfReadingBottomPad",
+                    )
 
                     LaunchedEffect(readingListState, activeChapterContent) {
                         val content = activeChapterContent ?: return@LaunchedEffect
@@ -1267,75 +1417,131 @@ private fun PdfReadingTextView(
                         }
                     }
 
-                    LazyColumn(
-                        state = readingListState,
-                        modifier = Modifier.fillMaxSize(),
-                        contentPadding = PaddingValues(
-                            start = 20.dp,
-                            end = 20.dp,
-                            top = topSafeInset + 64.dp,
-                            bottom = bottomSafeInset + 156.dp,
-                        ),
-                        verticalArrangement = Arrangement.spacedBy(14.dp),
-                    ) {
-                        item(key = "chapter_header") {
-                            Column(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(bottom = 4.dp),
-                            ) {
-                                Text(
-                                    text = activeSectionTitle ?: "Chapter ${activeChapterIndex + 1}",
-                                    style = MaterialTheme.typography.titleLarge,
-                                    fontWeight = FontWeight.Bold,
-                                    color = readingTextColor,
+                    Box(modifier = Modifier.fillMaxSize()) {
+                        LazyColumn(
+                            state = readingListState,
+                            modifier = Modifier.fillMaxSize(),
+                            contentPadding = PaddingValues(
+                                start = 20.dp,
+                                end = 20.dp,
+                                top = topSafeInset + 64.dp,
+                                bottom = bottomSafeInset + dynamicBottomPad,
+                            ),
+                            verticalArrangement = Arrangement.spacedBy(14.dp),
+                        ) {
+                            item(key = "chapter_header") {
+                                Column(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(bottom = 4.dp),
+                                ) {
+                                    Text(
+                                        text = activeSectionTitle ?: "Chapter ${activeChapterIndex + 1}",
+                                        style = MaterialTheme.typography.titleLarge.copy(
+                                            fontSize = (20f * readingHeadingScale).sp,
+                                            lineHeight = (26f * readingHeadingScale).sp,
+                                        ),
+                                        fontWeight = FontWeight.Bold,
+                                        color = readingTextColor,
+                                    )
+                                    Text(
+                                        text = "${currentPage + 1} / ${pageCount.coerceAtLeast(1)}",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = readingMutedColor,
+                                    )
+                                }
+                            }
+
+                            itemsIndexed(
+                                items = itemsToShow,
+                                key = { idx, _ -> "p_${activeChapterIndex}_$idx" },
+                            ) { idx, para ->
+                                val orig = if (showTranslated) {
+                                    activeCache?.originalParagraphs?.getOrNull(idx).orEmpty()
+                                } else ""
+                                PdfReadingParagraphItem(
+                                    para = para,
+                                    orig = orig,
+                                    displayMode = displayMode,
+                                    showTranslated = showTranslated,
+                                    isSpoken = spokenParagraphIdx == idx,
+                                    isDimmed = spokenParagraphIdx != null &&
+                                        spokenParagraphIdx != idx &&
+                                        highlightStyle == TtsHighlightStyle.FOCUS_DIMMING,
+                                    highlightStyle = highlightStyle,
+                                    readingFontSizeSp = readingFontSizeSp,
+                                    readingLineHeightMult = readingLineHeightMult,
+                                    readingHeadingScale = readingHeadingScale,
+                                    readingTextColor = readingTextColor,
+                                    readingMutedColor = readingMutedColor,
+                                    onClick = {
+                                        if (ttsSessionActiveOrPlaying(ttsPlayStatus)) {
+                                            onSeekToParagraph(idx)
+                                        } else {
+                                            onToggleToolbars()
+                                        }
+                                    },
                                 )
-                                Text(
-                                    text = "${currentPage + 1} / ${pageCount.coerceAtLeast(1)}",
-                                    style = MaterialTheme.typography.labelMedium,
-                                    color = readingMutedColor,
-                                )
+                            }
+
+                            if (pdfChaptersCount > 1) {
+                                item(key = "chapter_footer") {
+                                    PdfChapterNavigationFooter(
+                                        activeChapterIndex = activeChapterIndex,
+                                        drawerChapters = drawerChapters,
+                                        onSelectChapter = onSelectChapter,
+                                    )
+                                }
                             }
                         }
 
-                        itemsIndexed(
-                            items = itemsToShow,
-                            key = { idx, _ -> "p_${activeChapterIndex}_$idx" },
-                        ) { idx, para ->
-                            val orig = if (showTranslated) {
-                                activeCache?.originalParagraphs?.getOrNull(idx).orEmpty()
-                            } else ""
-                            PdfReadingParagraphItem(
-                                para = para,
-                                orig = orig,
-                                displayMode = displayMode,
-                                showTranslated = showTranslated,
-                                isSpoken = spokenParagraphIdx == idx,
-                                isDimmed = spokenParagraphIdx != null &&
-                                    spokenParagraphIdx != idx &&
-                                    highlightStyle == TtsHighlightStyle.FOCUS_DIMMING,
-                                highlightStyle = highlightStyle,
-                                readingFontSizeSp = readingFontSizeSp,
-                                readingLineHeightMult = readingLineHeightMult,
-                                readingTextColor = readingTextColor,
-                                readingMutedColor = readingMutedColor,
+                        androidx.compose.animation.AnimatedVisibility(
+                            visible = isPlayingNow && autoFollowPaused && offscreenDir != 0 && spokenParagraphIdx != null,
+                            enter = fadeIn(tween(180)),
+                            exit = fadeOut(tween(140)),
+                            modifier = Modifier
+                                .align(Alignment.BottomEnd)
+                                .displayCutoutPadding()
+                                .padding(
+                                    end = 16.dp,
+                                    bottom = bottomSafeInset + if (isTtsPlayerMinimized) 74.dp else 18.dp,
+                                ),
+                        ) {
+                            Surface(
                                 onClick = {
-                                    if (ttsSessionActiveOrPlaying(ttsPlayStatus)) {
-                                        onSeekToParagraph(idx)
-                                    } else {
-                                        onToggleToolbars()
+                                    autoFollowPaused = false
+                                    offscreenDir = 0
+                                    val targetItem = ((spokenParagraphIdx ?: 0) + 1).coerceAtLeast(0)
+                                    coroutineScope.launch {
+                                        isProgrammaticScroll = true
+                                        try {
+                                            readingListState.animateScrollToItem(targetItem)
+                                        } finally {
+                                            isProgrammaticScroll = false
+                                        }
                                     }
                                 },
-                            )
-                        }
-
-                        if (pdfChaptersCount > 1) {
-                            item(key = "chapter_footer") {
-                                PdfChapterNavigationFooter(
-                                    activeChapterIndex = activeChapterIndex,
-                                    drawerChapters = drawerChapters,
-                                    onSelectChapter = onSelectChapter,
-                                )
+                                shape = CircleShape,
+                                color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.94f),
+                                contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
+                                tonalElevation = 4.dp,
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                                ) {
+                                    Icon(
+                                        imageVector = if (offscreenDir < 0) Icons.Rounded.ArrowUpward else Icons.Rounded.ArrowDownward,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(15.dp),
+                                    )
+                                    Text(
+                                        text = if (offscreenDir < 0) "Playing above" else "Playing below",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        fontWeight = FontWeight.SemiBold,
+                                    )
+                                }
                             }
                         }
                     }
@@ -1499,7 +1705,10 @@ private fun PdfReadingTextView(
                                     ) {
                                         Text(
                                             text = activeSectionTitle ?: "Chapter ${activeChapterIndex + 1}",
-                                            style = MaterialTheme.typography.titleLarge,
+                                            style = MaterialTheme.typography.titleLarge.copy(
+                                                fontSize = (20f * readingHeadingScale).sp,
+                                                lineHeight = (26f * readingHeadingScale).sp,
+                                            ),
                                             fontWeight = FontWeight.Bold,
                                             color = readingTextColor,
                                         )
@@ -1528,6 +1737,7 @@ private fun PdfReadingTextView(
                                         highlightStyle = highlightStyle,
                                         readingFontSizeSp = readingFontSizeSp,
                                         readingLineHeightMult = readingLineHeightMult,
+                                        readingHeadingScale = readingHeadingScale,
                                         readingTextColor = readingTextColor,
                                         readingMutedColor = readingMutedColor,
                                         onClick = {
@@ -1567,18 +1777,23 @@ private fun PdfReadingParagraphItem(
     highlightStyle: TtsHighlightStyle,
     readingFontSizeSp: Float,
     readingLineHeightMult: Float,
+    readingHeadingScale: Float = 1.25f,
     readingTextColor: Color,
     readingMutedColor: Color,
     onClick: () -> Unit,
 ) {
     val isSkipped = para == PdfTextCleaner.SKIPPED_PLACEHOLDER
+    val isHeadingLike = !isSkipped && para.length in 3..64 && !para.endsWith(".") && !PdfTextCleaner.isFootnoteBlock(para)
     val paragraphBgColor = when {
-        isSpoken && highlightStyle != TtsHighlightStyle.FOCUS_DIMMING ->
+        isSpoken && highlightStyle == TtsHighlightStyle.SOFT_TONAL_PILL ->
             MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.72f)
+        isSpoken && highlightStyle == TtsHighlightStyle.LEFT_ACCENT_BAR ->
+            MaterialTheme.colorScheme.primary.copy(alpha = 0.08f)
         else -> Color.Transparent
     }
     val paragraphFgColor = when {
-        isSpoken -> MaterialTheme.colorScheme.onSecondaryContainer
+        isSpoken && highlightStyle == TtsHighlightStyle.EXPRESSIVE_TYPE -> MaterialTheme.colorScheme.primary
+        isSpoken && highlightStyle == TtsHighlightStyle.SOFT_TONAL_PILL -> MaterialTheme.colorScheme.onSecondaryContainer
         PdfTextCleaner.isFootnoteBlock(para) -> readingMutedColor
         isDimmed -> readingTextColor.copy(alpha = 0.42f)
         else -> readingTextColor
@@ -1602,20 +1817,21 @@ private fun PdfReadingParagraphItem(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
+                .height(IntrinsicSize.Min)
                 .clip(RoundedCornerShape(12.dp))
                 .background(paragraphBgColor)
                 .clickable(onClick = onClick)
                 .padding(
-                    horizontal = if (isSpoken) 10.dp else 2.dp,
-                    vertical = if (isSpoken) 8.dp else 2.dp,
+                    horizontal = if (isSpoken && highlightStyle != TtsHighlightStyle.EXPRESSIVE_TYPE) 10.dp else 2.dp,
+                    vertical = if (isSpoken && highlightStyle != TtsHighlightStyle.EXPRESSIVE_TYPE) 8.dp else 2.dp,
                 ),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
         ) {
             if (isLeftAccent) {
                 Box(
                     modifier = Modifier
-                        .width(3.dp)
-                        .height(24.dp)
+                        .width(3.5.dp)
+                        .fillMaxHeight()
                         .background(
                             MaterialTheme.colorScheme.primary,
                             CircleShape,
@@ -1636,6 +1852,7 @@ private fun PdfReadingParagraphItem(
                         color = readingMutedColor,
                     )
                 }
+                val effFontSp = if (isHeadingLike) readingFontSizeSp * readingHeadingScale.coerceIn(1f, 2f) * 0.92f else readingFontSizeSp
                 Text(
                     text = para,
                     style = if (PdfTextCleaner.isFootnoteBlock(para)) {
@@ -1645,12 +1862,12 @@ private fun PdfReadingParagraphItem(
                         )
                     } else {
                         MaterialTheme.typography.bodyLarge.copy(
-                            fontSize = readingFontSizeSp.sp,
-                            lineHeight = (readingFontSizeSp * readingLineHeightMult).sp,
-                            fontWeight = if (isSpoken && highlightStyle == TtsHighlightStyle.EXPRESSIVE_TYPE) {
-                                FontWeight.Medium
-                            } else {
-                                FontWeight.Normal
+                            fontSize = effFontSp.sp,
+                            lineHeight = (effFontSp * readingLineHeightMult).sp,
+                            fontWeight = when {
+                                isSpoken && highlightStyle == TtsHighlightStyle.EXPRESSIVE_TYPE -> FontWeight.SemiBold
+                                isHeadingLike -> FontWeight.Bold
+                                else -> FontWeight.Normal
                             },
                         )
                     },
@@ -2338,25 +2555,38 @@ private fun PdfReaderSettingsCard(
                                     PdfScrollMode.HORIZONTAL to "Horizontal Page",
                                 ).forEach { (mode, label) ->
                                     val selected = scrollMode == mode
+                                    val modeCorner by animateDpAsState(
+                                        targetValue = if (selected) 12.dp else 20.dp,
+                                        animationSpec = M3Motion.Spatial.FAST,
+                                        label = "pdfScrollModeMorph",
+                                    )
                                     Surface(
                                         onClick = { onScrollModeSelected(mode) },
-                                        shape = RoundedCornerShape(12.dp),
+                                        shape = RoundedCornerShape(modeCorner),
                                         color = if (selected) {
-                                            MaterialTheme.colorScheme.primaryContainer
+                                            MaterialTheme.colorScheme.primary
                                         } else {
                                             Color.Transparent
                                         },
                                         contentColor = if (selected) {
-                                            MaterialTheme.colorScheme.onPrimaryContainer
+                                            MaterialTheme.colorScheme.onPrimary
                                         } else {
                                             MaterialTheme.colorScheme.onSurfaceVariant
                                         },
                                         modifier = Modifier.weight(1f),
                                     ) {
-                                        Box(
+                                        Row(
                                             modifier = Modifier.padding(vertical = 10.dp),
-                                            contentAlignment = Alignment.Center,
+                                            horizontalArrangement = Arrangement.spacedBy(5.dp, Alignment.CenterHorizontally),
+                                            verticalAlignment = Alignment.CenterVertically,
                                         ) {
+                                            if (selected) {
+                                                Icon(
+                                                    imageVector = Icons.Rounded.Check,
+                                                    contentDescription = null,
+                                                    modifier = Modifier.size(15.dp),
+                                                )
+                                            }
                                             Text(
                                                 text = label,
                                                 style = MaterialTheme.typography.labelLarge,
@@ -2428,10 +2658,12 @@ private fun PdfStyleCard(
     pageTint: PdfPageTint,
     fontSizeSp: Float,
     lineHeightMult: Float,
+    headingScale: Float,
     bottomClearance: Dp,
     onPageTintSelected: (PdfPageTint) -> Unit,
     onFontSizeChanged: (Float) -> Unit,
     onLineHeightChanged: (Float) -> Unit,
+    onHeadingScaleChanged: (Float) -> Unit,
     onDismiss: () -> Unit,
 ) {
     BackHandler { onDismiss() }
@@ -2543,25 +2775,46 @@ private fun PdfStyleCard(
                             valueRange = 1.2f..2.1f,
                             thumbSize = 18.dp,
                         )
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                        ) {
+                            Text(
+                                text = stringResource(R.string.heading_size),
+                                style = MaterialTheme.typography.labelLarge,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                            Text(
+                                text = "${(headingScale * 100f).toInt()}%",
+                                style = MaterialTheme.typography.labelLarge,
+                                color = MaterialTheme.colorScheme.primary,
+                                fontWeight = FontWeight.SemiBold,
+                            )
+                        }
+                        Slider(
+                            value = headingScale * 100f,
+                            onValueChange = { onHeadingScaleChanged((it / 100f).coerceIn(1.0f, 2.0f)) },
+                            valueRange = 100f..200f,
+                            thumbSize = 18.dp,
+                        )
                     }
 
-                    // Synced Page Tint: Paper White | Sepia | Dark | AMOLED Black
+                    // Synced Page Tint: Paper White | Warm Cream | Night Dark | Warm Dark | AMOLED Black
                     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         Text(
                             text = "Page Tint",
                             style = MaterialTheme.typography.labelLarge,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
-                        val tintRows = listOf(
-                            listOf(
-                                PdfPageTint.PAPER_WHITE to Color.White,
-                                PdfPageTint.SEPIA to Color(0xFFF4ECD8),
-                            ),
-                            listOf(
-                                PdfPageTint.DARK to Color(0xFF18181B),
-                                PdfPageTint.AMOLED_BLACK to Color.Black,
-                            ),
+                        val tintItems = listOf(
+                            PdfPageTint.PAPER_WHITE to Color.White,
+                            PdfPageTint.WARM_CREAM to Color(0xFFF4ECD8),
+                            PdfPageTint.NIGHT_DARK to Color(0xFF18181B),
+                            PdfPageTint.WARM_DARK to Color(0xFF1F1A14),
+                            PdfPageTint.AMOLED_BLACK to Color.Black,
                         )
+                        val tintRows = tintItems.chunked(2)
                         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                             tintRows.forEach { rowItems ->
                                 Row(
@@ -2570,16 +2823,21 @@ private fun PdfStyleCard(
                                 ) {
                                     rowItems.forEach { (tint, swatchColor) ->
                                         val selected = pageTint == tint
+                                        val tintCorner by animateDpAsState(
+                                            targetValue = if (selected) 12.dp else 20.dp,
+                                            animationSpec = M3Motion.Spatial.FAST,
+                                            label = "pdfTintMorph",
+                                        )
                                         Surface(
                                             onClick = { onPageTintSelected(tint) },
-                                            shape = RoundedCornerShape(14.dp),
+                                            shape = RoundedCornerShape(tintCorner),
                                             color = if (selected) {
-                                                MaterialTheme.colorScheme.primaryContainer
+                                                MaterialTheme.colorScheme.primary
                                             } else {
                                                 MaterialTheme.colorScheme.surfaceContainerHigh
                                             },
                                             contentColor = if (selected) {
-                                                MaterialTheme.colorScheme.onPrimaryContainer
+                                                MaterialTheme.colorScheme.onPrimary
                                             } else {
                                                 MaterialTheme.colorScheme.onSurface
                                             },
@@ -2593,7 +2851,7 @@ private fun PdfStyleCard(
                                                 Box(
                                                     modifier = Modifier
                                                         .size(16.dp)
-                                                        .clip(CircleShape)
+                                                        .clip(RoundedCornerShape(if (selected) 5.dp else 8.dp))
                                                         .background(swatchColor),
                                                 )
                                                 Text(
@@ -2603,9 +2861,20 @@ private fun PdfStyleCard(
                                                     maxLines = 1,
                                                     softWrap = false,
                                                     overflow = TextOverflow.Ellipsis,
+                                                    modifier = Modifier.weight(1f),
                                                 )
+                                                if (selected) {
+                                                    Icon(
+                                                        imageVector = Icons.Rounded.Check,
+                                                        contentDescription = null,
+                                                        modifier = Modifier.size(15.dp),
+                                                    )
+                                                }
                                             }
                                         }
+                                    }
+                                    if (rowItems.size == 1) {
+                                        Spacer(modifier = Modifier.weight(1f))
                                     }
                                 }
                             }

@@ -121,8 +121,8 @@ fun TranslatePanel(
         Surface(
             shape = RoundedCornerShape(28.dp),
             color = MaterialTheme.colorScheme.surfaceContainerLow,
-            tonalElevation = 6.dp,
-            shadowElevation = 14.dp,
+            tonalElevation = 4.dp,
+            shadowElevation = 4.dp,
             modifier = Modifier
                 .width(panelWidth)
                 .clickable(
@@ -275,7 +275,6 @@ fun TranslatePanel(
                         },
                         modifier = Modifier
                             .size(42.dp)
-                            .shadow(elevation = 8.dp, shape = CircleShape)
                             .background(MaterialTheme.colorScheme.primaryContainer, CircleShape)
                             .padding(0.dp),
                         enabled = translateStatus != MainReadViewModel.TranslateStatus.TRANSLATING && targetLang.isNotBlank()

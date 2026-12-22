@@ -59,10 +59,6 @@ fun TopToolbar(
     bookmark: () -> Unit,
 ) {
     val backDispatcher = LocalOnBackPressedDispatcherOwner.current?.onBackPressedDispatcher
-    val isLightTheme = MaterialTheme.colorScheme.surface.luminance() > 0.5f
-    val borderColor = MaterialTheme.colorScheme.outlineVariant.copy(
-        alpha = if (isLightTheme) 0.55f else 0.35f
-    )
     val titleColor = if (readerTextColor == Color.Unspecified) {
         MaterialTheme.colorScheme.onSurface
     } else {
@@ -92,9 +88,8 @@ fun TopToolbar(
             shape = CircleShape,
             color = MaterialTheme.colorScheme.surfaceContainerHigh,
             contentColor = MaterialTheme.colorScheme.onSurface,
-            tonalElevation = 0.dp,
-            shadowElevation = 6.dp,
-            border = BorderStroke(1.dp, borderColor),
+            tonalElevation = 4.dp,
+            shadowElevation = 4.dp,
             modifier = Modifier.size(44.dp),
         ) {
             Box(contentAlignment = Alignment.Center) {
@@ -136,9 +131,8 @@ fun TopToolbar(
         Surface(
             shape = CircleShape,
             color = MaterialTheme.colorScheme.surfaceContainerHigh,
-            tonalElevation = 0.dp,
-            shadowElevation = 6.dp,
-            border = BorderStroke(1.dp, borderColor),
+            tonalElevation = 4.dp,
+            shadowElevation = 4.dp,
         ) {
             Row(
                 modifier = Modifier.padding(horizontal = 4.dp, vertical = 3.dp),

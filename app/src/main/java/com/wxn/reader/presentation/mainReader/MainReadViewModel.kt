@@ -7,6 +7,7 @@ import android.graphics.Color
 import android.graphics.Rect
 import android.graphics.RectF
 import android.net.Uri
+import android.os.SystemClock
 import android.provider.Settings
 import androidx.compose.runtime.Stable
 import androidx.core.graphics.toRect
@@ -44,6 +45,9 @@ import com.wxn.bookparser.domain.file.BookMemoryCache
 import com.wxn.bookparser.parser.txt.TxtCharsetDetector
 import com.wxn.bookread.data.model.InfoBarSlots
 import com.wxn.bookread.data.model.InfoBarSpec
+import com.wxn.bookread.data.model.TextChapter
+import com.wxn.bookread.data.model.TextLine
+import com.wxn.bookread.data.model.TextPage
 import com.wxn.bookread.data.model.config.ConfigReadingProgression
 import com.wxn.bookread.data.model.preference.ReadTipPreferences
 import com.wxn.bookread.data.model.preference.ReaderPreferences
@@ -66,6 +70,7 @@ import com.wxn.reader.presentation.mainReader.autoread.AutoReadStatus
 import com.wxn.reader.presentation.mainReader.autoread.AutoReadViewPolicy
 import com.wxn.reader.presentation.mainReader.autoread.FabDockUiState
 import com.wxn.reader.BookApplication
+import com.wxn.reader.BuildConfig
 import com.wxn.reader.R
 import com.wxn.reader.data.dto.FileType
 import com.wxn.reader.data.dto.PerBookMetaEntity
@@ -139,6 +144,7 @@ import com.wxn.reader.util.DictionaryHelper
 import com.wxn.reader.util.EditorialCoverGenerator
 import com.wxn.reader.util.TranslatorHelper
 import com.wxn.reader.util.tts.BookVoiceMemory
+import com.wxn.reader.util.tts.EdgeTtsClient
 import com.wxn.reader.util.tts.EdgeVoiceOption
 import com.wxn.reader.util.tts.GeminiKeyHealth
 import com.wxn.reader.util.tts.GeminiModelCapacity
@@ -153,6 +159,7 @@ import com.wxn.reader.util.tts.TtsVoicePreviewPlayer
 import com.wxn.reader.util.tts.data.Speaker
 import com.wxn.reader.util.tts.offline.AudiobookExporter
 import com.wxn.reader.util.tts.offline.OfflineChapterDownloadState
+import com.wxn.reader.util.tts.offline.OfflineChapterManifest
 import com.wxn.reader.util.tts.offline.OfflineTtsDownloadManager
 import com.wxn.reader.util.tts.offline.OfflineTtsMode
 import com.wxn.reader.util.tts.offline.OfflineTtsRepository
@@ -598,6 +605,47 @@ class MainReadViewModel @Inject constructor(
     val batchDownloadState: StateFlow<BatchChapterDownloadState> = _batchDownloadState.asStateFlow()
 
     private var batchDownloadJob: Job? = null
+
+    private val initElapsedMs = SystemClock.elapsedRealtime()
+
+    private val ttsUiPrefs by lazy {
+        context.getSharedPreferences("tts_player_ui_prefs", Context.MODE_PRIVATE)
+    }
+
+    private val _autoMinimizeFixedPages = MutableStateFlow(
+        ttsUiPrefs.getBoolean("auto_minimize_fixed", true),
+    )
+    val autoMinimizeFixedPages: StateFlow<Boolean> = _autoMinimizeFixedPages.asStateFlow()
+
+    private val _isTtsPlayerMinimized = MutableStateFlow(false)
+    val isTtsPlayerMinimized: StateFlow<Boolean> = _isTtsPlayerMinimized.asStateFlow()
+
+    fun setTtsPlayerMinimized(minimized: Boolean) {
+        _isTtsPlayerMinimized.value = minimized
+        val bookId = _book.value?.id ?: _currentBookId.value ?: 0L
+        if (bookId > 0L) {
+            ttsUiPrefs.edit().putBoolean("book_minimized_$bookId", minimized).apply()
+        }
+    }
+
+    fun setAutoMinimizeFixedPages(enabled: Boolean) {
+        _autoMinimizeFixedPages.value = enabled
+        ttsUiPrefs.edit().putBoolean("auto_minimize_fixed", enabled).apply()
+        if (enabled && _readerPreferences.value.scroll != 6 && _ttsPlayStatus.value.isPlaying) {
+            _isTtsPlayerMinimized.value = true
+        }
+    }
+
+    private fun syncMinimizeDefaultForCurrentBook() {
+        val bookId = _book.value?.id ?: _currentBookId.value ?: 0L
+        val isFixedPage = _readerPreferences.value.scroll != 6
+        val defaultMin = isFixedPage && _autoMinimizeFixedPages.value
+        _isTtsPlayerMinimized.value = if (bookId > 0L && ttsUiPrefs.contains("book_minimized_$bookId")) {
+            ttsUiPrefs.getBoolean("book_minimized_$bookId", defaultMin)
+        } else {
+            defaultMin
+        }
+    }
 
     private val _showProgressBar = MutableStateFlow(false)
     val showProgressBar: StateFlow<Boolean> = _showProgressBar.asStateFlow()
@@ -1449,6 +1497,7 @@ class MainReadViewModel @Inject constructor(
             // 预留字段（渲染层零读取），故不纳入 isLayoutChange；若将来接入渲染，需同步加入此处。
             val isLayoutChange =
                 oldPref.fontSize != newPref.fontSize ||
+                oldPref.titleSize != newPref.titleSize ||
                 oldPref.font != newPref.font ||
                 oldPref.fontVariant != newPref.fontVariant ||
                 oldPref.headingFont != newPref.headingFont ||
@@ -1661,6 +1710,12 @@ class MainReadViewModel @Inject constructor(
                 cachedActiveChapter = warmEntry.activeTextChapter,
             )
             _uiState.value = BookReaderUiState.LOAD_SUCCESS
+            if (BuildConfig.DEBUG) {
+                android.util.Log.d(
+                    "StartupPerf",
+                    "EPUB warm open LOAD_SUCCESS in ${SystemClock.elapsedRealtime() - initElapsedMs}ms (bookId=${warmBook.id})",
+                )
+            }
             val isMdOrTxt = isMarkdownOrTextBook(warmBook)
             _readProgression.value = if (isMdOrTxt && warmBook.progress <= 0f) {
                 computeMdTxtProgression(
@@ -1877,6 +1932,12 @@ class MainReadViewModel @Inject constructor(
                 if (success) {
                     Logger.d("MainReadViewModel:bookload: LOAD_SUCCESS @ ${System.currentTimeMillis()}")
                     _uiState.value = BookReaderUiState.LOAD_SUCCESS
+                    if (BuildConfig.DEBUG) {
+                        android.util.Log.d(
+                            "StartupPerf",
+                            "EPUB cold open LOAD_SUCCESS in ${SystemClock.elapsedRealtime() - initElapsedMs}ms (bookId=${loadedBook.id})",
+                        )
+                    }
 
                     val isMdOrTxt = isMarkdownOrTextBook(loadedBook)
                     _readProgression.value = if (isMdOrTxt && loadedBook.progress <= 0f) {
@@ -3403,6 +3464,19 @@ class MainReadViewModel @Inject constructor(
         }
     }
 
+    fun updateHeadingSize(titleSize: Double) = launchPerBookWrite {
+        val clamped = titleSize.coerceIn(1.0, 2.0)
+        val bookId = currentBookId.value ?: return@launchPerBookWrite
+        val themeId = perBookThemeId
+        if (isPerBookMode && themeId != null) {
+            val base = currentEffectivePrefs(bookId, themeId)
+            perBookConfigRepo.saveSnapshot(bookId, themeId, base.copy(titleSize = clamped))
+        } else {
+            val cur = readerPrefsUtil.rawReaderPrefsFlow.firstOrNull() ?: return@launchPerBookWrite
+            readerPrefsUtil.updatePreferences(cur.copy(titleSize = clamped))
+        }
+    }
+
     fun updateLeftHandMode(leftHandMode: Boolean) {
         viewModelScope.launch {
             readerPrefsUtil.updateLeftHandMode(leftHandMode)
@@ -4675,6 +4749,9 @@ class MainReadViewModel @Inject constructor(
     }
 
     private fun ttsPlay(forceActiveVoice: Boolean = false) {
+        if (_ttsPlayStatus.value == TtsPlaybackStatus.IDLE) {
+            syncMinimizeDefaultForCurrentBook()
+        }
         setTtsPanelStatus(TtsPlayerPanelStatus.PanelShowPlayer) //显示TtsPlayer面板
         _showMenu.value = false  //隐藏其他菜单
         _ttsErrorBanner.value = null
@@ -5212,7 +5289,9 @@ class MainReadViewModel @Inject constructor(
 
     fun toggleTranslatedAudioListen() {
         val st = _chapterTranslationState.value
-        if (st.isPlayingTranslatedAudio) {
+        if (st.isPlayingTranslatedAudio ||
+            (_ttsPlayStatus.value == TtsPlaybackStatus.PLAYING && st.displayMode != com.wxn.reader.util.translation.TranslationDisplayMode.ORIGINAL)
+        ) {
             stopTranslatedAudioListen()
             return
         }
@@ -5222,84 +5301,122 @@ class MainReadViewModel @Inject constructor(
         } else {
             com.wxn.reader.util.translation.BilingualAudioMode.TRANSLATED_ONLY
         }
-        if (effectiveAudioMode == com.wxn.reader.util.translation.BilingualAudioMode.TRANSLATED_ONLY &&
-            cached.translatedParagraphs.isEmpty()
-        ) return
-        if (effectiveAudioMode == com.wxn.reader.util.translation.BilingualAudioMode.ORIGINAL_ONLY &&
-            cached.originalParagraphs.isEmpty()
-        ) return
-
-        pageController.stopTts()
-        translatedAudioJob?.cancel()
-        translatedAudioJob = viewModelScope.launch {
-            val prefs = ttsPreferencesUtil.ttsPreferencesFlow.firstOrNull()
-            val geminiKeys = geminiTtsCredentialStore.getApiKeys()
-            val useGemini = prefs?.ttsEngineType == TTSEngineType.GEMINI && geminiKeys.isNotEmpty()
-            val speed = prefs?.speed ?: 1.0f
-            _chapterTranslationState.update { it.copy(isPlayingTranslatedAudio = true, isSheetVisible = false) }
-            _ttsPlayStatus.value = TtsPlaybackStatus.PLAYING
-
-            val onState: (Boolean, String?) -> Unit = { playing, status ->
-                _chapterTranslationState.update {
-                    it.copy(
-                        isPlayingTranslatedAudio = playing,
-                        statusMessage = status,
-                    )
-                }
-                _ttsPlayStatus.value = if (playing) TtsPlaybackStatus.PLAYING else TtsPlaybackStatus.IDLE
-                if (!playing && !status.isNullOrBlank()) {
-                    ToastUtil.show(status)
+        val rawParagraphs: List<String> = when (effectiveAudioMode) {
+            com.wxn.reader.util.translation.BilingualAudioMode.ORIGINAL_ONLY -> cached.originalParagraphs
+            com.wxn.reader.util.translation.BilingualAudioMode.TRANSLATED_ONLY -> cached.translatedParagraphs
+            com.wxn.reader.util.translation.BilingualAudioMode.BOTH -> {
+                val maxLen = maxOf(cached.originalParagraphs.size, cached.translatedParagraphs.size)
+                buildList {
+                    for (i in 0 until maxLen) {
+                        cached.originalParagraphs.getOrNull(i)?.trim()?.takeIf { it.isNotEmpty() }?.let { add(it) }
+                        cached.translatedParagraphs.getOrNull(i)?.trim()?.takeIf { it.isNotEmpty() }?.let { add(it) }
+                    }
                 }
             }
+        }
+        if (rawParagraphs.isEmpty()) return
 
-            when (effectiveAudioMode) {
-                com.wxn.reader.util.translation.BilingualAudioMode.BOTH -> {
-                    com.wxn.reader.util.translation.TranslatedAudioPlayer.speakBilingualBothParagraphs(
-                        context = context,
-                        originalParagraphs = cached.originalParagraphs,
-                        translatedParagraphs = cached.translatedParagraphs,
-                        sourceLang = cached.sourceLang,
-                        targetLang = cached.targetLang,
-                        useGemini = useGemini,
-                        geminiApiKeys = geminiKeys,
-                        geminiModel = prefs?.geminiModel ?: TtsPreferences.DEFAULT_GEMINI_MODEL,
-                        geminiVoice = prefs?.geminiVoice ?: TtsPreferences.DEFAULT_GEMINI_VOICE,
-                        edgeVoice = prefs?.edgeVoice,
-                        skipFootnotes = st.skipFootnotesInAudio,
-                        speed = speed,
-                        onStateChanged = onState,
+        // Route translated / bilingual narration through real TtsPlayer + progressive auto-follow
+        pageController.stopTts()
+        translatedAudioJob?.cancel()
+        if (_ttsPlayStatus.value == TtsPlaybackStatus.IDLE) {
+            syncMinimizeDefaultForCurrentBook()
+        }
+        setTtsPanelStatus(TtsPlayerPanelStatus.PanelShowPlayer)
+        _showMenu.value = false
+        _ttsErrorBanner.value = null
+        _ttsPlayStatus.value = TtsPlaybackStatus.PENDING_PLAYING
+        _chapterTranslationState.update { it.copy(isPlayingTranslatedAudio = true, isSheetVisible = false) }
+
+        translatedAudioJob = viewModelScope.launch {
+            val chIdx = pageController.durChapterIndex.coerceAtLeast(0)
+            val lines = ArrayList<TextLine>(rawParagraphs.size)
+            val readerTexts = ArrayList<ReaderText>(rawParagraphs.size)
+            rawParagraphs.forEachIndexed { idx, p ->
+                val trimmed = p.trim()
+                readerTexts.add(ReaderText.Text(line = trimmed))
+                if (trimmed.isNotEmpty()) {
+                    lines.add(
+                        TextLine(
+                            text = trimmed,
+                            paragraphIndex = idx,
+                            charStartOffset = 0,
+                            charEndOffset = trimmed.length,
+                        )
                     )
                 }
-                com.wxn.reader.util.translation.BilingualAudioMode.ORIGINAL_ONLY -> {
-                    com.wxn.reader.util.translation.TranslatedAudioPlayer.speakParagraphs(
-                        context = context,
-                        paragraphs = cached.originalParagraphs,
-                        targetLang = cached.sourceLang,
-                        useGemini = useGemini,
-                        geminiApiKeys = geminiKeys,
-                        geminiModel = prefs?.geminiModel ?: TtsPreferences.DEFAULT_GEMINI_MODEL,
-                        geminiVoice = prefs?.geminiVoice ?: TtsPreferences.DEFAULT_GEMINI_VOICE,
-                        edgeVoice = prefs?.edgeVoice,
-                        skipFootnotes = st.skipFootnotesInAudio,
-                        speed = speed,
-                        onStateChanged = onState,
-                    )
-                }
-                com.wxn.reader.util.translation.BilingualAudioMode.TRANSLATED_ONLY -> {
-                    com.wxn.reader.util.translation.TranslatedAudioPlayer.speakParagraphs(
-                        context = context,
-                        paragraphs = cached.translatedParagraphs,
-                        targetLang = cached.targetLang,
-                        useGemini = useGemini,
-                        geminiApiKeys = geminiKeys,
-                        geminiModel = prefs?.geminiModel ?: TtsPreferences.DEFAULT_GEMINI_MODEL,
-                        geminiVoice = prefs?.geminiVoice ?: TtsPreferences.DEFAULT_GEMINI_VOICE,
-                        edgeVoice = prefs?.edgeVoice,
-                        skipFootnotes = st.skipFootnotesInAudio,
-                        speed = speed,
-                        onStateChanged = onState,
-                    )
-                }
+            }
+            if (lines.isEmpty()) {
+                _ttsPlayStatus.value = TtsPlaybackStatus.IDLE
+                _chapterTranslationState.update { it.copy(isPlayingTranslatedAudio = false) }
+                return@launch
+            }
+            val chTitle = allChapters.firstOrNull { it.chapterIndex == chIdx }?.chapterName
+                ?: "Chapter ${chIdx + 1}"
+            val joined = lines.joinToString("\n") { it.text }
+            val textPage = TextPage(
+                index = 0,
+                text = joined,
+                title = chTitle,
+                textLines = lines,
+                pageSize = 1,
+                chapterSize = allChapters.size.coerceAtLeast(1),
+                chapterIndex = chIdx,
+            )
+            val textChapter = TextChapter(
+                position = chIdx,
+                title = chTitle,
+                chapterId = chIdx.toLong(),
+                pages = listOf(textPage),
+                pageLines = listOf(lines.size),
+                pageLengths = listOf(joined.length),
+                chaptersSize = allChapters.size.coerceAtLeast(1),
+                readerTexts = readerTexts,
+            )
+
+            val langCode = if (effectiveAudioMode == com.wxn.reader.util.translation.BilingualAudioMode.ORIGINAL_ONLY) {
+                cached.sourceLang
+            } else {
+                cached.targetLang
+            }
+            val langOpt = com.wxn.reader.util.translation.BookTranslationManager.findLanguage(langCode)
+            val baseConfig = getTtsConfig()
+            val resolvedConfig = if (effectiveAudioMode != com.wxn.reader.util.translation.BilingualAudioMode.ORIGINAL_ONLY) {
+                baseConfig.copy(
+                    language = langOpt.ttsLocaleTag,
+                    edgeVoice = langOpt.preferredEdgeVoice,
+                    overrideVoiceKey = if (baseConfig.engineType == 3) {
+                        "${baseConfig.geminiVoice}_lang_${langOpt.code}"
+                    } else {
+                        langOpt.preferredEdgeVoice
+                    },
+                )
+            } else {
+                baseConfig
+            }
+
+            pageController.startTtsService()
+            val currentBook = _book.value
+            if (currentBook != null) {
+                pageController.setTtsBookInfo(currentBook)
+            }
+            val ok = pageController.ttsServiceController.setSpeakConfigsAndPlay(
+                context = context,
+                chapter = textChapter,
+                page = textPage,
+                bookTitle = currentBook?.title.orEmpty(),
+                chapterTitle = chTitle,
+                bookCover = currentBook?.coverImage,
+                bookUri = currentBook?.filePath.orEmpty(),
+                chapterSize = allChapters.size.coerceAtLeast(1),
+                ttsConfig = resolvedConfig,
+                bookId = currentBook?.id ?: 0L,
+                bookFileType = currentBook?.fileType ?: "epub",
+            )
+            if (!ok) {
+                _ttsPlayStatus.value = TtsPlaybackStatus.PAUSED
+                _chapterTranslationState.update { it.copy(isPlayingTranslatedAudio = false) }
+                ToastUtil.show("Unable to start translated audio playback.")
             }
         }
     }
@@ -5308,12 +5425,15 @@ class MainReadViewModel @Inject constructor(
         translatedAudioJob?.cancel()
         translatedAudioJob = null
         com.wxn.reader.util.translation.TranslatedAudioPlayer.stop()
+        pageController.stopTts()
         _chapterTranslationState.update { it.copy(isPlayingTranslatedAudio = false, statusMessage = null) }
         _ttsPlayStatus.value = TtsPlaybackStatus.IDLE
     }
 
     fun stopTts() {
         _ttsErrorBanner.value = null
+        com.wxn.reader.util.translation.TranslatedAudioPlayer.stop()
+        _chapterTranslationState.update { it.copy(isPlayingTranslatedAudio = false) }
         pageController.stopTts()
         setTtsPanelStatus(TtsPlayerPanelStatus.PanelClose)
         _showMenu.value = true
@@ -5486,6 +5606,181 @@ class MainReadViewModel @Inject constructor(
         pageController.ttsStateHolder.setDailyGeminiLimitReached(false)
         pageController.ttsStateHolder.clearNotice()
         updateTTSEngineType(TTSEngineType.EDGE_TTS)
+    }
+
+    @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
+    fun observeSavedLanguageEngineBadges(): Flow<Map<Int, List<String>>> {
+        return combine(_book, _currentBookId) { b, id -> b?.id ?: id }
+            .flatMapLatest { bookId ->
+                if (bookId == null || bookId <= 0L) {
+                    kotlinx.coroutines.flow.flowOf(emptyMap())
+                } else {
+                    offlineTtsDownloadManager.observeBookStatus(bookId).map {
+                        withContext(Dispatchers.IO) {
+                            val cache = TtsChunkCache(context)
+                            val bookDir = File(cache.rootDir, "$bookId")
+                            if (!bookDir.exists()) return@withContext emptyMap()
+                            val out = HashMap<Int, List<String>>()
+                            for (chDir in bookDir.listFiles().orEmpty().filter { it.isDirectory }) {
+                                val chIdx = chDir.name.toIntOrNull() ?: continue
+                                val badges = cache.listSavedLanguageEngineBadges(bookId, chIdx)
+                                if (badges.isNotEmpty()) out[chIdx] = badges
+                            }
+                            out
+                        }
+                    }
+                }
+            }
+    }
+
+    fun downloadOfflineChapterWithLang(chapterIndex: Int, mode: OfflineTtsMode, audioLang: String) {
+        if (audioLang.equals("orig", ignoreCase = true) || audioLang.isBlank()) {
+            downloadOfflineChapter(chapterIndex, mode)
+            return
+        }
+        val bookId = _book.value?.id ?: _currentBookId.value ?: return
+        val prefs = _ttsPrefs.value
+        val langOpt = com.wxn.reader.util.translation.BookTranslationManager.findLanguage(audioLang)
+        val useGemini = mode == OfflineTtsMode.HIGH_QUALITY_GEMINI
+        val engineName = if (useGemini) TTSEngineType.GEMINI.name else TTSEngineType.EDGE_TTS.name
+        val modelName = if (useGemini) (prefs?.geminiModel ?: TtsPreferences.DEFAULT_GEMINI_MODEL) else "default"
+        val voiceTag = if (useGemini) {
+            "${GeminiTtsClient.sanitizeCoreVoiceName(prefs?.geminiVoice)}_lang_${langOpt.code}"
+        } else {
+            langOpt.preferredEdgeVoice
+        }
+
+        viewModelScope.launchIO {
+            val paragraphs = extractCurrentChapterParagraphs(chapterIndex)
+            if (paragraphs.isEmpty()) {
+                ToastUtil.show("No text found in chapter to download.")
+                return@launchIO
+            }
+            val cachedTr = com.wxn.reader.util.translation.BookTranslationManager.loadCachedTranslation(
+                context = context,
+                bookId = bookId,
+                chapterOrPageIndex = chapterIndex,
+                targetLang = langOpt.code,
+            )
+            val translatedParagraphs = if (cachedTr != null && cachedTr.translatedParagraphs.isNotEmpty()) {
+                cachedTr.translatedParagraphs
+            } else {
+                val keys = geminiTtsCredentialStore.getApiKeys()
+                val trEngine = com.wxn.reader.util.translation.BookTranslationManager.getSavedEngine(
+                    context = context,
+                    hasGeminiKeys = keys.isNotEmpty(),
+                )
+                withContext(Dispatchers.Main) {
+                    ToastUtil.show("Translating chapter to ${langOpt.displayName}…")
+                }
+                val trResult = com.wxn.reader.util.translation.BookTranslationManager.translateParagraphs(
+                    context = context,
+                    bookId = bookId,
+                    chapterOrPageIndex = chapterIndex,
+                    originalParagraphs = paragraphs,
+                    targetLang = langOpt.code,
+                    engine = trEngine,
+                    geminiApiKeys = keys,
+                    sourceLang = _book.value?.language ?: "en",
+                )
+                val tr = trResult.getOrNull()
+                if (tr == null || tr.translatedParagraphs.isEmpty()) {
+                    withContext(Dispatchers.Main) {
+                        ToastUtil.show(trResult.exceptionOrNull()?.message ?: "Translation failed.")
+                    }
+                    return@launchIO
+                }
+                tr.translatedParagraphs
+            }
+
+            val chunks = buildList {
+                val sb = StringBuilder()
+                for (p in translatedParagraphs) {
+                    val t = p.trim()
+                    if (t.isEmpty()) continue
+                    if (sb.length + t.length > 360 && sb.isNotEmpty()) {
+                        add(sb.toString().trim())
+                        sb.clear()
+                    }
+                    if (sb.isNotEmpty()) sb.append("\n")
+                    sb.append(t)
+                }
+                if (sb.isNotEmpty()) add(sb.toString().trim())
+            }
+            if (chunks.isEmpty()) return@launchIO
+
+            val cache = TtsChunkCache(context)
+            val geminiKeys = geminiTtsCredentialStore.getApiKeys()
+            var succeeded = 0
+            chunks.forEachIndexed { idx, chunkText ->
+                runCatching {
+                    if (useGemini && geminiKeys.isNotEmpty()) {
+                        val res = GeminiTtsClient.synthesizeWithRotationDetailed(
+                            text = chunkText,
+                            apiKeys = geminiKeys,
+                            model = modelName,
+                            voice = GeminiTtsClient.sanitizeCoreVoiceName(prefs?.geminiVoice),
+                            stylePrompt = "Speak naturally in ${langOpt.displayName}.",
+                        )
+                        cache.put(
+                            key = TtsChunkCache.CacheKey(
+                                bookId = bookId,
+                                chapterIndex = chapterIndex,
+                                chunkIndex = idx,
+                                engine = engineName,
+                                model = modelName,
+                                voice = voiceTag,
+                            ),
+                            audio = res.audio,
+                            totalChunksInChapter = chunks.size,
+                        )
+                    } else {
+                        val res = EdgeTtsClient.synthesizeWithBoundaries(
+                            text = chunkText,
+                            voiceShortName = langOpt.preferredEdgeVoice,
+                            locale = langOpt.ttsLocaleTag,
+                        )
+                        cache.put(
+                            key = TtsChunkCache.CacheKey(
+                                bookId = bookId,
+                                chapterIndex = chapterIndex,
+                                chunkIndex = idx,
+                                engine = TTSEngineType.EDGE_TTS.name,
+                                model = "default",
+                                voice = langOpt.preferredEdgeVoice,
+                            ),
+                            audio = res.audio,
+                            boundaries = res.boundaries,
+                            totalChunksInChapter = chunks.size,
+                        )
+                    }
+                    succeeded++
+                }.onFailure {
+                    Logger.w("MainReadViewModel: translated audio chunk $idx failed: ${it.message}")
+                }
+            }
+
+            if (succeeded > 0) {
+                val finalEngine = if (useGemini && geminiKeys.isNotEmpty()) engineName else TTSEngineType.EDGE_TTS.name
+                val finalModel = if (finalEngine == TTSEngineType.GEMINI.name) modelName else "default"
+                val finalVoice = if (finalEngine == TTSEngineType.GEMINI.name) voiceTag else langOpt.preferredEdgeVoice
+                val poolDir = cache.poolDirFor(
+                    TtsChunkCache.CacheKey(bookId, chapterIndex, 0, finalEngine, finalModel, finalVoice)
+                )
+                val mf = File(poolDir, TtsChunkCache.MANIFEST_FILE_NAME)
+                if (mf.exists()) {
+                    val existing = runCatching { OfflineChapterManifest.fromJsonString(mf.readText()) }.getOrNull()
+                    if (existing != null) {
+                        val chTitle = allChapters.firstOrNull { it.chapterIndex == chapterIndex }?.chapterName.orEmpty()
+                        mf.writeText(existing.copy(pinned = true, chapterTitle = chTitle).toJsonString())
+                    }
+                }
+                offlineTtsRepository.notifyPoolChanged()
+                withContext(Dispatchers.Main) {
+                    ToastUtil.show("Saved ${langOpt.displayName} audio offline")
+                }
+            }
+        }
     }
 
     fun downloadOfflineChapter(chapterIndex: Int, mode: OfflineTtsMode) {

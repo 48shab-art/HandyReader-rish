@@ -8,11 +8,14 @@ import android.text.TextPaint
 import android.util.DisplayMetrics
 import android.view.WindowManager
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.DragInteraction
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.scrollBy
 import androidx.compose.foundation.gestures.awaitFirstDown
@@ -20,25 +23,40 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.displayCutout
+import androidx.compose.foundation.layout.displayCutoutPadding
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsIgnoringVisibility
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsIgnoringVisibility
 import androidx.compose.foundation.layout.union
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import com.wxn.reader.ui.theme.ExpressiveLoadingIndicator
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.VolumeUp
+import androidx.compose.material.icons.rounded.ArrowDownward
+import androidx.compose.material.icons.rounded.ArrowUpward
+import androidx.compose.material.icons.rounded.Translate
+import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -84,7 +102,11 @@ import com.wxn.base.bean.InlineStyle
 import com.wxn.base.bean.ReaderText
 import com.wxn.base.bean.TextCssInfo
 import com.wxn.base.bean.TextTag
+import com.wxn.base.bean.TtsHighlightStyle
 import com.wxn.base.bean.TtsPlaybackStatus
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.sp
 import com.wxn.base.ext.isCJKChar
 import com.wxn.base.ext.isPunctuation
 import com.wxn.base.ext.toColor
@@ -475,80 +497,17 @@ fun ContinuousScrollReaderView(viewModel: MainReadViewModel) {
                     )
                 }
 
-                // Non-dismissable-by-accidental-tap Translated / Bilingual stacked-paragraphs overlay
+                // Translated / Bilingual overlay with status-bar clearance, 4 highlight styles & real TtsPlayer audio
                 val translateState by viewModel.chapterTranslationState.collectAsStateWithLifecycle()
                 val activeCached = translateState.cachedTranslation
                 if (translateState.displayMode != com.wxn.reader.util.translation.TranslationDisplayMode.ORIGINAL &&
                     activeCached != null &&
                     activeCached.translatedParagraphs.isNotEmpty()
                 ) {
-                    androidx.compose.material3.Surface(
-                        color = bgColor,
-                        modifier = Modifier.fillMaxSize(),
-                    ) {
-                        Column(modifier = Modifier.fillMaxSize()) {
-                            androidx.compose.foundation.layout.Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(horizontal = 16.dp, vertical = 10.dp),
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                            ) {
-                                androidx.compose.material3.FilterChip(
-                                    selected = false,
-                                    onClick = {
-                                        viewModel.setChapterTranslateDisplayMode(
-                                            com.wxn.reader.util.translation.TranslationDisplayMode.ORIGINAL
-                                        )
-                                    },
-                                    label = { Text("Original") },
-                                )
-                                androidx.compose.material3.FilterChip(
-                                    selected = true,
-                                    onClick = { viewModel.openChapterTranslateSheet() },
-                                    label = {
-                                        Text(
-                                            "${translateState.displayMode.label} · ${
-                                                com.wxn.reader.util.translation.BookTranslationManager
-                                                    .findLanguage(activeCached.targetLang).displayName
-                                            }"
-                                        )
-                                    },
-                                )
-                                Spacer(modifier = Modifier.weight(1f))
-                                androidx.compose.material3.FilledTonalButton(
-                                    onClick = { viewModel.toggleTranslatedAudioListen() },
-                                ) {
-                                    Text(if (translateState.isPlayingTranslatedAudio) "Stop" else "Listen")
-                                }
-                            }
-                            LazyColumn(
-                                modifier = Modifier.fillMaxSize(),
-                                contentPadding = PaddingValues(horizontal = 20.dp, vertical = 12.dp),
-                                verticalArrangement = Arrangement.spacedBy(14.dp),
-                            ) {
-                                itemsIndexed(activeCached.translatedParagraphs) { idx, translatedPara ->
-                                    val originalPara = activeCached.originalParagraphs.getOrNull(idx).orEmpty()
-                                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                                        if (translateState.displayMode == com.wxn.reader.util.translation.TranslationDisplayMode.BILINGUAL &&
-                                            originalPara.isNotBlank()
-                                        ) {
-                                            Text(
-                                                text = originalPara,
-                                                style = MaterialTheme.typography.bodyMedium,
-                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                            )
-                                        }
-                                        Text(
-                                            text = translatedPara,
-                                            style = MaterialTheme.typography.bodyLarge,
-                                            color = MaterialTheme.colorScheme.onSurface,
-                                        )
-                                    }
-                                }
-                            }
-                        }
-                    }
+                    ChapterTranslatedOverlay(
+                        viewModel = viewModel,
+                        bgColor = bgColor,
+                    )
                 }
             }
         } else {
@@ -588,12 +547,17 @@ fun ContinuousScrollContent(
     val mergedPages by pageProvider.mergedPages.collectAsStateWithLifecycle()
     val ttsState by viewModel.ttsState.collectAsStateWithLifecycle()
     val ttsPrefs by viewModel.ttsPrefs.collectAsStateWithLifecycle()
+    val ttsPlayStatus by viewModel.ttsPlayStatus.collectAsStateWithLifecycle()
+    val isTtsPlayerMinimized by viewModel.isTtsPlayerMinimized.collectAsStateWithLifecycle()
     val autoScrollEnabled = ttsPrefs?.autoScrollWithNarration ?: true
     val isTtsPlaying = ttsState.ttsPlayerStatus == TtsPlaybackStatus.PLAYING
 
     var autoScrollPausedByUser by remember { mutableStateOf(false) }
     var isProgrammaticAutoScroll by remember { mutableStateOf(false) }
-    var lastManualScrollTimeMs by remember { mutableLongStateOf(0L) }
+    var offscreenDirection by remember { mutableIntStateOf(0) } // -1 = above, +1 = below
+    var lastSpokenItemIndex by remember { mutableIntStateOf(-1) }
+    var lastSpokenScrollOffset by remember { mutableIntStateOf(0) }
+    val coroutineScope = rememberCoroutineScope()
 
     // 当前可见的章节索引
     var currentVisibleChapter by remember { mutableIntStateOf(-1) }
@@ -685,39 +649,38 @@ fun ContinuousScrollContent(
         }
     }
 
-    // Pause auto-scroll temporarily if the user manually scrolls/drags so it never fights touch gestures
+    // Pause auto-follow when user manually scrolls (never fights touch gestures; pill lets user re-lock)
     LaunchedEffect(lazyListState) {
         snapshotFlow { lazyListState.isScrollInProgress }
             .collect { inProgress ->
                 if (inProgress && !isProgrammaticAutoScroll && isTtsPlaying) {
                     autoScrollPausedByUser = true
-                    lastManualScrollTimeMs = System.currentTimeMillis()
                 }
             }
     }
 
-    // Resume auto-scroll after 10s of no manual scroll, or immediately when TTS starts/resumes or toggle turns ON
-    LaunchedEffect(autoScrollPausedByUser, lastManualScrollTimeMs) {
-        if (autoScrollPausedByUser) {
-            delay(10_000L)
-            autoScrollPausedByUser = false
-        }
-    }
     LaunchedEffect(isTtsPlaying, autoScrollEnabled) {
-        if (isTtsPlaying && autoScrollEnabled) {
+        if (!isTtsPlaying) {
+            autoScrollPausedByUser = false
+            offscreenDirection = 0
+        } else if (autoScrollEnabled) {
             autoScrollPausedByUser = false
         }
     }
 
-    // Smooth auto-scroll to keep the currently highlighted paragraph centered in the upper-middle viewport
+    // Track Smart Auto-Follow offscreen direction & keep spoken paragraph smoothly centered
     LaunchedEffect(
         ttsState.currentLocator,
         isTtsPlaying,
         autoScrollEnabled,
         autoScrollPausedByUser,
         mergedPages.size,
+        lazyListState.firstVisibleItemIndex,
     ) {
-        if (!isTtsPlaying || !autoScrollEnabled || autoScrollPausedByUser) return@LaunchedEffect
+        if (!isTtsPlaying) {
+            offscreenDirection = 0
+            return@LaunchedEffect
+        }
         val locator = ttsState.currentLocator ?: return@LaunchedEffect
         if (mergedPages.isEmpty()) return@LaunchedEffect
 
@@ -744,17 +707,6 @@ fun ContinuousScrollContent(
         val layoutInfo = lazyListState.layoutInfo
         val viewportHeight = (layoutInfo.viewportEndOffset - layoutInfo.viewportStartOffset).coerceAtLeast(1)
         val desiredViewportY = (viewportHeight * 0.30f).toInt()
-
-        val visibleItem = layoutInfo.visibleItemsInfo.firstOrNull { it.index == targetItemIndex }
-        if (visibleItem != null) {
-            val lineScreenY = visibleItem.offset + targetLineTop.toInt()
-            val minComfortY = (viewportHeight * 0.14f).toInt()
-            val maxComfortY = (viewportHeight * 0.48f).toInt()
-            if (lineScreenY in minComfortY..maxComfortY) {
-                return@LaunchedEffect
-            }
-        }
-
         val rawScrollOffset = targetLineTop.toInt() - desiredViewportY
         val (finalIndex, finalOffset) = if (rawScrollOffset >= 0) {
             targetItemIndex to rawScrollOffset
@@ -766,6 +718,39 @@ fun ContinuousScrollContent(
             (targetItemIndex - 1) to (prevHeight + rawScrollOffset).coerceAtLeast(0)
         } else {
             0 to 0
+        }
+        lastSpokenItemIndex = finalIndex
+        lastSpokenScrollOffset = finalOffset
+
+        val visibleItem = layoutInfo.visibleItemsInfo.firstOrNull { it.index == targetItemIndex }
+        if (autoScrollPausedByUser || !autoScrollEnabled) {
+            val dir = when {
+                visibleItem != null -> {
+                    val lineScreenY = visibleItem.offset + targetLineTop.toInt()
+                    when {
+                        lineScreenY < layoutInfo.viewportStartOffset -> -1
+                        lineScreenY > layoutInfo.viewportEndOffset - 60 -> 1
+                        else -> 0
+                    }
+                }
+                layoutInfo.visibleItemsInfo.isNotEmpty() -> {
+                    val firstVis = layoutInfo.visibleItemsInfo.first().index
+                    if (targetItemIndex < firstVis) -1 else 1
+                }
+                else -> 0
+            }
+            offscreenDirection = dir
+            return@LaunchedEffect
+        }
+
+        offscreenDirection = 0
+        if (visibleItem != null) {
+            val lineScreenY = visibleItem.offset + targetLineTop.toInt()
+            val minComfortY = (viewportHeight * 0.14f).toInt()
+            val maxComfortY = (viewportHeight * 0.48f).toInt()
+            if (lineScreenY in minComfortY..maxComfortY) {
+                return@LaunchedEffect
+            }
         }
 
         isProgrammaticAutoScroll = true
@@ -885,44 +870,453 @@ fun ContinuousScrollContent(
         .asPaddingValues()
         .calculateBottomPadding()
 
-    LazyColumn(
-        state = lazyListState,
-        contentPadding = PaddingValues(top = topSafeInset, bottom = bottomSafeInset),
-        modifier = Modifier.fillMaxSize(),
-        userScrollEnabled = !isHandleDragging
-    ) {
-        itemsIndexed(
-            items = mergedPages,
-            key = { _, item -> "${item.chapterIndex}_${item.pageIndex}" },
-            contentType = { _, item ->
-                if (item.isChapterStart && item.chapterTitle.isNotEmpty()) "chapterStart" else "mergedPage"
+    val extraTtsBottom by animateDpAsState(
+        targetValue = when {
+            ttsPlayStatus == TtsPlaybackStatus.IDLE -> 0.dp
+            isTtsPlayerMinimized -> 96.dp
+            else -> 252.dp
+        },
+        animationSpec = tween(220),
+        label = "continuousScrollBottomPadding",
+    )
+
+    Box(modifier = Modifier.fillMaxSize()) {
+        LazyColumn(
+            state = lazyListState,
+            contentPadding = PaddingValues(top = topSafeInset, bottom = bottomSafeInset + extraTtsBottom),
+            modifier = Modifier.fillMaxSize(),
+            userScrollEnabled = !isHandleDragging
+        ) {
+            itemsIndexed(
+                items = mergedPages,
+                key = { _, item -> "${item.chapterIndex}_${item.pageIndex}" },
+                contentType = { _, item ->
+                    if (item.isChapterStart && item.chapterTitle.isNotEmpty()) "chapterStart" else "mergedPage"
+                }
+            ) { index, mergedPageItem ->
+                TextPageCanvas(
+                    textPage = mergedPageItem.page,
+                    book = book,
+                    pageProvider = pageProvider,
+                    context = context,
+                    globalPageIndex = index
+                )
             }
-        ) { index, mergedPageItem ->
-            TextPageCanvas(
-                textPage = mergedPageItem.page,
-                book = book,
-                pageProvider = pageProvider,
-                context = context,
-                globalPageIndex = index
-            )
+
+            if (mergedPages.isNotEmpty()) {
+                val lastPage = mergedPages.lastOrNull()
+                if (lastPage != null && lastPage.isChapterEnd
+                    && lastPage.chapterIndex >= pageProvider.pageController.chapterSize - 1
+                ) {
+                    item(key = "end_of_book") {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(vertical = 32.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(
+                                text = stringResource(com.wxn.reader.R.string.end_of_book),
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+                }
+            }
         }
 
-        if (mergedPages.isNotEmpty()) {
-            val lastPage = mergedPages.lastOrNull()
-            if (lastPage != null && lastPage.isChapterEnd
-                && lastPage.chapterIndex >= pageProvider.pageController.chapterSize - 1
+        // Smart Auto-Follow recenter pill when user scrolled away during active playback
+        AnimatedVisibility(
+            visible = isTtsPlaying && autoScrollPausedByUser && offscreenDirection != 0 && lastSpokenItemIndex >= 0,
+            enter = fadeIn(tween(180)),
+            exit = fadeOut(tween(140)),
+            modifier = Modifier
+                .align(Alignment.BottomEnd)
+                .displayCutoutPadding()
+                .padding(
+                    end = 16.dp,
+                    bottom = bottomSafeInset + if (isTtsPlayerMinimized) 74.dp else 18.dp,
+                ),
+        ) {
+            Surface(
+                onClick = {
+                    autoScrollPausedByUser = false
+                    offscreenDirection = 0
+                    val idx = lastSpokenItemIndex
+                    val off = lastSpokenScrollOffset
+                    if (idx >= 0) {
+                        coroutineScope.launch {
+                            isProgrammaticAutoScroll = true
+                            try {
+                                lazyListState.animateScrollToItem(index = idx, scrollOffset = off)
+                            } finally {
+                                isProgrammaticAutoScroll = false
+                            }
+                        }
+                    }
+                },
+                shape = CircleShape,
+                color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.94f),
+                contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
+                tonalElevation = 4.dp,
+                shadowElevation = 4.dp,
             ) {
-                item(key = "end_of_book") {
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(vertical = 32.dp),
-                        contentAlignment = Alignment.Center
+                Row(
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                ) {
+                    Icon(
+                        imageVector = if (offscreenDirection < 0) Icons.Rounded.ArrowUpward else Icons.Rounded.ArrowDownward,
+                        contentDescription = null,
+                        modifier = Modifier.size(15.dp),
+                    )
+                    Text(
+                        text = if (offscreenDirection < 0) "Playing above" else "Playing below",
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                }
+            }
+        }
+    }
+}
+
+/**
+ * Shared Translated / Bilingual chapter reader overlay for BOTH paginated and continuous scroll EPUB/.md/.txt.
+ * Respects status bar insets cleanly, supports tap-to-toggle toolbars, progressive TTS auto-follow, and all 4 highlight styles.
+ */
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+internal fun ChapterTranslatedOverlay(
+    viewModel: MainReadViewModel,
+    bgColor: Color,
+) {
+    val translateState by viewModel.chapterTranslationState.collectAsStateWithLifecycle()
+    val activeCached = translateState.cachedTranslation ?: return
+    val areToolbarsVisible by viewModel.showMenu.collectAsStateWithLifecycle()
+    val readerPreferences by viewModel.readerPreferences.collectAsStateWithLifecycle()
+    val ttsPrefs by viewModel.ttsPrefs.collectAsStateWithLifecycle()
+    val ttsState by viewModel.ttsState.collectAsStateWithLifecycle()
+    val ttsPlayStatus by viewModel.ttsPlayStatus.collectAsStateWithLifecycle()
+    val isTtsPlayerMinimized by viewModel.isTtsPlayerMinimized.collectAsStateWithLifecycle()
+
+    val isPlaying = ttsPlayStatus == TtsPlaybackStatus.PLAYING || ttsState.ttsPlayerStatus == TtsPlaybackStatus.PLAYING
+    val highlightStyle = ttsPrefs?.highlightStyle ?: TtsHighlightStyle.EXPRESSIVE_TYPE
+    val activeParaIndex = ttsState.currentLocator?.startParagraphIndex ?: -1
+    val isBilingual = translateState.displayMode == com.wxn.reader.util.translation.TranslationDisplayMode.BILINGUAL
+    val bilingualBothAudio = isBilingual &&
+        translateState.bilingualAudioMode == com.wxn.reader.util.translation.BilingualAudioMode.BOTH
+
+    val mappedActiveParaIdx = remember(activeParaIndex, isPlaying, bilingualBothAudio) {
+        if (!isPlaying || activeParaIndex < 0) -1
+        else if (bilingualBothAudio) activeParaIndex / 2
+        else activeParaIndex
+    }
+
+    val listState = rememberLazyListState()
+    var autoScrollPausedByUser by remember { mutableStateOf(false) }
+    var isProgrammaticScroll by remember { mutableStateOf(false) }
+    var offscreenDirection by remember { mutableIntStateOf(0) }
+    val coroutineScope = rememberCoroutineScope()
+
+    LaunchedEffect(listState) {
+        snapshotFlow { listState.isScrollInProgress }
+            .collect { busy ->
+                if (busy && !isProgrammaticScroll && isPlaying) {
+                    autoScrollPausedByUser = true
+                }
+            }
+    }
+
+    LaunchedEffect(mappedActiveParaIdx, isPlaying, autoScrollPausedByUser) {
+        if (!isPlaying) {
+            autoScrollPausedByUser = false
+            offscreenDirection = 0
+            return@LaunchedEffect
+        }
+        if (mappedActiveParaIdx < 0) return@LaunchedEffect
+        val vis = listState.layoutInfo.visibleItemsInfo
+        if (autoScrollPausedByUser) {
+            offscreenDirection = when {
+                vis.any { it.index == mappedActiveParaIdx } -> 0
+                vis.isNotEmpty() && mappedActiveParaIdx < vis.first().index -> -1
+                vis.isNotEmpty() -> 1
+                else -> 0
+            }
+            return@LaunchedEffect
+        }
+        offscreenDirection = 0
+        if (!vis.any { it.index == mappedActiveParaIdx }) {
+            isProgrammaticScroll = true
+            try {
+                listState.animateScrollToItem((mappedActiveParaIdx - 1).coerceAtLeast(0))
+            } finally {
+                isProgrammaticScroll = false
+            }
+        }
+    }
+
+    val topSafeInset = WindowInsets.statusBarsIgnoringVisibility
+        .union(WindowInsets.displayCutout)
+        .asPaddingValues()
+        .calculateTopPadding()
+    val bottomSafeInset = WindowInsets.navigationBarsIgnoringVisibility
+        .union(WindowInsets.displayCutout)
+        .asPaddingValues()
+        .calculateBottomPadding()
+    val topBarClearance by animateDpAsState(
+        targetValue = topSafeInset + if (areToolbarsVisible) 60.dp else 8.dp,
+        animationSpec = tween(220),
+        label = "translateTopInset",
+    )
+    val bottomClearance by animateDpAsState(
+        targetValue = bottomSafeInset + when {
+            ttsPlayStatus == TtsPlaybackStatus.IDLE -> 24.dp
+            isTtsPlayerMinimized -> 96.dp
+            else -> 252.dp
+        },
+        animationSpec = tween(220),
+        label = "translateBottomPad",
+    )
+    val bodyFontSp = (readerPreferences.fontSize.toFloat().coerceIn(0.6f, 2.2f) * 18f).sp
+
+    Surface(
+        color = bgColor,
+        modifier = Modifier
+            .fillMaxSize()
+            .pointerInput(Unit) {
+                awaitEachGesture {
+                    val down = awaitFirstDown(requireUnconsumed = false)
+                    var moved = false
+                    while (true) {
+                        val event = awaitPointerEvent()
+                        val change = event.changes.firstOrNull { it.id == down.id } ?: break
+                        if ((change.position - down.position).getDistance() > 24f) moved = true
+                        if (change.changedToUpIgnoreConsumed()) {
+                            if (!moved) viewModel.toggleMenu()
+                            break
+                        }
+                    }
+                }
+            },
+    ) {
+        Box(modifier = Modifier.fillMaxSize()) {
+            Column(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(top = topBarClearance),
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .displayCutoutPadding()
+                        .padding(horizontal = 16.dp, vertical = 6.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Surface(
+                        onClick = {
+                            viewModel.setChapterTranslateDisplayMode(
+                                com.wxn.reader.util.translation.TranslationDisplayMode.ORIGINAL
+                            )
+                        },
+                        shape = CircleShape,
+                        color = MaterialTheme.colorScheme.surfaceContainerHighest,
+                        contentColor = MaterialTheme.colorScheme.onSurfaceVariant,
                     ) {
                         Text(
-                            text = stringResource(com.wxn.reader.R.string.end_of_book),
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                            text = "Original",
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.Medium,
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
+                        )
+                    }
+                    Surface(
+                        onClick = { viewModel.openChapterTranslateSheet() },
+                        shape = RoundedCornerShape(12.dp),
+                        color = MaterialTheme.colorScheme.primaryContainer,
+                        contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(5.dp),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Translate,
+                                contentDescription = null,
+                                modifier = Modifier.size(14.dp),
+                            )
+                            Text(
+                                text = "${translateState.displayMode.label} · ${
+                                    com.wxn.reader.util.translation.BookTranslationManager
+                                        .findLanguage(activeCached.targetLang).displayName
+                                }",
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.SemiBold,
+                            )
+                        }
+                    }
+                    Spacer(modifier = Modifier.weight(1f))
+                    Surface(
+                        onClick = { viewModel.toggleTranslatedAudioListen() },
+                        shape = CircleShape,
+                        color = if (isPlaying) {
+                            MaterialTheme.colorScheme.primary
+                        } else {
+                            MaterialTheme.colorScheme.secondaryContainer
+                        },
+                        contentColor = if (isPlaying) {
+                            MaterialTheme.colorScheme.onPrimary
+                        } else {
+                            MaterialTheme.colorScheme.onSecondaryContainer
+                        },
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(5.dp),
+                        ) {
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Rounded.VolumeUp,
+                                contentDescription = null,
+                                modifier = Modifier.size(15.dp),
+                            )
+                            Text(
+                                text = if (isPlaying) "Stop" else "Listen",
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.SemiBold,
+                            )
+                        }
+                    }
+                }
+
+                LazyColumn(
+                    state = listState,
+                    modifier = Modifier.fillMaxSize(),
+                    contentPadding = PaddingValues(
+                        start = 20.dp,
+                        end = 20.dp,
+                        top = 8.dp,
+                        bottom = bottomClearance,
+                    ),
+                    verticalArrangement = Arrangement.spacedBy(14.dp),
+                ) {
+                    itemsIndexed(activeCached.translatedParagraphs) { idx, translatedPara ->
+                        val originalPara = activeCached.originalParagraphs.getOrNull(idx).orEmpty()
+                        val isSpoken = isPlaying && idx == mappedActiveParaIdx
+                        val dimAlpha = if (isPlaying && highlightStyle == TtsHighlightStyle.FOCUS_DIMMING && !isSpoken) {
+                            0.42f
+                        } else 1f
+                        val containerColor = when {
+                            isSpoken && highlightStyle == TtsHighlightStyle.SOFT_TONAL_PILL ->
+                                MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.65f)
+                            isSpoken && highlightStyle == TtsHighlightStyle.LEFT_ACCENT_BAR ->
+                                MaterialTheme.colorScheme.primary.copy(alpha = 0.08f)
+                            else -> Color.Transparent
+                        }
+
+                        Surface(
+                            shape = RoundedCornerShape(14.dp),
+                            color = containerColor,
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(IntrinsicSize.Min)
+                                    .padding(
+                                        horizontal = if (isSpoken && highlightStyle != TtsHighlightStyle.EXPRESSIVE_TYPE) 10.dp else 2.dp,
+                                        vertical = 4.dp,
+                                    ),
+                            ) {
+                                if (isSpoken && highlightStyle == TtsHighlightStyle.LEFT_ACCENT_BAR) {
+                                    Box(
+                                        modifier = Modifier
+                                            .width(3.5.dp)
+                                            .fillMaxHeight()
+                                            .background(MaterialTheme.colorScheme.primary, CircleShape),
+                                    )
+                                    Spacer(modifier = Modifier.width(10.dp))
+                                }
+                                Column(
+                                    verticalArrangement = Arrangement.spacedBy(5.dp),
+                                    modifier = Modifier.weight(1f),
+                                ) {
+                                    if (isBilingual && originalPara.isNotBlank()) {
+                                        Text(
+                                            text = originalPara,
+                                            style = MaterialTheme.typography.bodyMedium.copy(
+                                                lineHeight = bodyFontSp * 1.35f,
+                                            ),
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = dimAlpha),
+                                        )
+                                    }
+                                    Text(
+                                        text = translatedPara,
+                                        style = MaterialTheme.typography.bodyLarge.copy(
+                                            fontSize = bodyFontSp,
+                                            lineHeight = bodyFontSp * 1.48f,
+                                            fontWeight = if (isSpoken && highlightStyle == TtsHighlightStyle.EXPRESSIVE_TYPE) {
+                                                FontWeight.SemiBold
+                                            } else FontWeight.Normal,
+                                        ),
+                                        color = if (isSpoken && highlightStyle == TtsHighlightStyle.EXPRESSIVE_TYPE) {
+                                            MaterialTheme.colorScheme.primary
+                                        } else {
+                                            MaterialTheme.colorScheme.onSurface.copy(alpha = dimAlpha)
+                                        },
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            AnimatedVisibility(
+                visible = isPlaying && autoScrollPausedByUser && offscreenDirection != 0 && mappedActiveParaIdx >= 0,
+                enter = fadeIn(tween(180)),
+                exit = fadeOut(tween(140)),
+                modifier = Modifier
+                    .align(Alignment.BottomEnd)
+                    .displayCutoutPadding()
+                    .padding(end = 16.dp, bottom = bottomClearance + 10.dp),
+            ) {
+                Surface(
+                    onClick = {
+                        autoScrollPausedByUser = false
+                        offscreenDirection = 0
+                        coroutineScope.launch {
+                            isProgrammaticScroll = true
+                            try {
+                                listState.animateScrollToItem((mappedActiveParaIdx - 1).coerceAtLeast(0))
+                            } finally {
+                                isProgrammaticScroll = false
+                            }
+                        }
+                    },
+                    shape = CircleShape,
+                    color = MaterialTheme.colorScheme.primaryContainer,
+                    contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
+                    tonalElevation = 4.dp,
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(5.dp),
+                    ) {
+                        Icon(
+                            imageVector = if (offscreenDirection < 0) Icons.Rounded.ArrowUpward else Icons.Rounded.ArrowDownward,
+                            contentDescription = null,
+                            modifier = Modifier.size(15.dp),
+                        )
+                        Text(
+                            text = if (offscreenDirection < 0) "Playing above" else "Playing below",
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.SemiBold,
                         )
                     }
                 }

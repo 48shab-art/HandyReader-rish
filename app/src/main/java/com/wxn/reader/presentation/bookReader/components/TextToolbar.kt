@@ -170,14 +170,16 @@ fun TextToolbar(
             }
         }
     ) {
-        Card(
+        val isColorMode = showHighlightAction || showUnderlineAction || showColorSelectionPanel
+        Surface(
+            shape = if (isColorMode) RoundedCornerShape(24.dp) else CircleShape,
+            color = MaterialTheme.colorScheme.surfaceContainerHigh,
+            tonalElevation = 4.dp,
+            shadowElevation = 6.dp,
             modifier = Modifier.width(toolbarWidth),
-            colors = CardDefaults.cardColors(
-                containerColor = MaterialTheme.colorScheme.surfaceContainerHigh
-            )
         ) {
             Column {
-                AnimatedVisibility(visible = !showHighlightAction && !showUnderlineAction && !showColorSelectionPanel) {
+                AnimatedVisibility(visible = !isColorMode) {
                     ActionButtons(
                         onHighlight = {
                             showHighlightAction = true
@@ -202,7 +204,7 @@ fun TextToolbar(
                     )
                 }
 
-                AnimatedVisibility(visible = showHighlightAction || showUnderlineAction || showColorSelectionPanel) {
+                AnimatedVisibility(visible = isColorMode) {
                     ColorSelectionPanel(
                         selectedAnnotation = selectedAnnotation,
                         onRemoveAnnotation = onRemoveAnnotation,
@@ -324,66 +326,45 @@ fun ActionButtons(
                 fadeWidth = fadeWidth,
                 fadeColor = fadeColor,
             )
-            .padding(horizontal = 4.dp),
+            .padding(horizontal = 6.dp, vertical = 2.dp),
         state = lazyListState,
         contentPadding = PaddingValues(horizontal = 4.dp),
-        horizontalArrangement = Arrangement.spacedBy(4.dp)
+        horizontalArrangement = Arrangement.spacedBy(2.dp),
+        verticalAlignment = Alignment.CenterVertically,
     ) {
         item {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                IconButton(onClick = onHighlight) {
-                    Icon(Icons.Outlined.BorderColor, contentDescription = "Highlight")
-                }
-                VerticalDivider()
+            IconButton(onClick = onHighlight) {
+                Icon(Icons.Outlined.BorderColor, contentDescription = "Highlight")
             }
         }
         item {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                IconButton(onClick = onUnderline) {
-                    Icon(Icons.Outlined.FormatUnderlined, contentDescription = "Underline")
-                }
-                VerticalDivider()
+            IconButton(onClick = onUnderline) {
+                Icon(Icons.Outlined.FormatUnderlined, contentDescription = "Underline")
             }
         }
         item {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                IconButton(onClick = onNote) {
-                    Icon(Icons.Outlined.EditNote, contentDescription = "Add Note")
-                }
-                VerticalDivider()
+            IconButton(onClick = onNote) {
+                Icon(Icons.Outlined.EditNote, contentDescription = "Add Note")
             }
         }
         item {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                IconButton(onClick = onCopy) {
-                    Icon(Icons.Default.ContentCopy, contentDescription = "Content Copy")
-                }
-                VerticalDivider()
+            IconButton(onClick = onCopy) {
+                Icon(Icons.Default.ContentCopy, contentDescription = "Content Copy")
             }
         }
         item {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                IconButton(onClick = onTranslate) {
-                    Icon(Icons.Outlined.Translate, contentDescription = "Translate")
-                }
-                VerticalDivider()
+            IconButton(onClick = onTranslate) {
+                Icon(Icons.Outlined.Translate, contentDescription = "Translate")
             }
         }
         item {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                IconButton(onClick = onDictionary) {
-                    Icon(Icons.AutoMirrored.Filled.MenuBook, contentDescription = "Dictionary")
-                }
-                VerticalDivider()
+            IconButton(onClick = onDictionary) {
+                Icon(Icons.AutoMirrored.Filled.MenuBook, contentDescription = "Dictionary")
             }
         }
         item {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                IconButton(onClick = onSearch) {
-                    Icon(Icons.Default.Search, contentDescription = "Search in Book")
-                }
-
-                VerticalDivider()
+            IconButton(onClick = onSearch) {
+                Icon(Icons.Default.Search, contentDescription = "Search in Book")
             }
         }
         item {

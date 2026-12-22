@@ -1,8 +1,12 @@
 package com.wxn.reader.presentation.home.overview
 
+import android.os.SystemClock
+import android.util.Log
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.wxn.base.bean.Book
+import com.wxn.reader.BookApplication
+import com.wxn.reader.BuildConfig
 import com.wxn.reader.data.model.RecentToggle
 import com.wxn.reader.data.source.local.AppPreferencesUtil
 import com.wxn.reader.domain.model.ReadingActive
@@ -51,15 +55,19 @@ class HomeOverviewViewModel @Inject constructor(
 
     init {
         viewModelScope.launch {
-            delay(800L)
+            delay(2000L)
             _isInitialLoading.value = false
         }
     }
 
     private fun markInitialSectionLoaded(isHero: Boolean) {
         if (isHero) heroLoaded = true else recentLoaded = true
-        if (heroLoaded && recentLoaded) {
+        if (heroLoaded && recentLoaded && _isInitialLoading.value) {
             _isInitialLoading.value = false
+            if (BuildConfig.DEBUG && BookApplication.appStartElapsedMs > 0L) {
+                val delta = SystemClock.elapsedRealtime() - BookApplication.appStartElapsedMs
+                Log.d("StartupPerf", "HomeOverview first DB sections loaded @ +${delta}ms")
+            }
         }
     }
 

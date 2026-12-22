@@ -1,5 +1,8 @@
 package com.wxn.reader.presentation.bookReader.components.modals
 
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.spring
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
@@ -17,12 +20,14 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Edit
+import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -91,17 +96,26 @@ private fun ReaderThemePreviewCard(
 ) {
     val bgColor = Color(entry.preset.backgroundColor)
     val textColor = Color(entry.preset.textColor)
+    val cardCorner by animateDpAsState(
+        targetValue = if (isSelected) 14.dp else 22.dp,
+        animationSpec = spring(
+            dampingRatio = 0.78f,
+            stiffness = Spring.StiffnessMediumLow,
+        ),
+        label = "readerThemeCorner",
+    )
+    val shape = RoundedCornerShape(cardCorner)
 
     Card(
         modifier = Modifier
             .width(120.dp)
             .height(96.dp)
             .border(
-                width = if (isSelected) 2.dp else 0.dp,
+                width = if (isSelected) 2.5.dp else 0.dp,
                 color = if (isSelected) MaterialTheme.colorScheme.primary else Color.Transparent,
-                shape = RoundedCornerShape(16.dp)
+                shape = shape
             ),
-        shape = RoundedCornerShape(16.dp),
+        shape = shape,
         colors = CardDefaults.cardColors(
             // 卡片背景用主题实际 bg 色，直观预览
             containerColor = bgColor
@@ -114,9 +128,31 @@ private fun ReaderThemePreviewCard(
             Text(
                 text = stringResource(entry.displayNameRes),
                 style = MaterialTheme.typography.labelLarge,
-                fontWeight = FontWeight.Medium,
+                fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
                 color = textColor
             )
+            androidx.compose.animation.AnimatedVisibility(
+                visible = isSelected,
+                modifier = Modifier.align(Alignment.TopStart),
+                enter = androidx.compose.animation.fadeIn(),
+                exit = androidx.compose.animation.fadeOut(),
+            ) {
+                Box(
+                    modifier = Modifier
+                        .padding(start = 6.dp, top = 6.dp)
+                        .size(20.dp)
+                        .clip(CircleShape)
+                        .background(MaterialTheme.colorScheme.primary),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Check,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.onPrimary,
+                        modifier = Modifier.size(13.dp),
+                    )
+                }
+            }
             // 已微调标识：右上角半透明圆 + 编辑图标（M3 规范，textColor 自动适配浅/深主题）
             // AnimatedVisibility 过渡：缓解 slider 跨越预设值时的单帧闪烁（fade 200ms）
             androidx.compose.animation.AnimatedVisibility(

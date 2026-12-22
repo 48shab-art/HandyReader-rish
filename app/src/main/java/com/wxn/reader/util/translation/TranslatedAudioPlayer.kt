@@ -139,7 +139,11 @@ object TranslatedAudioPlayer {
 
         try {
             withContext(Dispatchers.Main) {
-                val engineLabel = if (useGemini && geminiApiKeys.isNotEmpty()) "Gemini TTS" else resolvedEdgeVoice
+                val engineLabel = if (useGemini && geminiApiKeys.isNotEmpty()) {
+                    GeminiTtsClient.shortModelLabel(geminiModel)
+                } else {
+                    resolvedEdgeVoice
+                }
                 onStateChanged(true, "Playing ${langOption.displayName} ($engineLabel)...")
             }
 

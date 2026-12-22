@@ -6,7 +6,9 @@ import androidx.annotation.StringRes
 import androidx.compose.material3.ColorScheme
 import androidx.compose.material3.dynamicDarkColorScheme
 import androidx.compose.material3.dynamicLightColorScheme
+import androidx.compose.ui.graphics.Color
 import com.wxn.reader.R
+import com.wxn.reader.data.model.DynamicPaletteStyle
 
 /**
  * The single source of truth for the app's color schemes.
@@ -48,14 +50,57 @@ enum class ColorSchemeOption(
      * (e.g. `remember(option, isDark) { option.resolve(...) }`) so Dynamic doesn't re-query the
      * system on every recomposition/animation frame.
      */
-    fun resolve(isDark: Boolean, context: Context): ColorScheme = when (this) {
-        DYNAMIC -> if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-            val rawScheme = if (isDark) dynamicDarkColorScheme(context) else dynamicLightColorScheme(context)
-            enhanceColorSchemeSaturation(rawScheme, isDark = isDark)
-        } else {
-            if (isDark) DarkColorScheme else LightColorScheme
+    fun resolve(isDark: Boolean, context: Context): ColorScheme = resolve(
+        isDark = isDark,
+        context = context,
+        paletteStyle = DynamicPaletteStyle.AUTO,
+        isAmoled = false,
+        customSeedColor = null,
+    )
+
+    fun resolve(
+        isDark: Boolean,
+        context: Context,
+        paletteStyle: DynamicPaletteStyle = DynamicPaletteStyle.AUTO,
+        isAmoled: Boolean = false,
+        customSeedColor: Color? = null,
+    ): ColorScheme = when (this) {
+        DYNAMIC -> {
+            when {
+                customSeedColor != null -> buildExpressiveSeedScheme(
+                    seed = customSeedColor,
+                    isDark = isDark,
+                    isAmoled = isAmoled,
+                    paletteStyle = paletteStyle,
+                )
+                Build.VERSION.SDK_INT >= 36 && paletteStyle == DynamicPaletteStyle.AUTO -> {
+                    val nativeOsScheme = if (isDark) {
+                        dynamicDarkColorScheme(context)
+                    } else {
+                        dynamicLightColorScheme(context)
+                    }
+                    val refined = enhanceColorSchemeSaturation(nativeOsScheme, isDark = isDark)
+                    if (isDark && isAmoled) applyAmoledBlack(refined) else refined
+                }
+                Build.VERSION.SDK_INT >= Build.VERSION_CODES.S -> {
+                    val wallpaperSeed = dynamicLightColorScheme(context).primary
+                    buildExpressiveSeedScheme(
+                        seed = wallpaperSeed,
+                        isDark = isDark,
+                        isAmoled = isAmoled,
+                        paletteStyle = paletteStyle,
+                    )
+                }
+                else -> {
+                    val fallback = if (isDark) DarkColorScheme else LightColorScheme
+                    if (isDark && isAmoled) applyAmoledBlack(fallback) else fallback
+                }
+            }
         }
-        else -> (if (isDark) darkScheme else lightScheme)!!
+        else -> {
+            val base = (if (isDark) darkScheme else lightScheme)!!
+            if (isDark && isAmoled) applyAmoledBlack(base) else base
+        }
     }
 
     companion object {

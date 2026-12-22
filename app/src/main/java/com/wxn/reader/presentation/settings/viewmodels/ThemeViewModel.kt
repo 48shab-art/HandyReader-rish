@@ -5,6 +5,9 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.wxn.base.util.Logger
 import com.wxn.reader.data.model.AppTheme
+import com.wxn.reader.data.model.DynamicPaletteStyle
+import com.wxn.reader.data.model.ExpressiveThemeExtras
+import com.wxn.reader.data.model.ExpressiveThemePrefsStore
 import com.wxn.reader.data.model.ThemePreferences
 import com.wxn.reader.data.source.local.ThemePreferencesUtil
 import com.wxn.reader.ui.theme.ColorSchemeOption
@@ -15,6 +18,7 @@ import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.launch
 import javax.inject.Inject
 
@@ -47,6 +51,9 @@ class ThemeViewModel @Inject constructor(
     )
     val updateEvent: SharedFlow<ThemeUpdateEvent> = _updateEvent.asSharedFlow()
 
+    val expressiveExtras: StateFlow<ExpressiveThemeExtras> =
+        ExpressiveThemePrefsStore.observe(application)
+
     init {
         observeAppPreferences()
     }
@@ -54,8 +61,17 @@ class ThemeViewModel @Inject constructor(
 
     private fun observeAppPreferences() {
         viewModelScope.launch {
-            themePreferencesUtil.themePrefsFlow.collect { preferences ->
-                _themePreferences.value = preferences
+            combine(
+                themePreferencesUtil.themePrefsFlow,
+                expressiveExtras,
+            ) { preferences, extras ->
+                preferences.copy(
+                    amoledBlack = extras.amoledBlack,
+                    paletteStyle = extras.paletteStyle,
+                    coverArtSeedEnabled = extras.coverArtSeedEnabled,
+                )
+            }.collect { merged ->
+                _themePreferences.value = merged
             }
         }
     }
@@ -106,5 +122,20 @@ class ThemeViewModel @Inject constructor(
         viewModelScope.launch {
             themePreferencesUtil.updateUseGoogleSansFlex(enabled)
         }
+    }
+
+    fun updateAmoledBlack(enabled: Boolean) {
+        ExpressiveThemePrefsStore.setAmoledBlack(getApplication(), enabled)
+        _updateEvent.tryEmit(ThemeUpdateEvent.ThemeUpdated)
+    }
+
+    fun updatePaletteStyle(style: DynamicPaletteStyle) {
+        ExpressiveThemePrefsStore.setPaletteStyle(getApplication(), style)
+        _updateEvent.tryEmit(ThemeUpdateEvent.ThemeUpdated)
+    }
+
+    fun updateCoverArtSeedEnabled(enabled: Boolean) {
+        ExpressiveThemePrefsStore.setCoverArtSeedEnabled(getApplication(), enabled)
+        _updateEvent.tryEmit(ThemeUpdateEvent.ThemeUpdated)
     }
 }

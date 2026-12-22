@@ -4,6 +4,7 @@ import android.app.Activity
 import android.app.Application
 import android.content.res.Configuration
 import android.os.Bundle
+import android.os.SystemClock
 import android.util.Log
 import androidx.hilt.work.HiltWorkerFactory
 import androidx.work.Configuration as WorkConfiguration
@@ -32,8 +33,10 @@ import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.firstOrNull
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.yield
 import javax.inject.Inject
 
@@ -42,6 +45,8 @@ class BookApplication : Application(), WorkConfiguration.Provider  {
 
     companion object {
         lateinit var app: BookApplication
+        @Volatile
+        var appStartElapsedMs: Long = 0L
     }
 
     @Inject
@@ -86,10 +91,14 @@ class BookApplication : Application(), WorkConfiguration.Provider  {
     }
 
     override fun onCreate() {
+        appStartElapsedMs = SystemClock.elapsedRealtime()
         super.onCreate()
         app = this
         // ✅ 关键：初始化 Coroutines 的 Application Scope
         Coroutines.init(applicationScope, applicationMainScope)
+        if (BuildConfig.DEBUG) {
+            Log.d("StartupPerf", "BookApplication.onCreate @ +0ms")
+        }
 
         registerActivityLifecycleCallbacks(object : Application.ActivityLifecycleCallbacks{
             override fun onActivityCreated(
@@ -97,9 +106,12 @@ class BookApplication : Application(), WorkConfiguration.Provider  {
                 savedInstanceState: Bundle?
             ) {
                 Logger.d("BookApplication::onActivityCreated::${activity.javaClass.name}")
-                Coroutines.scope().launch {
-                    appPrefs.appPrefsFlow.firstOrNull()?.language?.let { lang ->
-                        LanguageUtil.changeLanguage(activity, lang)
+                applicationScope.launch {
+                    val lang = appPrefs.appPrefsFlow.firstOrNull()?.language
+                    if (!lang.isNullOrBlank()) {
+                        withContext(Dispatchers.Main.immediate) {
+                            LanguageUtil.changeLanguage(activity, lang, updatePrefs = false)
+                        }
                     }
                 }
             }
@@ -141,10 +153,16 @@ class BookApplication : Application(), WorkConfiguration.Provider  {
         Logger.init(BuildConfig.DEBUG)
         ToastUtil.init(this)
 
-        SentryAndroid.init(this,  { options ->
+        SentryAndroid.init(this) { options ->
             options.dsn = "https://2a869e37b9dc5a699c56a00bf60d7acd@o4511029194194944.ingest.us.sentry.io/4511029196357632"
-            options.environment = if (BuildConfig.DEBUG ) "debug" else "release"
-            options.beforeSend = object : SentryOptions.BeforeSendCallback{
+            options.environment = if (BuildConfig.DEBUG) "debug" else "release"
+            options.tracesSampleRate = if (BuildConfig.DEBUG) 0.0 else 0.1
+            if (BuildConfig.DEBUG) {
+                options.setAttachScreenshot(false)
+                options.setAttachViewHierarchy(false)
+                options.setEnableUserInteractionTracing(false)
+            }
+            options.beforeSend = object : SentryOptions.BeforeSendCallback {
                 override fun execute(
                     event: SentryEvent,
                     hint: Hint
@@ -158,7 +176,7 @@ class BookApplication : Application(), WorkConfiguration.Provider  {
                     }
                 }
             }
-        })
+        }
 
         // plant SentryTree，转发所有模块的 ERROR 级别 Timber 日志到 Sentry。
         // bookread/base 模块无需依赖 Sentry SDK，仅通过 Timber 即可获得监控能力。
@@ -168,7 +186,9 @@ class BookApplication : Application(), WorkConfiguration.Provider  {
         // default handler 并链式转发（否则会捕获 framework handler 导致 Sentry 上报静默失效）。
         com.wxn.reader.util.CrashHandler.install(crashPrefs)
 
+        // Stagger non-critical background housekeeping so Room & Home first-frame get CPU first
         applicationScope.launchIO {
+            delay(2500L)
             DownloadCleanupUtil.cleanupOldTempFiles(this@BookApplication)
             // 书摘卡片缓存清理：shared_cards/ 超 24h 的临时图 + 相册中 0 字节残留
             com.wxn.reader.util.ShareQuoteCardUtil.cleanupOldCards(this@BookApplication)
@@ -176,6 +196,7 @@ class BookApplication : Application(), WorkConfiguration.Provider  {
         }
 
         applicationScope.launchIO {
+            delay(3000L)
             if (guidePrefUtil.needsLegacyCacheCleanup()) {
                 BookCacheManager.getInstance()?.cleanLegacyCache(cacheDir)
                 guidePrefUtil.setLegacyCacheCleaned()
@@ -183,6 +204,7 @@ class BookApplication : Application(), WorkConfiguration.Provider  {
         }
 
         applicationScope.launchIO {
+            delay(3500L)
             yield()
             val dummyFile = getDummyWavFile(applicationContext)
             if (!dummyFile.exists()) {
@@ -194,6 +216,7 @@ class BookApplication : Application(), WorkConfiguration.Provider  {
 
         // 一次性补算存量书的 contentHash（老用户升级 + 导入时失败兜底）
         applicationScope.launchIO {
+            delay(4000L)
             WorkManager.getInstance(this@BookApplication)
                 .enqueueUniqueWork(
                     "ensure_content_hash_backfill",
@@ -206,9 +229,12 @@ class BookApplication : Application(), WorkConfiguration.Provider  {
     override fun onConfigurationChanged(newConfig: Configuration) {
         super.onConfigurationChanged(newConfig)
 
-        Coroutines.scope().launch {
-            appPrefs.appPrefsFlow.firstOrNull()?.language?.let { lang ->
-                LanguageUtil.changeLanguage(this@BookApplication, lang)
+        applicationScope.launch {
+            val lang = appPrefs.appPrefsFlow.firstOrNull()?.language
+            if (!lang.isNullOrBlank()) {
+                withContext(Dispatchers.Main.immediate) {
+                    LanguageUtil.changeLanguage(this@BookApplication, lang, updatePrefs = false)
+                }
             }
         }
     }

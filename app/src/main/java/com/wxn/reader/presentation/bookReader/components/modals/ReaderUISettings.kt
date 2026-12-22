@@ -20,6 +20,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -28,6 +29,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
@@ -72,6 +74,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.semantics.contentDescription
@@ -202,7 +205,7 @@ fun ReaderUISettings(
         bottomClearance = bottomClearance,
         topClearance = 76.dp,
         compactHeightFraction = 0.40f,
-        maxHeightFraction = 0.68f,
+        maxHeightFraction = 0.75f,
         header = {
             Box(
                 modifier = Modifier
@@ -293,8 +296,8 @@ fun ReaderUISettings(
         },
     ) {
         val isSheetExpanded = LocalFloatingMenuExpanded.current
-        val pagerHeight = (LocalConfiguration.current.screenHeightDp * (if (isSheetExpanded) 0.56f else 0.29f))
-            .dp.coerceIn(210.dp, 500.dp)
+        val pagerMaxHeight = (LocalConfiguration.current.screenHeightDp * (if (isSheetExpanded) 0.62f else 0.30f))
+            .dp.coerceIn(210.dp, 540.dp)
         Column(
             modifier = Modifier
                 .fillMaxWidth()
@@ -316,7 +319,7 @@ fun ReaderUISettings(
                 modifier = Modifier
                     .fillMaxWidth()
                     .weight(1f, fill = false)
-                    .height(pagerHeight),
+                    .heightIn(min = 180.dp, max = pagerMaxHeight),
             ) { index ->
                 when (index) {
                     0 -> {
@@ -330,30 +333,57 @@ fun ReaderUISettings(
 
 
 
-                            // 阅读主题模式切换器（需求 3）：浅色/深色/自动
-                            SingleChoiceSegmentedButtonRow(
+                            // 阅读主题模式切换器（borderless tonal pill morph）
+                            Surface(
+                                shape = CircleShape,
+                                color = MaterialTheme.colorScheme.surfaceContainerHigh,
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .padding(horizontal = 32.dp)
+                                    .padding(horizontal = 24.dp),
                             ) {
-                                val modes = listOf(
-                                    com.wxn.bookread.data.model.preference.ReaderThemeMode.LIGHT to R.string.reader_theme_mode_light,
-                                    com.wxn.bookread.data.model.preference.ReaderThemeMode.DARK to R.string.reader_theme_mode_dark,
-                                    com.wxn.bookread.data.model.preference.ReaderThemeMode.AUTO to R.string.reader_theme_mode_auto,
-                                )
-                                modes.forEachIndexed { index, (mode, labelRes) ->
-                                    SegmentedButton(
-                                        selected = readerThemeMode == mode,
-                                        onClick = { viewModel.updateReaderThemeMode(mode) },
-                                        shape = SegmentedButtonDefaults.itemShape(index = index, count = modes.size),
-                                        colors = SegmentedButtonDefaults.colors(
-                                            activeContainerColor = MaterialTheme.colorScheme.primary,
-                                            activeContentColor = MaterialTheme.colorScheme.onPrimary,
-                                            inactiveContainerColor = MaterialTheme.colorScheme.surfaceContainerLow,
-                                            inactiveContentColor = MaterialTheme.colorScheme.onSurface,
-                                        ),
-                                    ) {
-                                        Text(text = stringResource(labelRes), style = MaterialTheme.typography.labelMedium)
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(4.dp),
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                ) {
+                                    val modes = listOf(
+                                        com.wxn.bookread.data.model.preference.ReaderThemeMode.LIGHT to R.string.reader_theme_mode_light,
+                                        com.wxn.bookread.data.model.preference.ReaderThemeMode.DARK to R.string.reader_theme_mode_dark,
+                                        com.wxn.bookread.data.model.preference.ReaderThemeMode.AUTO to R.string.reader_theme_mode_auto,
+                                    )
+                                    modes.forEach { (mode, labelRes) ->
+                                        val selected = readerThemeMode == mode
+                                        Surface(
+                                            onClick = { viewModel.updateReaderThemeMode(mode) },
+                                            shape = if (selected) CircleShape else RoundedCornerShape(12.dp),
+                                            color = if (selected) {
+                                                MaterialTheme.colorScheme.primary
+                                            } else {
+                                                Color.Transparent
+                                            },
+                                            contentColor = if (selected) {
+                                                MaterialTheme.colorScheme.onPrimary
+                                            } else {
+                                                MaterialTheme.colorScheme.onSurfaceVariant
+                                            },
+                                            modifier = Modifier.weight(1f),
+                                        ) {
+                                            Box(
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .padding(vertical = 8.dp),
+                                                contentAlignment = Alignment.Center,
+                                            ) {
+                                                Text(
+                                                    text = stringResource(labelRes),
+                                                    style = MaterialTheme.typography.labelMedium,
+                                                    fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                                                    maxLines = 1,
+                                                    softWrap = false,
+                                                )
+                                            }
+                                        }
                                     }
                                 }
                             }
@@ -439,34 +469,57 @@ fun ReaderUISettings(
                                     style = MaterialTheme.typography.bodyMedium
                                 )
                             }
-                            SingleChoiceSegmentedButtonRow(
+                            Surface(
+                                shape = CircleShape,
+                                color = MaterialTheme.colorScheme.surfaceContainerHigh,
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .padding(horizontal = 24.dp)
+                                    .padding(horizontal = 24.dp),
                             ) {
-                                val colorModes = listOf(
-                                    BookColorMode.SMART to R.string.book_color_mode_smart,
-                                    BookColorMode.THEME to R.string.book_color_mode_theme,
-                                    BookColorMode.BOOK to R.string.book_color_mode_book,
-                                )
-                                colorModes.forEachIndexed { index, (mode, labelRes) ->
-                                    SegmentedButton(
-                                        selected = readerPreferences.bookColorMode == mode,
-                                        onClick = { viewModel.updateBookColorMode(mode) },
-                                        shape = SegmentedButtonDefaults.itemShape(index = index, count = colorModes.size),
-                                        colors = SegmentedButtonDefaults.colors(
-                                            activeContainerColor = MaterialTheme.colorScheme.primary,
-                                            activeContentColor = MaterialTheme.colorScheme.onPrimary,
-                                            inactiveContainerColor = MaterialTheme.colorScheme.surfaceContainerLow,
-                                            inactiveContentColor = MaterialTheme.colorScheme.onSurface,
-                                        ),
-                                    ) {
-                                        Text(
-                                            text = stringResource(labelRes),
-                                            style = MaterialTheme.typography.labelMedium,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis
-                                        )
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(4.dp),
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                ) {
+                                    val colorModes = listOf(
+                                        BookColorMode.SMART to R.string.book_color_mode_smart,
+                                        BookColorMode.THEME to R.string.book_color_mode_theme,
+                                        BookColorMode.BOOK to R.string.book_color_mode_book,
+                                    )
+                                    colorModes.forEach { (mode, labelRes) ->
+                                        val selected = readerPreferences.bookColorMode == mode
+                                        Surface(
+                                            onClick = { viewModel.updateBookColorMode(mode) },
+                                            shape = if (selected) CircleShape else RoundedCornerShape(12.dp),
+                                            color = if (selected) {
+                                                MaterialTheme.colorScheme.primary
+                                            } else {
+                                                Color.Transparent
+                                            },
+                                            contentColor = if (selected) {
+                                                MaterialTheme.colorScheme.onPrimary
+                                            } else {
+                                                MaterialTheme.colorScheme.onSurfaceVariant
+                                            },
+                                            modifier = Modifier.weight(1f),
+                                        ) {
+                                            Box(
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .padding(vertical = 8.dp, horizontal = 4.dp),
+                                                contentAlignment = Alignment.Center,
+                                            ) {
+                                                Text(
+                                                    text = stringResource(labelRes),
+                                                    style = MaterialTheme.typography.labelMedium,
+                                                    fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                                                    maxLines = 1,
+                                                    softWrap = false,
+                                                    overflow = TextOverflow.Ellipsis,
+                                                )
+                                            }
+                                        }
                                     }
                                 }
                             }
@@ -528,6 +581,17 @@ fun ReaderUISettings(
                                 )
                             }
 
+                            SettingsSlider(
+                                title = stringResource(R.string.heading_size),
+                                value = (readerPreferences.titleSize.coerceIn(1.0, 2.0) * 100.0).toFloat(),
+                                onValueChange = {
+                                    viewModel.updateHeadingSize((it / 100.0).coerceIn(1.0, 2.0))
+                                },
+                                valueRange = 100f..200f,
+                                valueDisplay = { "${it.toInt()}%" },
+                                modifier = Modifier.fillMaxWidth().padding(horizontal = 24.dp),
+                            )
+
                             Spacer(modifier = Modifier.height(8.dp))
                             HorizontalDivider()
                             Spacer(modifier = Modifier.height(8.dp))
@@ -552,36 +616,58 @@ fun ReaderUISettings(
                                 )
                             }
 
-                            SingleChoiceSegmentedButtonRow(
+                            Surface(
+                                shape = CircleShape,
+                                color = MaterialTheme.colorScheme.surfaceContainerHigh,
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .padding(horizontal = 16.dp)
+                                    .padding(horizontal = 16.dp),
                             ) {
-                                val alignOptions = listOf(
-                                    1 to R.string.text_align_left,
-                                    2 to R.string.text_align_right,
-                                    3 to R.string.text_align_center,
-                                    4 to R.string.text_align_justify,
-                                )
-                                alignOptions.forEachIndexed { index, (value, labelRes) ->
-                                    SegmentedButton(
-                                        selected = readerPreferences.userTextAlign == value,
-                                        onClick = { viewModel.updateTextAlign(readerPreferences.forceAlignOverride, value) },
-                                        enabled = true,
-                                        shape = SegmentedButtonDefaults.itemShape(index = index, count = alignOptions.size),
-                                        colors = SegmentedButtonDefaults.colors(
-                                            activeContainerColor = MaterialTheme.colorScheme.primary,
-                                            activeContentColor = MaterialTheme.colorScheme.onPrimary,
-                                            inactiveContainerColor = MaterialTheme.colorScheme.surfaceContainerLow,
-                                            inactiveContentColor = MaterialTheme.colorScheme.onSurface,
-                                        ),
-                                    ) {
-                                        Text(
-                                            text = stringResource(labelRes),
-                                            style = MaterialTheme.typography.labelMedium,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis
-                                        )
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(4.dp),
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                ) {
+                                    val alignOptions = listOf(
+                                        1 to R.string.text_align_left,
+                                        2 to R.string.text_align_right,
+                                        3 to R.string.text_align_center,
+                                        4 to R.string.text_align_justify,
+                                    )
+                                    alignOptions.forEach { (value, labelRes) ->
+                                        val selected = readerPreferences.userTextAlign == value
+                                        Surface(
+                                            onClick = { viewModel.updateTextAlign(readerPreferences.forceAlignOverride, value) },
+                                            shape = if (selected) CircleShape else RoundedCornerShape(12.dp),
+                                            color = if (selected) {
+                                                MaterialTheme.colorScheme.primary
+                                            } else {
+                                                Color.Transparent
+                                            },
+                                            contentColor = if (selected) {
+                                                MaterialTheme.colorScheme.onPrimary
+                                            } else {
+                                                MaterialTheme.colorScheme.onSurfaceVariant
+                                            },
+                                            modifier = Modifier.weight(1f),
+                                        ) {
+                                            Box(
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .padding(vertical = 8.dp, horizontal = 2.dp),
+                                                contentAlignment = Alignment.Center,
+                                            ) {
+                                                Text(
+                                                    text = stringResource(labelRes),
+                                                    style = MaterialTheme.typography.labelMedium,
+                                                    fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                                                    maxLines = 1,
+                                                    softWrap = false,
+                                                    overflow = TextOverflow.Ellipsis,
+                                                )
+                                            }
+                                        }
                                     }
                                 }
                             }

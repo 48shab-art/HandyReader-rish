@@ -1,6 +1,9 @@
 package com.wxn.reader.presentation.bookReader.components.modals
 
 import android.content.Context
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.spring
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -21,12 +24,14 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ColorLens
 import androidx.compose.material.icons.filled.PhotoSizeSelectActual
+import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -212,20 +217,30 @@ private fun ColorBox(
     onClick: () -> Unit,
     isCustomColor: Boolean = false
 ) {
-    // luminance 自适应边框：深色 swatch 用浅边框，浅色用深边框（根治墨色 swatch 黑边框不可见 P1）
+    // Shape-morphing swatch: Circle -> Rounded Square (14dp) + Checkmark when selected
+    val cornerRadius by animateDpAsState(
+        targetValue = if (isSelected) 14.dp else 25.dp,
+        animationSpec = spring(
+            dampingRatio = 0.78f,
+            stiffness = Spring.StiffnessMediumLow,
+        ),
+        label = "colorSwatchCorner",
+    )
     val borderColor = if (isSelected) {
-        if (color.luminance() < 0.5f) Color(0xFFFFF8DC) else Color.Black
+        MaterialTheme.colorScheme.primary
     } else {
         Color.Transparent
     }
+    val iconTint = if (color.luminance() < 0.5f) Color.White else Color.Black
+    val shape = RoundedCornerShape(cornerRadius)
     Box(
         modifier = Modifier
             .size(50.dp)
-            .clip(shape = RoundedCornerShape(40.dp))
+            .clip(shape)
             .border(
-                width = 2.dp,
+                width = if (isSelected) 2.5.dp else 0.dp,
                 color = borderColor,
-                shape = RoundedCornerShape(40.dp)
+                shape = shape
             )
             .background(color)
             .clickable(onClick = onClick),
@@ -235,7 +250,14 @@ private fun ColorBox(
             Icon(
                 imageVector = Icons.Default.ColorLens,
                 contentDescription = "Custom Color Picker",
-                tint = if (color.luminance() < 0.5f) Color.White else Color.Black
+                tint = iconTint
+            )
+        } else if (isSelected) {
+            Icon(
+                imageVector = Icons.Rounded.Check,
+                contentDescription = null,
+                tint = iconTint,
+                modifier = Modifier.size(20.dp)
             )
         }
     }

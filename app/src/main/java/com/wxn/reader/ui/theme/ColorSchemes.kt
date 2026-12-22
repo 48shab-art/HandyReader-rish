@@ -5,7 +5,9 @@ import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.lerp
+import com.materialkolor.PaletteStyle
 import com.materialkolor.dynamicColorScheme
+import com.wxn.reader.data.model.DynamicPaletteStyle
 
 /**
  * App color schemes.
@@ -47,6 +49,64 @@ private fun seedDark(seed: Color): ColorScheme =
         dynamicColorScheme(seedColor = seed, isDark = true, isAmoled = false),
         isDark = true,
     )
+
+/**
+ * Generates an expressive M3 ColorScheme from a seed color using MaterialKolor [PaletteStyle],
+ * with dark/AMOLED contrast clamping.
+ */
+fun buildExpressiveSeedScheme(
+    seed: Color,
+    isDark: Boolean,
+    isAmoled: Boolean,
+    paletteStyle: DynamicPaletteStyle,
+): ColorScheme {
+    val kolorStyle = when (paletteStyle) {
+        DynamicPaletteStyle.AUTO,
+        DynamicPaletteStyle.EXPRESSIVE -> PaletteStyle.Expressive
+        DynamicPaletteStyle.TONAL_SPOT -> PaletteStyle.TonalSpot
+        DynamicPaletteStyle.VIBRANT -> PaletteStyle.Vibrant
+    }
+    val generated = dynamicColorScheme(
+        seedColor = seed,
+        isDark = isDark,
+        isAmoled = isDark && isAmoled,
+        style = kolorStyle,
+    )
+    val enhanced = enhanceColorSchemeSaturation(generated, isDark = isDark)
+    return if (isDark && isAmoled) applyAmoledBlack(enhanced) else enhanced
+}
+
+/**
+ * Clamps dark surfaces to true `#000000` AMOLED Black while preserving crisp OLED contrast
+ * on primary/tertiary accents and elevated modal containers.
+ */
+fun applyAmoledBlack(scheme: ColorScheme): ColorScheme {
+    val onBg = ensureContrast(scheme.onBackground, Color.Black, minRatio = 7.0f, preferLighter = true)
+    val onSurface = ensureContrast(scheme.onSurface, Color.Black, minRatio = 7.0f, preferLighter = true)
+    val primary = ensureContrast(scheme.primary, Color.Black, minRatio = 4.5f, preferLighter = true)
+    val tertiary = ensureContrast(scheme.tertiary, Color.Black, minRatio = 4.5f, preferLighter = true)
+    val onPrimary = ensureContrast(scheme.onPrimary, primary, minRatio = 4.5f, preferLighter = false)
+    val onTertiary = ensureContrast(scheme.onTertiary, tertiary, minRatio = 4.5f, preferLighter = false)
+    return scheme.copy(
+        primary = primary,
+        onPrimary = onPrimary,
+        tertiary = tertiary,
+        onTertiary = onTertiary,
+        surfaceTint = primary,
+        background = Color.Black,
+        onBackground = onBg,
+        surface = Color.Black,
+        onSurface = onSurface,
+        surfaceDim = Color.Black,
+        surfaceBright = Color(0xFF1A1A1E),
+        surfaceContainerLowest = Color.Black,
+        surfaceContainerLow = Color(0xFF0A0A0C),
+        surfaceContainer = Color(0xFF101013),
+        surfaceContainerHigh = Color(0xFF17171B),
+        surfaceContainerHighest = Color(0xFF1F1F24),
+        outlineVariant = Color(0xFF2B2B32),
+    )
+}
 
 // endregion
 

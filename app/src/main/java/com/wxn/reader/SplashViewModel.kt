@@ -1,6 +1,8 @@
 package com.wxn.reader
 
 import android.app.Application
+import android.os.SystemClock
+import android.util.Log
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.wxn.reader.data.model.AppPreferences
@@ -37,11 +39,21 @@ class SplashViewModel @Inject constructor(
                 Logger.d("SplashViewModel:Initial preferences: $initialPreferences")
                 if (initialPreferences != null) {
                     _appPreferences.value = initialPreferences
-                    initialPreferences.language
                     determineStartDestination(initialPreferences)
+                } else {
+                    _startDestination.value = Screens.HomeScreen.route
+                }
+                if (BuildConfig.DEBUG && BookApplication.appStartElapsedMs > 0L) {
+                    val delta = SystemClock.elapsedRealtime() - BookApplication.appStartElapsedMs
+                    Log.d("StartupPerf", "SplashViewModel.startDestination=${_startDestination.value} @ +${delta}ms")
                 }
             } catch (e: Exception) {
                 Logger.e("SplashViewModel:Initialization error,$e")
+                if (_startDestination.value == null) {
+                    _startDestination.value = Screens.HomeScreen.route
+                }
+            } finally {
+                _isLoading.value = false
             }
         }
     }

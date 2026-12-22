@@ -188,13 +188,38 @@ internal fun DrawScope.drawWavySliderTracks(
     wavePath: Path,
     waveStroke: Stroke,
     phaseShiftRad: Float = 0f,
+    bufferedRanges: List<ClosedFloatingPointRange<Float>> = emptyList(),
+    bufferedTrackColor: Color = Color.Unspecified,
 ) {
     val width = size.width
     if (width <= 0f) return
     val centerY = size.height / 2f
     val halfStroke = strokeWidthPx / 2f
 
-    if (!isRtl) {
+    // Layer 1 & 2 (YouTube-style): muted uncached base track + soft grey cached/downloaded layer
+    if (bufferedRanges.isNotEmpty() && bufferedTrackColor != Color.Unspecified) {
+        drawPillSegment(
+            left = 0f,
+            right = width,
+            centerY = centerY,
+            heightPx = inactiveTrackHeightPx,
+            color = trackColor,
+        )
+        for (range in bufferedRanges) {
+            val s = range.start.coerceIn(0f, 1f)
+            val e = range.endInclusive.coerceIn(s, 1f)
+            if (e - s <= 0.002f) continue
+            val segLeft = if (isRtl) width * (1f - e) else width * s
+            val segRight = if (isRtl) width * (1f - s) else width * e
+            drawPillSegment(
+                left = segLeft,
+                right = segRight,
+                centerY = centerY,
+                heightPx = inactiveTrackHeightPx,
+                color = bufferedTrackColor,
+            )
+        }
+    } else if (!isRtl) {
         val inactiveStart = (thumbCenterX + thumbGapPx).coerceAtMost(width)
         if (width - inactiveStart > 2f) {
             drawPillSegment(
@@ -205,6 +230,31 @@ internal fun DrawScope.drawWavySliderTracks(
                 color = trackColor,
             )
         }
+    } else {
+        val inactiveEnd = (thumbCenterX - thumbGapPx).coerceAtLeast(0f)
+        if (inactiveEnd > 2f) {
+            drawPillSegment(
+                left = 0f,
+                right = inactiveEnd,
+                centerY = centerY,
+                heightPx = inactiveTrackHeightPx,
+                color = trackColor,
+            )
+        }
+    }
+
+    // Stop dot at the end of the track (M3 Expressive slider anchor)
+    val stopDotX = if (isRtl) halfStroke else (width - halfStroke).coerceAtLeast(halfStroke)
+    if ((!isRtl && stopDotX > thumbCenterX + thumbGapPx) || (isRtl && stopDotX < thumbCenterX - thumbGapPx)) {
+        drawCircle(
+            color = activeColor.copy(alpha = 0.55f),
+            radius = (inactiveTrackHeightPx * 0.36f).coerceIn(2f, 4f),
+            center = Offset(stopDotX, centerY),
+        )
+    }
+
+    // Layer 3: active played wavy track
+    if (!isRtl) {
         val activeStart = halfStroke
         val activeEnd = thumbCenterX - thumbGapPx
         if (activeEnd > activeStart) {
@@ -222,16 +272,6 @@ internal fun DrawScope.drawWavySliderTracks(
             )
         }
     } else {
-        val inactiveEnd = (thumbCenterX - thumbGapPx).coerceAtLeast(0f)
-        if (inactiveEnd > 2f) {
-            drawPillSegment(
-                left = 0f,
-                right = inactiveEnd,
-                centerY = centerY,
-                heightPx = inactiveTrackHeightPx,
-                color = trackColor,
-            )
-        }
         val activeRight = (width - halfStroke).coerceAtLeast(0f)
         val activeLeft = thumbCenterX + thumbGapPx
         if (activeLeft < activeRight) {

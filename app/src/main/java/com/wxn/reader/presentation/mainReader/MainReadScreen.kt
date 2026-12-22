@@ -31,9 +31,12 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
 import androidx.activity.compose.BackHandler
+import kotlinx.coroutines.delay
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
@@ -98,8 +101,6 @@ fun MainReadScreen(viewModel: MainReadViewModel = hiltViewModel()) {
     val showDictionaryPanel by viewModel.showDictionaryPanel.collectAsStateWithLifecycle()
     val showDictionaryPicker by viewModel.showDictionaryPicker.collectAsStateWithLifecycle()
     val searchSheetState by viewModel.searchSheetState.collectAsStateWithLifecycle()
-    val ttsPlayStatus by viewModel.ttsPlayStatus.collectAsStateWithLifecycle()
-    val isListenControlsVisible = ttsPlayStatus != com.wxn.base.bean.TtsPlaybackStatus.IDLE
     val autoReadActive = autoReadState.status != AutoReadStatus.IDLE
     val showSystemBars by remember(
         showMenu,
@@ -116,7 +117,6 @@ fun MainReadScreen(viewModel: MainReadViewModel = hiltViewModel()) {
         showDictionaryPanel,
         showDictionaryPicker,
         searchSheetState,
-        isListenControlsVisible,
     ) {
         derivedStateOf {
             showMenu ||
@@ -132,8 +132,7 @@ fun MainReadScreen(viewModel: MainReadViewModel = hiltViewModel()) {
                 showTranslatePicker ||
                 showDictionaryPanel ||
                 showDictionaryPicker ||
-                searchSheetState == SearchSheetState.EXPANDED ||
-                isListenControlsVisible
+                searchSheetState == SearchSheetState.EXPANDED
         }
     }
 
@@ -269,10 +268,20 @@ fun MainReadScreen(viewModel: MainReadViewModel = hiltViewModel()) {
             onDismiss = { viewModel.closeQuickEdit() },
         )
 
+        var showSlowLoadingCover by remember { mutableStateOf(false) }
+        LaunchedEffect(isLoading) {
+            if (isLoading) {
+                delay(150L)
+                showSlowLoadingCover = true
+            } else {
+                showSlowLoadingCover = false
+            }
+        }
+
         AnimatedVisibility(
-            visible = isLoading,
-            enter = fadeIn(animationSpec = tween(300)),
-            exit = fadeOut(animationSpec = tween(300)),
+            visible = isLoading && showSlowLoadingCover,
+            enter = fadeIn(animationSpec = tween(180)),
+            exit = fadeOut(animationSpec = tween(180)),
             modifier = Modifier.fillMaxSize()
         ) {
             Box(

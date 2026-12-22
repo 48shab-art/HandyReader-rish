@@ -369,15 +369,15 @@
     <string name="parchment_bg">Parchment</string>
     <string name="night_brown">Night Brown</string>
     <!-- Reader theme preset names (i18n). themeId 与 ReaderThemePresets 常量一致 -->
-    <string name="reader_theme_default">Default</string>
-    <string name="reader_theme_cream">Cream</string>
+    <string name="reader_theme_default">Paper White</string>
+    <string name="reader_theme_cream">Warm Cream</string>
     <string name="reader_theme_classic">Classic</string>
     <string name="reader_theme_sepia">Sepia</string>
     <string name="reader_theme_green">Green</string>
     <string name="reader_theme_amoled_black">AMOLED Black</string>
-    <string name="reader_theme_night">Night</string>
+    <string name="reader_theme_night">Warm Dark</string>
     <string name="reader_theme_dark_blue">Dark Blue</string>
-    <string name="reader_theme_dark_grey">Dark Grey</string>
+    <string name="reader_theme_dark_grey">Night Dark</string>
     <string name="reader_theme_dark_green">Dark Green</string>
     <string name="reader_theme_modified">Modified</string>
     <!-- Reader theme mode (Light / Dark / Auto) -->
@@ -1240,4 +1240,13 @@
     <string name="tts_gemini_capacity_title">Gemini Capacity</string>
     <string name="tts_gemini_resets_label">Resets 1:30 PM</string>
     <string name="tts_view_last_prepass">View Last Pre-Pass</string>
+    <string name="amoled_black_label">AMOLED Black</string>
+    <string name="amoled_black_desc">True #000000 pure black surfaces in dark mode</string>
+    <string name="dynamic_palette_style_label">Dynamic Palette Style</string>
+    <string name="cover_art_seed_label">Use Book Cover Seed</string>
+    <string name="cover_art_seed_desc">Match dynamic colors to your active book cover</string>
+    <string name="heading_size">Heading Size</string>
+    <string name="tts_auto_minimize_title">Auto-Minimize on Fixed Pages</string>
+    <string name="tts_auto_minimize_desc">Shrink player to corner pill on paginated pages so text stays clear</string>
+    <string name="tts_live_captions_label">Live Captions</string>
 </resources>

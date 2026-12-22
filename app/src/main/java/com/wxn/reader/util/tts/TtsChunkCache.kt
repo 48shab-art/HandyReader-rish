@@ -109,6 +109,124 @@ class TtsChunkCache @Inject constructor(
         return wavFile.exists() && wavFile.length() > 44L
     }
 
+    /**
+     * Read-only helper returning normalized `[start..end]` cached chunk spans in `[0f, 1f]`
+     * for YouTube-style scrubber buffering indicators. Safe to call on `Dispatchers.IO`.
+     */
+    fun getCachedChunkSpans(
+        bookId: Long,
+        chapterIndex: Int,
+        engine: String,
+        model: String,
+        voice: String,
+        totalChunksFallback: Int = 0,
+    ): List<ClosedFloatingPointRange<Float>> {
+        if (bookId <= 0L || chapterIndex < 0) return emptyList()
+        val canonical = poolDirFor(rootDir, bookId, chapterIndex, engine, model.ifBlank { "default" }, voice)
+        val dir = if (canonical.exists()) {
+            canonical
+        } else {
+            val chDir = File(File(rootDir, "$bookId"), "$chapterIndex")
+            chDir.listFiles().orEmpty().firstOrNull { sub ->
+                if (!sub.isDirectory) return@firstOrNull false
+                val mf = File(sub, MANIFEST_FILE_NAME)
+                val m = if (mf.exists()) {
+                    runCatching { OfflineChapterManifest.fromJsonString(mf.readText(Charsets.UTF_8)) }.getOrNull()
+                } else null
+                m != null && m.engine == engine &&
+                    (model.isBlank() || m.model.isBlank() || m.model == model) &&
+                    (m.voice == voice || m.voice.substringBefore("_") == voice.substringBefore("_"))
+            } ?: return emptyList()
+        }
+
+        val manifestFile = File(dir, MANIFEST_FILE_NAME)
+        val manifest = if (manifestFile.exists()) {
+            runCatching { OfflineChapterManifest.fromJsonString(manifestFile.readText(Charsets.UTF_8)) }.getOrNull()
+        } else null
+
+        val wavIndices = dir.listFiles().orEmpty()
+            .filter { it.isFile && it.name.startsWith("seg_") && it.name.endsWith(".wav") && it.length() > 44L }
+            .mapNotNull { it.name.removePrefix("seg_").removeSuffix(".wav").toIntOrNull() }
+            .toSet()
+        if (wavIndices.isEmpty()) return emptyList()
+
+        val totalChunks = maxOf(
+            manifest?.totalChunksInChapter ?: 0,
+            totalChunksFallback,
+            (wavIndices.maxOrNull() ?: 0) + 1,
+        ).coerceAtLeast(1)
+
+        if (manifest != null && manifest.pinned && manifest.chunks.size >= totalChunks && manifest.totalDurationMs > 0L) {
+            return listOf(0f..1f)
+        }
+
+        val rawRanges = wavIndices.sorted().map { idx ->
+            val start = (idx.toFloat() / totalChunks.toFloat()).coerceIn(0f, 1f)
+            val end = ((idx + 1).toFloat() / totalChunks.toFloat()).coerceIn(start, 1f)
+            start..end
+        }
+        return mergeNormalizedSpans(rawRanges)
+    }
+
+    /**
+     * Scans `audio_pool/{bookId}/{chapterIndex}/` and returns compact saved audio badges
+     * such as `"HI · Edge"`, `"GU · Gemini"`, or `"EN · Edge"`.
+     */
+    fun listSavedLanguageEngineBadges(bookId: Long, chapterIndex: Int): List<String> {
+        if (bookId <= 0L || chapterIndex < 0) return emptyList()
+        val chDir = File(File(rootDir, "$bookId"), "$chapterIndex")
+        if (!chDir.exists() || !chDir.isDirectory) return emptyList()
+        val badges = LinkedHashSet<String>()
+        for (sub in chDir.listFiles().orEmpty().filter { it.isDirectory }) {
+            val mf = File(sub, MANIFEST_FILE_NAME)
+            val manifest = if (mf.exists()) {
+                runCatching { OfflineChapterManifest.fromJsonString(mf.readText(Charsets.UTF_8)) }.getOrNull()
+            } else null
+            val hasAudio = sub.listFiles().orEmpty()
+                .any { it.isFile && it.name.startsWith("seg_") && it.name.endsWith(".wav") && it.length() > 44L }
+            if (manifest == null || (!manifest.pinned && !hasAudio)) continue
+            val engineShort = when (manifest.engine) {
+                TTSEngineType.GEMINI.name -> "Gemini"
+                TTSEngineType.EDGE_TTS.name -> "Edge"
+                TTSEngineType.OFFLINE_NEURAL_AI.name -> "Offline"
+                else -> "System"
+            }
+            val langTag = when {
+                manifest.voice.contains("_lang_hi", ignoreCase = true) ||
+                    manifest.voice.startsWith("hi-", ignoreCase = true) -> "HI"
+                manifest.voice.contains("_lang_gu", ignoreCase = true) ||
+                    manifest.voice.startsWith("gu-", ignoreCase = true) -> "GU"
+                manifest.voice.contains("_lang_mr", ignoreCase = true) ||
+                    manifest.voice.startsWith("mr-", ignoreCase = true) -> "MR"
+                else -> null
+            }
+            if (langTag != null) {
+                badges.add("$langTag · $engineShort")
+            }
+        }
+        return badges.toList()
+    }
+
+    private fun mergeNormalizedSpans(spans: List<ClosedFloatingPointRange<Float>>): List<ClosedFloatingPointRange<Float>> {
+        if (spans.isEmpty()) return emptyList()
+        val sorted = spans.sortedBy { it.start }
+        val merged = ArrayList<ClosedFloatingPointRange<Float>>(sorted.size)
+        var curStart = sorted.first().start
+        var curEnd = sorted.first().endInclusive
+        for (i in 1 until sorted.size) {
+            val next = sorted[i]
+            if (next.start <= curEnd + 0.004f) {
+                curEnd = maxOf(curEnd, next.endInclusive)
+            } else {
+                merged.add(curStart..curEnd)
+                curStart = next.start
+                curEnd = next.endInclusive
+            }
+        }
+        merged.add(curStart..curEnd)
+        return merged
+    }
+
     private fun resolveExistingDir(key: CacheKey): File? {
         val canonical = poolDirFor(rootDir, key.bookId, key.chapterIndex, key.engine, key.model, key.voice)
         if (canonical.exists()) return canonical

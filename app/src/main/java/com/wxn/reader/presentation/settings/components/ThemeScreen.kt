@@ -1,13 +1,18 @@
 package com.wxn.reader.presentation.settings.components
 
 import android.content.Context
-import androidx.compose.foundation.BorderStroke
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.spring
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -24,10 +29,15 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.AutoAwesome
+import androidx.compose.material.icons.outlined.Contrast
 import androidx.compose.material.icons.outlined.FontDownload
 import androidx.compose.material.icons.outlined.ImageSearch
+import androidx.compose.material.icons.outlined.Palette
+import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.ColorScheme
@@ -61,6 +71,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.navigation.NavHostController
 import com.wxn.reader.R
 import com.wxn.reader.data.model.AppTheme
+import com.wxn.reader.data.model.DynamicPaletteStyle
 import com.wxn.reader.navigation.LocalNavController
 import com.wxn.reader.presentation.settings.viewmodels.ThemeUpdateEvent
 import com.wxn.reader.presentation.settings.viewmodels.ThemeViewModel
@@ -74,6 +85,7 @@ fun ThemeScreen(
 ) {
     val navController: NavHostController = LocalNavController.current
     val themePreferences by viewModel.themePreferences.collectAsStateWithLifecycle()
+    val expressiveExtras by viewModel.expressiveExtras.collectAsStateWithLifecycle()
     val snackbarHostState = remember { SnackbarHostState() }
     val listState = rememberLazyListState()
     val isScrolled by remember {
@@ -105,6 +117,12 @@ fun ThemeScreen(
             AppTheme.LIGHT -> false
             AppTheme.DARK -> true
         }
+        val isAmoledActive = isDarkTheme && prefs.amoledBlack
+        val coverSeedColor = if (prefs.coverArtSeedEnabled) {
+            expressiveExtras.coverArtSeedArgb?.let { Color(it) }
+        } else {
+            null
+        }
         val options = remember { ColorSchemeOption.entries }
         val navBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
 
@@ -123,10 +141,6 @@ fun ThemeScreen(
                 Surface(
                     shape = RoundedCornerShape(24.dp),
                     color = MaterialTheme.colorScheme.surfaceContainerLow,
-                    border = BorderStroke(
-                        width = 1.dp,
-                        color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.25f),
-                    ),
                     modifier = Modifier.fillMaxWidth(),
                 ) {
                     Column(
@@ -234,6 +248,161 @@ fun ThemeScreen(
                                 },
                             )
                         }
+
+                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f))
+
+                        // App-wide AMOLED Black toggle (#000000 surfaces in dark mode)
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .padding(end = 12.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Outlined.Contrast,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.size(20.dp),
+                                )
+                                Spacer(modifier = Modifier.width(12.dp))
+                                Column {
+                                    Text(
+                                        text = stringResource(R.string.amoled_black_label),
+                                        style = MaterialTheme.typography.bodyLarge,
+                                        fontWeight = FontWeight.Medium,
+                                    )
+                                    Text(
+                                        text = stringResource(R.string.amoled_black_desc),
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                }
+                            }
+                            Switch(
+                                checked = prefs.amoledBlack,
+                                onCheckedChange = { enabled ->
+                                    viewModel.updateAmoledBlack(enabled)
+                                },
+                            )
+                        }
+
+                        AnimatedVisibility(visible = prefs.colorScheme == ColorSchemeOption.DYNAMIC) {
+                            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f))
+
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Outlined.Palette,
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        modifier = Modifier.size(20.dp),
+                                    )
+                                    Text(
+                                        text = stringResource(R.string.dynamic_palette_style_label),
+                                        style = MaterialTheme.typography.bodyLarge,
+                                        fontWeight = FontWeight.Medium,
+                                    )
+                                }
+
+                                @OptIn(ExperimentalLayoutApi::class)
+                                FlowRow(
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                                ) {
+                                    DynamicPaletteStyle.entries.forEach { style ->
+                                        val selected = prefs.paletteStyle == style
+                                        val corner by animateDpAsState(
+                                            targetValue = if (selected) 12.dp else 50.dp,
+                                            animationSpec = spring(
+                                                dampingRatio = 0.78f,
+                                                stiffness = Spring.StiffnessMediumLow,
+                                            ),
+                                            label = "paletteStyleCorner",
+                                        )
+                                        Surface(
+                                            onClick = { viewModel.updatePaletteStyle(style) },
+                                            shape = RoundedCornerShape(corner),
+                                            color = if (selected) {
+                                                MaterialTheme.colorScheme.primary
+                                            } else {
+                                                MaterialTheme.colorScheme.surfaceContainerHigh
+                                            },
+                                            contentColor = if (selected) {
+                                                MaterialTheme.colorScheme.onPrimary
+                                            } else {
+                                                MaterialTheme.colorScheme.onSurfaceVariant
+                                            },
+                                        ) {
+                                            Row(
+                                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(5.dp),
+                                            ) {
+                                                if (selected) {
+                                                    Icon(
+                                                        imageVector = Icons.Rounded.Check,
+                                                        contentDescription = null,
+                                                        modifier = Modifier.size(14.dp),
+                                                    )
+                                                }
+                                                Text(
+                                                    text = style.label,
+                                                    style = MaterialTheme.typography.labelMedium,
+                                                    fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                ) {
+                                    Row(
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .padding(end = 12.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Outlined.AutoAwesome,
+                                            contentDescription = null,
+                                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            modifier = Modifier.size(20.dp),
+                                        )
+                                        Spacer(modifier = Modifier.width(12.dp))
+                                        Column {
+                                            Text(
+                                                text = stringResource(R.string.cover_art_seed_label),
+                                                style = MaterialTheme.typography.bodyLarge,
+                                                fontWeight = FontWeight.Medium,
+                                            )
+                                            Text(
+                                                text = stringResource(R.string.cover_art_seed_desc),
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            )
+                                        }
+                                    }
+                                    Switch(
+                                        checked = prefs.coverArtSeedEnabled,
+                                        onCheckedChange = { enabled ->
+                                            viewModel.updateCoverArtSeedEnabled(enabled)
+                                        },
+                                    )
+                                }
+                            }
+                        }
                     }
                 }
             }
@@ -250,7 +419,13 @@ fun ThemeScreen(
             items(options) { option ->
                 ColorSchemePreviewCard(
                     name = stringResource(option.displayNameRes),
-                    colorScheme = option.resolve(isDark = isDarkTheme, context = context),
+                    colorScheme = option.resolve(
+                        isDark = isDarkTheme,
+                        context = context,
+                        paletteStyle = prefs.paletteStyle,
+                        isAmoled = isAmoledActive,
+                        customSeedColor = if (option == ColorSchemeOption.DYNAMIC) coverSeedColor else null,
+                    ),
                     isSelected = prefs.colorScheme == option,
                     onSelect = {
                         viewModel.updateColorSchemePreferences(option)
@@ -289,6 +464,15 @@ fun ColorSchemePreviewCard(
     isSelected: Boolean,
     onSelect: () -> Unit,
 ) {
+    val cardCorner by animateDpAsState(
+        targetValue = if (isSelected) 16.dp else 26.dp,
+        animationSpec = spring(
+            dampingRatio = 0.78f,
+            stiffness = Spring.StiffnessMediumLow,
+        ),
+        label = "schemeCardCorner",
+    )
+    val cardShape = RoundedCornerShape(cardCorner)
     Card(
         modifier = Modifier
             .fillMaxWidth()
@@ -296,14 +480,15 @@ fun ColorSchemePreviewCard(
                 width = if (isSelected) 2.dp else 0.dp,
                 color = if (isSelected) colorScheme?.primary
                     ?: MaterialTheme.colorScheme.primary else Color.Transparent,
-                shape = MaterialTheme.shapes.medium,
+                shape = cardShape,
             ),
+        shape = cardShape,
         colors = CardDefaults.cardColors(
             containerColor = colorScheme?.surfaceContainer ?: MaterialTheme.colorScheme.surfaceContainer,
         ),
         onClick = onSelect,
         elevation = CardDefaults.cardElevation(
-            defaultElevation = 4.dp,
+            defaultElevation = if (isSelected) 4.dp else 1.dp,
         ),
     ) {
         Column(
@@ -319,8 +504,25 @@ fun ColorSchemePreviewCard(
                 Text(
                     text = name,
                     style = MaterialTheme.typography.titleMedium,
+                    fontWeight = if (isSelected) FontWeight.Bold else FontWeight.SemiBold,
                     color = colorScheme?.onSurface ?: MaterialTheme.colorScheme.onSurface,
                 )
+                if (isSelected) {
+                    Surface(
+                        shape = CircleShape,
+                        color = colorScheme?.primary ?: MaterialTheme.colorScheme.primary,
+                        contentColor = colorScheme?.onPrimary ?: MaterialTheme.colorScheme.onPrimary,
+                        modifier = Modifier.size(22.dp),
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Icon(
+                                imageVector = Icons.Rounded.Check,
+                                contentDescription = null,
+                                modifier = Modifier.size(14.dp),
+                            )
+                        }
+                    }
+                }
             }
             Spacer(modifier = Modifier.height(16.dp))
             ColorPreviewRow(colorScheme)
