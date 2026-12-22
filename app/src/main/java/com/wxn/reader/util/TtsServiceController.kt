@@ -36,6 +36,7 @@ import com.wxn.reader.service.TtsPlaybackService.Companion.ACTION_TO_PREV
 import com.wxn.reader.service.TtsPlaybackService.Companion.EXTRA_CONFIG
 import com.wxn.reader.service.TtsPlaybackService.Companion.EXTRA_LANG
 import com.wxn.reader.service.TtsPlaybackService.Companion.EXTRA_PARAGRAPH_INDEX
+import com.wxn.reader.service.TtsPlaybackService.Companion.EXTRA_CHAR_OFFSET
 import com.wxn.reader.service.TtsPlaybackService.Companion.EXTRA_PITCH
 import com.wxn.reader.service.TtsPlaybackService.Companion.EXTRA_POSITION_MS
 import com.wxn.reader.service.TtsPlaybackService.Companion.EXTRA_PROGRESS

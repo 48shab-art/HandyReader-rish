@@ -2046,7 +2046,7 @@ class CloudTtsAudioEngine(
                         EdgeBoundary(it.offsetMs, it.durationMs, it.text, isWord = true)
                     }
                     val boundaries = when {
-                        k.engine == TTSEngineType.EDGE_TTS && wordBoundaries.isNotEmpty() -> wordBoundaries
+                        (k.engine.equals(TTSEngineType.EDGE_TTS.name, ignoreCase = true) || k.engine.equals("edge", ignoreCase = true)) && wordBoundaries.isNotEmpty() -> wordBoundaries
                         mc.sentenceTimings.size == chunk.segments.size -> mc.sentenceTimings.map {
                             EdgeBoundary(it.startMs, (it.endMs - it.startMs).coerceAtLeast(0L), "", isWord = false)
                         }
