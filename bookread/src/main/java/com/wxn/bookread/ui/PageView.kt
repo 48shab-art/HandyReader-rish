@@ -118,12 +118,12 @@ class PageView : FrameLayout, IDataSource, PageCallback {
 
     override fun turnToNextPage(animated: Boolean): Boolean {
         if (isScroll) return false
-        val hasNext = pageFactory?.hasNext() == true
+        val hasNext = dataProvider?.pageFactory?.hasNext() == true
         if (!hasNext) return false
         if (animated && pageDelegate != null) {
             pageDelegate?.nextPageByAnim(animationSpeed)
         } else {
-            pageFactory?.moveToNext(true)
+            dataProvider?.pageFactory?.moveToNext(true)
         }
         return true
     }
