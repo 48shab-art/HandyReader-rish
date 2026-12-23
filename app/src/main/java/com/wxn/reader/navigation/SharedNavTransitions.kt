@@ -4,7 +4,9 @@ import androidx.compose.animation.AnimatedContentScope
 import androidx.compose.animation.BoundsTransform
 import androidx.compose.animation.ExperimentalSharedTransitionApi
 import androidx.compose.animation.SharedTransitionScope
+import androidx.compose.animation.core.AnimationState
 import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateDecay
 import androidx.compose.animation.core.exponentialDecay
 import androidx.compose.animation.core.spring
 import androidx.compose.foundation.gestures.FlingBehavior
@@ -69,20 +71,16 @@ fun rememberConfiguredFlingBehavior(): FlingBehavior {
             override suspend fun ScrollScope.performFling(initialVelocity: Float): Float {
                 if (abs(initialVelocity) < 1f) return initialVelocity
                 var velocityLeft = initialVelocity
-                var lastValue = 0f
-                androidx.compose.animation.core.AnimationState(
+                var prev = 0f
+                AnimationState(
                     initialValue = 0f,
                     initialVelocity = initialVelocity,
-                ).let { state ->
-                    var prev = 0f
-                    androidx.compose.animation.core.animateDecay(state, glideDecay) {
-                        val delta = value - prev
-                        val consumed = scrollBy(delta)
-                        prev = value
-                        lastValue = consumed
-                        velocityLeft = velocity
-                        if (abs(delta - consumed) > 0.5f) cancelAnimation()
-                    }
+                ).animateDecay(glideDecay) {
+                    val delta = value - prev
+                    val consumed = scrollBy(delta)
+                    prev = value
+                    velocityLeft = velocity
+                    if (abs(delta - consumed) > 0.5f) cancelAnimation()
                 }
                 return velocityLeft
             }

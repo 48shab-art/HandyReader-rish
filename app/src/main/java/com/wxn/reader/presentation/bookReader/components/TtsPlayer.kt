@@ -94,7 +94,9 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import kotlinx.coroutines.launch
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.scale
@@ -2049,11 +2051,11 @@ private fun EngineQuickSwitcherPopover(
                                 val quickEdge = remember { TtsVoiceCatalog.edgeVoices.take(3) }
                                 val currentEdgeId = ttsPrefs?.edgeVoice
                                 quickEdge.forEach { voice ->
-                                    val selected = voice.id == currentEdgeId
-                                    val isPreviewing = playingPreviewVoiceId == voice.id
-                                    val isLoadingPrev = loadingPreviewVoiceId == voice.id
+                                    val selected = voice.shortName == currentEdgeId
+                                    val isPreviewing = playingPreviewVoiceId == voice.shortName
+                                    val isLoadingPrev = loadingPreviewVoiceId == voice.shortName
                                     Surface(
-                                        onClick = { onSelectEdgeVoice(voice.id) },
+                                        onClick = { onSelectEdgeVoice(voice.shortName) },
                                         shape = RoundedCornerShape(12.dp),
                                         color = if (selected) {
                                             MaterialTheme.colorScheme.primaryContainer

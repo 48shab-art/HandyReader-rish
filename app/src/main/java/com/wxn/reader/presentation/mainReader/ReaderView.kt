@@ -632,7 +632,7 @@ fun ReaderView(
                 val navBarBottom = WindowInsets.navigationBarsIgnoringVisibility
                     .asPaddingValues()
                     .calculateBottomPadding()
-                com.wxn.reader.presentation.bookReader.components.modals.ReaderTranslateBottomSheet(
+                com.wxn.reader.presentation.sharedComponents.ReaderTranslateBottomSheet(
                     targetLang = chapterTranslationState.targetLang,
                     engine = chapterTranslationState.engine,
                     displayMode = chapterTranslationState.displayMode,
