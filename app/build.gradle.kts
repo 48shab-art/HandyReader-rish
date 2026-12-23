@@ -52,7 +52,7 @@ android {
 
     defaultConfig {
         applicationId = "com.wxn.reader"
-        minSdk = 23
+        minSdk = 24
         targetSdk = 36
         versionCode = 28
         val taskNamesLower = gradle.startParameter.taskNames.map { it.lowercase() }
