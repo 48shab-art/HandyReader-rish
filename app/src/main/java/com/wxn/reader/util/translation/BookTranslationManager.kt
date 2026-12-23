@@ -8,7 +8,10 @@ import com.google.mlkit.nl.translate.Translation
 import com.google.mlkit.nl.translate.TranslatorOptions
 import com.wxn.base.util.Logger
 import com.wxn.bookparser.parser.pdf.PdfTextCleaner
+import com.wxn.reader.util.ErrorReportManager
+import com.wxn.reader.util.HttpStatusException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
@@ -72,6 +75,8 @@ data class CachedTranslation(
     val updatedAtMs: Long,
     val originalParagraphs: List<String>,
     val translatedParagraphs: List<String>,
+    @kotlinx.serialization.Transient
+    val fallbackNotice: String? = null,
 )
 
 /**
@@ -89,6 +94,7 @@ object BookTranslationManager {
     private const val KEY_BILINGUAL_AUDIO_MODE = "bilingual_audio_mode"
 
     const val GEMINI_TEXT_MODEL = "gemini-3.5-flash-lite"
+    const val BACKUP_GEMINI_TEXT_MODEL = "gemini-3.5-flash"
 
     val supportedLanguages: List<TranslationLanguageOption> = listOf(
         TranslationLanguageOption("hi", "Hindi", "हिन्दी", TranslateLanguage.HINDI, "hi-IN-SwaraNeural", "hi-IN"),
@@ -207,6 +213,7 @@ object BookTranslationManager {
         engine: TranslationEngine,
         geminiApiKeys: List<String>,
         sourceLang: String = "en",
+        bookFormat: String = "Unknown",
         forceRefresh: Boolean = false,
         onStatus: ((String) -> Unit)? = null,
     ): Result<CachedTranslation> = withContext(Dispatchers.IO) {
@@ -222,19 +229,46 @@ object BookTranslationManager {
         }
 
         val targetOption = findLanguage(targetLang)
-        val effectiveEngine = if (engine == TranslationEngine.SMART_AI && geminiApiKeys.isNotEmpty()) {
+        var effectiveEngine = if (engine == TranslationEngine.SMART_AI && geminiApiKeys.isNotEmpty()) {
             TranslationEngine.SMART_AI
         } else {
             TranslationEngine.OFFLINE
         }
 
-        val translateResult = when (effectiveEngine) {
+        var fallbackNotice: String? = null
+        val translateResult: Result<List<String>> = when (effectiveEngine) {
             TranslationEngine.SMART_AI -> {
                 onStatus?.invoke("Translating with Smart AI (${targetOption.displayName})...")
-                translateWithGemini(
+                val geminiAttempt = translateWithGemini(
+                    context = context,
                     paragraphs = cleanedInput,
                     targetLanguage = targetOption,
                     apiKeys = geminiApiKeys,
+                    bookFormat = bookFormat,
+                    onStatus = onStatus,
+                )
+                geminiAttempt.fold(
+                    onSuccess = { (translated, notice) ->
+                        fallbackNotice = notice
+                        Result.success(translated)
+                    },
+                    onFailure = { error ->
+                        val mapped = ErrorReportManager.mapError(error)
+                        if (mapped.isNetworkOrTimeout) {
+                            effectiveEngine = TranslationEngine.OFFLINE
+                            val offlineMsg = "Weak or no internet — translated offline"
+                            fallbackNotice = offlineMsg
+                            onStatus?.invoke("Weak or no internet. Using Offline mode...")
+                            translateWithMlKit(
+                                paragraphs = cleanedInput,
+                                sourceLangCode = sourceLang,
+                                targetLanguage = targetOption,
+                                onStatus = onStatus,
+                            )
+                        } else {
+                            Result.failure(IllegalStateException(mapped.userMessage, error))
+                        }
+                    },
                 )
             }
             TranslationEngine.OFFLINE -> {
@@ -258,6 +292,7 @@ object BookTranslationManager {
                 updatedAtMs = System.currentTimeMillis(),
                 originalParagraphs = cleanedInput,
                 translatedParagraphs = translatedList,
+                fallbackNotice = fallbackNotice,
             )
             saveCachedTranslation(context, cached)
             cached
@@ -265,14 +300,18 @@ object BookTranslationManager {
     }
 
     /**
-     * Calls gemini-3.5-flash-lite on the separate text quota pool (independent of Gemini Voice quota).
-     * Repairs scan typos & archaic English naturally while preserving paragraph count.
+     * Calls [GEMINI_TEXT_MODEL] with 1500ms retry on HTTP 503/429 and automatic switch to
+     * [BACKUP_GEMINI_TEXT_MODEL] (`gemini-3.5-flash` <-> `gemini-3.5-flash-lite`) if the primary
+     * model is busy or rate-limited.
      */
-    private fun translateWithGemini(
+    private suspend fun translateWithGemini(
+        context: Context,
         paragraphs: List<String>,
         targetLanguage: TranslationLanguageOption,
         apiKeys: List<String>,
-    ): Result<List<String>> {
+        bookFormat: String,
+        onStatus: ((String) -> Unit)? = null,
+    ): Result<Pair<List<String>, String?>> {
         if (apiKeys.isEmpty()) {
             return Result.failure(IllegalStateException("No Gemini API key available. Switch to Offline mode."))
         }
@@ -280,6 +319,9 @@ object BookTranslationManager {
         val separator = "\n[[[PARA]]]\n"
         val chunks = chunkParagraphs(paragraphs, maxChars = 4200)
         val allTranslated = mutableListOf<String>()
+        val modelOrder = listOf(GEMINI_TEXT_MODEL, BACKUP_GEMINI_TEXT_MODEL)
+        var preferredModelIdx = 0
+        var switchedNotice: String? = null
 
         for (chunk in chunks) {
             val joined = chunk.joinToString(separator)
@@ -297,17 +339,52 @@ object BookTranslationManager {
             var chunkResult: List<String>? = null
             var lastError: Throwable? = null
 
-            for (key in apiKeys) {
-                try {
-                    val responseText = callGeminiTextApi(key.trim(), prompt)
-                    val split = responseText
-                        .split("[[[PARA]]]")
-                        .map { it.trim() }
-                    chunkResult = alignParagraphCount(expected = chunk.size, original = chunk, translated = split)
-                    break
-                } catch (e: Exception) {
-                    lastError = e
-                    Logger.w("BookTranslationManager: Gemini key failed: ${e.message}")
+            val candidateModels = if (preferredModelIdx == 0) {
+                listOf(modelOrder[0], modelOrder[1])
+            } else {
+                listOf(modelOrder[1], modelOrder[0])
+            }
+
+            modelLoop@ for ((attemptModelPos, model) in candidateModels.withIndex()) {
+                if (attemptModelPos > 0) {
+                    val notice = "Google's server is busy — switched to backup model"
+                    switchedNotice = notice
+                    onStatus?.invoke(notice)
+                }
+
+                for (rawKey in apiKeys) {
+                    val trimmedKey = rawKey.trim()
+                    if (trimmedKey.isEmpty()) continue
+                    var attempt = 0
+                    while (attempt < 2) {
+                        try {
+                            val responseText = callGeminiTextApi(trimmedKey, model, prompt)
+                            val split = responseText
+                                .split("[[[PARA]]]")
+                                .map { it.trim() }
+                            chunkResult = alignParagraphCount(expected = chunk.size, original = chunk, translated = split)
+                            preferredModelIdx = modelOrder.indexOf(model).coerceAtLeast(0)
+                            break@modelLoop
+                        } catch (e: Exception) {
+                            lastError = e
+                            val mapped = ErrorReportManager.recordAndMap(
+                                context = context,
+                                throwable = e,
+                                bookFormat = bookFormat,
+                                modelCalled = model,
+                            )
+                            Logger.w("BookTranslationManager: Gemini $model attempt ${attempt + 1} failed (${mapped.httpCode}): ${ErrorReportManager.sanitizeSecrets(e.message)}")
+                            if (mapped.isTransientRateOrBusy && attempt == 0) {
+                                attempt++
+                                delay(1500L)
+                                continue
+                            }
+                            if (mapped.isNetworkOrTimeout) {
+                                return Result.failure(e)
+                            }
+                            break
+                        }
+                    }
                 }
             }
 
@@ -317,11 +394,11 @@ object BookTranslationManager {
             allTranslated.addAll(chunkResult)
         }
 
-        return Result.success(allTranslated)
+        return Result.success(allTranslated to switchedNotice)
     }
 
-    private fun callGeminiTextApi(apiKey: String, prompt: String): String {
-        val url = "https://generativelanguage.googleapis.com/v1beta/models/$GEMINI_TEXT_MODEL:generateContent?key=$apiKey"
+    private fun callGeminiTextApi(apiKey: String, model: String, prompt: String): String {
+        val url = "https://generativelanguage.googleapis.com/v1beta/models/$model:generateContent?key=$apiKey"
         val payload = JSONObject().apply {
             put(
                 "contents",
@@ -348,7 +425,11 @@ object BookTranslationManager {
         httpClient.newCall(request).execute().use { response ->
             val bodyStr = response.body?.string().orEmpty()
             if (!response.isSuccessful) {
-                throw IllegalStateException("Smart AI error (${response.code}). Try Offline mode or retry later.")
+                val safeBody = ErrorReportManager.sanitizeSecrets(bodyStr.take(240))
+                throw HttpStatusException(
+                    code = response.code,
+                    message = "HTTP ${response.code}: $safeBody",
+                )
             }
             val root = JSONObject(bodyStr)
             val candidates = root.optJSONArray("candidates")

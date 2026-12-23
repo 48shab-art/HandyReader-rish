@@ -1,8 +1,9 @@
 package com.wxn.reader.presentation.sharedComponents
 
-import androidx.activity.compose.BackHandler
+import androidx.activity.compose.PredictiveBackHandler
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.spring
@@ -36,12 +37,14 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.AutoAwesome
+import androidx.compose.material.icons.rounded.BugReport
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.DownloadDone
 import androidx.compose.material.icons.rounded.ExpandLess
 import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material.icons.rounded.Headphones
+import androidx.compose.material.icons.rounded.OfflineBolt
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Translate
 import androidx.compose.material3.Button
@@ -60,16 +63,21 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.TransformOrigin
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import com.wxn.reader.util.ErrorReportManager
 import com.wxn.reader.util.translation.BilingualAudioMode
 import com.wxn.reader.util.translation.BookTranslationManager
 import com.wxn.reader.util.translation.TranslationDisplayMode
 import com.wxn.reader.util.translation.TranslationEngine
+import kotlinx.coroutines.CancellationException
 
 /**
  * Detached 28dp M3 Expressive floating translate card shared by EPUB/MD/TXT and PDF readers.
@@ -91,16 +99,31 @@ fun ReaderTranslateBottomSheet(
     showFootnoteToggle: Boolean = true,
     bottomClearance: Dp = 96.dp,
     bilingualAudioMode: BilingualAudioMode = BilingualAudioMode.TRANSLATED_ONLY,
+    bookFormat: String = "Unknown",
     onTargetLangSelected: (String) -> Unit,
     onEngineSelected: (TranslationEngine) -> Unit,
     onDisplayModeSelected: (TranslationDisplayMode) -> Unit,
     onBilingualAudioModeSelected: ((BilingualAudioMode) -> Unit)? = null,
     onSkipFootnotesChanged: (Boolean) -> Unit,
     onTranslateClick: (forceRefresh: Boolean) -> Unit,
+    onTranslateOfflineClick: (() -> Unit)? = null,
     onListenClick: (() -> Unit)? = null,
     onDismiss: () -> Unit,
 ) {
-    BackHandler { onDismiss() }
+    val context = LocalContext.current
+    val backProgressAnim = remember { Animatable(0f) }
+
+    PredictiveBackHandler { progressFlow ->
+        try {
+            progressFlow.collect { backEvent ->
+                backProgressAnim.snapTo(backEvent.progress.coerceIn(0f, 1f))
+            }
+            backProgressAnim.snapTo(0f)
+            onDismiss()
+        } catch (_: CancellationException) {
+            backProgressAnim.animateTo(0f)
+        }
+    }
 
     val screenHeightDp = LocalConfiguration.current.screenHeightDp.dp
     val topSafeInset = WindowInsets.statusBarsIgnoringVisibility
@@ -162,6 +185,14 @@ fun ReaderTranslateBottomSheet(
                     .widthIn(max = 540.dp)
                     .fillMaxWidth()
                     .heightIn(max = maxCardHeight)
+                    .graphicsLayer {
+                        val p = backProgressAnim.value
+                        transformOrigin = TransformOrigin(0.5f, 1f)
+                        scaleX = 1f - (p * 0.08f)
+                        scaleY = 1f - (p * 0.08f)
+                        translationY = p * 72f
+                        alpha = (1f - p * 0.35f).coerceIn(0f, 1f)
+                    }
                     .pointerInput(Unit) {
                         detectTapGestures { /* consume touches inside card */ }
                     },
@@ -571,23 +602,104 @@ fun ReaderTranslateBottomSheet(
                                 text = statusMessage,
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.primary,
-                                maxLines = 1,
+                                maxLines = 2,
                                 overflow = TextOverflow.Ellipsis,
                             )
                         }
                     }
                     if (!errorMessage.isNullOrBlank()) {
                         Surface(
-                            shape = RoundedCornerShape(14.dp),
+                            shape = RoundedCornerShape(16.dp),
                             color = MaterialTheme.colorScheme.errorContainer,
                             contentColor = MaterialTheme.colorScheme.onErrorContainer,
                             modifier = Modifier.fillMaxWidth(),
                         ) {
-                            Text(
-                                text = errorMessage,
-                                style = MaterialTheme.typography.bodySmall,
-                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
-                            )
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                Text(
+                                    text = errorMessage,
+                                    style = MaterialTheme.typography.bodySmall,
+                                )
+                                FlowRow(
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                                ) {
+                                    if (engine == TranslationEngine.SMART_AI) {
+                                        Surface(
+                                            onClick = {
+                                                if (onTranslateOfflineClick != null) {
+                                                    onTranslateOfflineClick()
+                                                } else {
+                                                    onEngineSelected(TranslationEngine.OFFLINE)
+                                                    onTranslateClick(true)
+                                                }
+                                            },
+                                            shape = CircleShape,
+                                            color = MaterialTheme.colorScheme.primary,
+                                            contentColor = MaterialTheme.colorScheme.onPrimary,
+                                        ) {
+                                            Row(
+                                                modifier = Modifier.padding(horizontal = 11.dp, vertical = 6.dp),
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(5.dp),
+                                            ) {
+                                                Icon(
+                                                    imageVector = Icons.Rounded.OfflineBolt,
+                                                    contentDescription = null,
+                                                    modifier = Modifier.size(14.dp),
+                                                )
+                                                Text(
+                                                    text = "Translate Offline Instead",
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    fontWeight = FontWeight.SemiBold,
+                                                    maxLines = 1,
+                                                    softWrap = false,
+                                                )
+                                            }
+                                        }
+                                    }
+                                    Surface(
+                                        onClick = {
+                                            ErrorReportManager.copyAndShareWhatsAppReport(
+                                                context = context,
+                                                contextHint = errorMessage,
+                                                activeBookFormat = bookFormat,
+                                                activeModel = if (engine == TranslationEngine.SMART_AI) {
+                                                    BookTranslationManager.GEMINI_TEXT_MODEL
+                                                } else {
+                                                    "mlkit-offline"
+                                                },
+                                            )
+                                        },
+                                        shape = CircleShape,
+                                        color = MaterialTheme.colorScheme.onErrorContainer.copy(alpha = 0.14f),
+                                        contentColor = MaterialTheme.colorScheme.onErrorContainer,
+                                    ) {
+                                        Row(
+                                            modifier = Modifier.padding(horizontal = 11.dp, vertical = 6.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(5.dp),
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Rounded.BugReport,
+                                                contentDescription = null,
+                                                modifier = Modifier.size(14.dp),
+                                            )
+                                            Text(
+                                                text = "Copy / WhatsApp Report",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                fontWeight = FontWeight.SemiBold,
+                                                maxLines = 1,
+                                                softWrap = false,
+                                            )
+                                        }
+                                    }
+                                }
+                            }
                         }
                     }
 

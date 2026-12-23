@@ -462,14 +462,14 @@ fun PdfChaptersDrawer(
     onExportChapter: (Int, String) -> Unit,
 ) {
     val navController = LocalNavController.current
-    val listHeight = (LocalConfiguration.current.screenHeightDp * 0.48f).dp.coerceIn(240.dp, 400.dp)
+    val screenHeightDp = LocalConfiguration.current.screenHeightDp.dp
 
     FloatingMenuCard(
         visible = isOpen,
         onDismiss = onClose,
         bottomClearance = bottomClearance,
         topClearance = 76.dp,
-        maxHeightFraction = 0.64f,
+        maxHeightFraction = 0.75f,
         header = {
             Row(
                 modifier = Modifier
@@ -537,10 +537,16 @@ fun PdfChaptersDrawer(
             )
         },
     ) {
+        val isExpanded = com.wxn.reader.presentation.sharedComponents.LocalFloatingMenuExpanded.current
+        val maxListHeight = if (isExpanded) {
+            (screenHeightDp * 0.54f).dp.coerceIn(260.dp, 520.dp)
+        } else {
+            (screenHeightDp * 0.25f).dp.coerceIn(170.dp, 240.dp)
+        }
         Box(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(listHeight),
+                .heightIn(min = 160.dp, max = maxListHeight),
         ) {
             ChaptersListContent(
                 tableOfContents = chapters,
@@ -713,7 +719,7 @@ private fun ChaptersListContent(
 
         LazyColumn(
             state = listState,
-            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+            contentPadding = PaddingValues(start = 12.dp, end = 12.dp, top = 6.dp, bottom = 18.dp),
             verticalArrangement = Arrangement.spacedBy(4.dp),
             modifier = Modifier
                 .fillMaxWidth()

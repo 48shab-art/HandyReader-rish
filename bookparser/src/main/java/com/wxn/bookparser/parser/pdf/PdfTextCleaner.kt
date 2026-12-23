@@ -14,6 +14,16 @@ package com.wxn.bookparser.parser.pdf
 object PdfTextCleaner {
 
     const val SKIPPED_PLACEHOLDER = "[Symbol / Table skipped]"
+    private val skippedTypoRegex = Regex("""\[\s*Symbol\s*/\s*Table\s*skipped\s*]""", RegexOption.IGNORE_CASE)
+
+    fun isSkippedPlaceholder(text: String): Boolean {
+        val trimmed = text.trim()
+        return trimmed == SKIPPED_PLACEHOLDER || skippedTypoRegex.matches(trimmed)
+    }
+
+    fun cleanDisplayParagraph(text: String): String {
+        return skippedTypoRegex.replace(text) { "" }.trim()
+    }
 
     private val lonePageNumberRegex = Regex(
         """^\s*(?:[-–—·•|]\s*)?(?:page|pg\.?|p\.?)?\s*\d{1,5}(?:\s*(?:of|/)\s*\d{1,5})?(?:\s*[-–—·•|])?\s*$""",

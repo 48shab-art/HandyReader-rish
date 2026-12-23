@@ -632,6 +632,11 @@ fun ReaderView(
                 val navBarBottom = WindowInsets.navigationBarsIgnoringVisibility
                     .asPaddingValues()
                     .calculateBottomPadding()
+                val epubBook by viewModel.book.collectAsStateWithLifecycle()
+                val epubFormat = epubBook?.filePath?.substringAfterLast('.', "")
+                    ?.uppercase(java.util.Locale.US)
+                    ?.ifBlank { "EPUB" }
+                    ?: "EPUB"
                 com.wxn.reader.presentation.sharedComponents.ReaderTranslateBottomSheet(
                     targetLang = chapterTranslationState.targetLang,
                     engine = chapterTranslationState.engine,
@@ -645,12 +650,14 @@ fun ReaderView(
                     showFootnoteToggle = true,
                     bottomClearance = if (areToolbarsVisible) navBarBottom + 86.dp else navBarBottom + 16.dp,
                     bilingualAudioMode = chapterTranslationState.bilingualAudioMode,
+                    bookFormat = epubFormat,
                     onTargetLangSelected = { viewModel.setChapterTranslateTargetLang(it) },
                     onEngineSelected = { viewModel.setChapterTranslateEngine(it) },
                     onDisplayModeSelected = { viewModel.setChapterTranslateDisplayMode(it) },
                     onBilingualAudioModeSelected = { viewModel.setBilingualAudioMode(it) },
                     onSkipFootnotesChanged = { viewModel.setSkipFootnotesInAudio(it) },
                     onTranslateClick = { forceRefresh -> viewModel.translateCurrentChapter(forceRefresh) },
+                    onTranslateOfflineClick = { viewModel.translateOfflineInstead() },
                     onListenClick = { viewModel.toggleTranslatedAudioListen() },
                     onDismiss = { viewModel.dismissChapterTranslateSheet() },
                 )

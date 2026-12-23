@@ -5214,6 +5214,10 @@ class MainReadViewModel @Inject constructor(
                     errorMessage = null,
                 )
             }
+            val detectedFormat = _book.value?.filePath?.substringAfterLast('.', "")
+                ?.uppercase(java.util.Locale.US)
+                ?.ifBlank { "EPUB" }
+                ?: "EPUB"
             val result = com.wxn.reader.util.translation.BookTranslationManager.translateParagraphs(
                 context = context,
                 bookId = bookId,
@@ -5223,6 +5227,7 @@ class MainReadViewModel @Inject constructor(
                 engine = currentState.engine,
                 geminiApiKeys = geminiTtsCredentialStore.getApiKeys(),
                 sourceLang = _book.value?.language ?: "en",
+                bookFormat = detectedFormat,
                 forceRefresh = forceRefresh,
                 onStatus = { status ->
                     _chapterTranslationState.update { it.copy(statusMessage = status) }
@@ -5238,25 +5243,52 @@ class MainReadViewModel @Inject constructor(
                         }
                         st.copy(
                             isTranslating = false,
-                            statusMessage = null,
+                            statusMessage = cached.fallbackNotice,
                             errorMessage = null,
                             cachedTranslation = cached,
                             displayMode = nextMode,
                             isSheetVisible = false,
                         )
                     }
+                    if (!cached.fallbackNotice.isNullOrBlank()) {
+                        viewModelScope.launchMain {
+                            android.widget.Toast.makeText(
+                                context,
+                                cached.fallbackNotice,
+                                android.widget.Toast.LENGTH_LONG,
+                            ).show()
+                        }
+                    }
                 },
                 onFailure = { error ->
+                    val mapped = com.wxn.reader.util.ErrorReportManager.recordAndMap(
+                        context = context,
+                        throwable = error,
+                        bookFormat = detectedFormat,
+                        modelCalled = if (currentState.engine == com.wxn.reader.util.translation.TranslationEngine.SMART_AI) {
+                            com.wxn.reader.util.translation.BookTranslationManager.GEMINI_TEXT_MODEL
+                        } else {
+                            "mlkit-offline"
+                        },
+                    )
                     _chapterTranslationState.update {
                         it.copy(
                             isTranslating = false,
                             statusMessage = null,
-                            errorMessage = error.message ?: "Translation failed. Try Offline mode.",
+                            errorMessage = mapped.userMessage,
                         )
                     }
                 },
             )
         }
+    }
+
+    fun translateOfflineInstead() {
+        setChapterTranslateEngine(com.wxn.reader.util.translation.TranslationEngine.OFFLINE)
+        _chapterTranslationState.update {
+            it.copy(statusMessage = "Smart AI busy — translating offline...")
+        }
+        translateCurrentChapter(forceRefresh = true)
     }
 
     private fun extractCurrentChapterParagraphs(chapterIndex: Int): List<String> {

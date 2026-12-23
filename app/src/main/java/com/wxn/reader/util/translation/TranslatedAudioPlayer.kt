@@ -27,6 +27,7 @@ import org.json.JSONObject
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.FileOutputStream
+import java.security.MessageDigest
 import java.util.Locale
 import java.util.UUID
 import java.util.concurrent.CountDownLatch
@@ -40,6 +41,9 @@ import java.util.concurrent.TimeUnit
  */
 object TranslatedAudioPlayer {
 
+    private const val TRANSLATED_AUDIO_CACHE_DIR = "translated_tts_cache"
+    private const val MAX_AUDIO_CACHE_BYTES = 32L * 1024L * 1024L
+    private const val SPEECH_CHUNK_MAX_CHARS = 380
     private const val EDGE_TRUSTED_TOKEN = "6A5AA1D4EAFF4E9FB37E23D68491D6F4"
     private const val EDGE_WSS_URL =
         "wss://speech.platform.bing.com/consumer/speech/synthesize/readaloud/edge/v1?TrustedClientToken=$EDGE_TRUSTED_TOKEN"
@@ -134,7 +138,7 @@ object TranslatedAudioPlayer {
 
         val langOption = BookTranslationManager.findLanguage(targetLang)
         val resolvedEdgeVoice = preferredEdgeVoiceFor(targetLang, edgeVoice)
-        val chunks = chunkForSpeech(combinedText, maxChars = 900)
+        val chunks = chunkForSpeech(combinedText, maxChars = SPEECH_CHUNK_MAX_CHARS)
         isPlayingFlag = true
 
         try {
@@ -176,7 +180,6 @@ object TranslatedAudioPlayer {
                 if (audioFile != null && audioFile.exists() && audioFile.length() > 0L && isPlayingFlag) {
                     playedAny = true
                     playAudioFileBlocking(audioFile, speed)
-                    runCatching { audioFile.delete() }
                 } else if (isPlayingFlag) {
                     // 3. Fallback to Android system TTS for this chunk
                     playedAny = true
@@ -261,7 +264,7 @@ object TranslatedAudioPlayer {
                 if (!isPlayingFlag) break
                 val itemLangOption = BookTranslationManager.findLanguage(langCode)
                 val resolvedEdge = preferredEdgeVoiceFor(langCode, edgeVoice)
-                for (chunk in chunkForSpeech(text, maxChars = 900)) {
+                for (chunk in chunkForSpeech(text, maxChars = SPEECH_CHUNK_MAX_CHARS)) {
                     if (!isPlayingFlag) break
                     var audioFile: File? = null
                     if (useGemini && geminiApiKeys.isNotEmpty()) {
@@ -284,7 +287,6 @@ object TranslatedAudioPlayer {
                     if (audioFile != null && audioFile.exists() && audioFile.length() > 0L && isPlayingFlag) {
                         playedAny = true
                         playAudioFileBlocking(audioFile, speed)
-                        runCatching { audioFile.delete() }
                     } else if (isPlayingFlag) {
                         playedAny = true
                         speakWithSystemTtsBlocking(
@@ -313,6 +315,34 @@ object TranslatedAudioPlayer {
         }
     }
 
+    private fun cacheDir(context: Context): File {
+        return File(context.cacheDir, TRANSLATED_AUDIO_CACHE_DIR).apply {
+            if (!exists()) mkdirs()
+        }
+    }
+
+    private fun cachedClipFile(context: Context, cacheKey: String, ext: String): File {
+        val digest = MessageDigest.getInstance("SHA-256")
+            .digest(cacheKey.toByteArray(Charsets.UTF_8))
+            .joinToString("") { "%02x".format(it) }
+            .take(32)
+        return File(cacheDir(context), "$digest.$ext")
+    }
+
+    private fun pruneAudioCacheIfNeeded(dir: File) {
+        val files = dir.listFiles()?.filter { it.isFile } ?: return
+        var total = files.sumOf { it.length() }
+        if (total <= MAX_AUDIO_CACHE_BYTES) return
+        val sortedOldest = files.sortedBy { it.lastModified() }
+        for (file in sortedOldest) {
+            if (total <= MAX_AUDIO_CACHE_BYTES) break
+            val len = file.length()
+            if (runCatching { file.delete() }.getOrDefault(false)) {
+                total -= len
+            }
+        }
+    }
+
     private fun synthesizeWithGemini(
         context: Context,
         text: String,
@@ -321,6 +351,11 @@ object TranslatedAudioPlayer {
         voiceName: String,
     ): File? {
         val safeModel = model.trim().ifEmpty { GeminiTtsClient.MODEL_FLASH_LITE }
+        val cached = cachedClipFile(context, "gemini|$safeModel|$voiceName|$text", "wav")
+        if (cached.exists() && cached.length() > 44L) {
+            runCatching { cached.setLastModified(System.currentTimeMillis()) }
+            return cached
+        }
         val payload = JSONObject().apply {
             put(
                 "contents",
@@ -373,15 +408,20 @@ object TranslatedAudioPlayer {
                     val rawBytes = Base64.decode(base64Audio, Base64.DEFAULT)
                     val decodedPcm = PcmAudioDecoder.decodeWavOrPcm(rawBytes, mimeType)
                     val polished = GeminiPcmPolish.polish(decodedPcm)
-                    val outFile = File(context.cacheDir, "tr_tts_${System.nanoTime()}.wav")
+                    val tmpFile = File(cached.parentFile, "${cached.name}.tmp")
                     writePcmAsWav(
-                        outFile,
+                        tmpFile,
                         polished.pcmBytes,
                         sampleRate = polished.sampleRate,
                         channels = polished.channelCount,
                         bitsPerSample = 16,
                     )
-                    return outFile
+                    if (!tmpFile.renameTo(cached)) {
+                        tmpFile.copyTo(cached, overwrite = true)
+                        runCatching { tmpFile.delete() }
+                    }
+                    pruneAudioCacheIfNeeded(cacheDir(context))
+                    return cached
                 }
             } catch (e: Exception) {
                 Logger.w("TranslatedAudioPlayer: Gemini TTS key failed: ${e.message}")
@@ -396,6 +436,11 @@ object TranslatedAudioPlayer {
         voiceName: String,
         ratePercent: Int,
     ): File? {
+        val cached = cachedClipFile(context, "edge|$voiceName|$ratePercent|$text", "mp3")
+        if (cached.exists() && cached.length() > 0L) {
+            runCatching { cached.setLastModified(System.currentTimeMillis()) }
+            return cached
+        }
         val audioBytes = ByteArrayOutputStream()
         val latch = CountDownLatch(1)
         val requestId = UUID.randomUUID().toString().replace("-", "")
@@ -465,9 +510,14 @@ object TranslatedAudioPlayer {
         val data = synchronized(audioBytes) { audioBytes.toByteArray() }
         if (failed || data.isEmpty()) return null
 
-        val outFile = File(context.cacheDir, "tr_edge_${System.nanoTime()}.mp3")
-        FileOutputStream(outFile).use { it.write(data) }
-        return outFile
+        val tmpFile = File(cached.parentFile, "${cached.name}.tmp")
+        FileOutputStream(tmpFile).use { it.write(data) }
+        if (!tmpFile.renameTo(cached)) {
+            tmpFile.copyTo(cached, overwrite = true)
+            runCatching { tmpFile.delete() }
+        }
+        pruneAudioCacheIfNeeded(cacheDir(context))
+        return cached
     }
 
     private fun playAudioFileBlocking(file: File, speed: Float) {

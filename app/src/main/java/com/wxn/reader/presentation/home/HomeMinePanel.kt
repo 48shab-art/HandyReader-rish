@@ -39,6 +39,7 @@ import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.ExpandLess
 import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.outlined.AutoStories
+import androidx.compose.material.icons.outlined.BugReport
 import androidx.compose.material.icons.outlined.CloudDownload
 import androidx.compose.material.icons.outlined.CloudSync
 import androidx.compose.material.icons.outlined.Delete
@@ -599,6 +600,18 @@ fun HomeMinePanel(
                         title = stringResource(R.string.lookup_history),
                         icon = Icons.Outlined.History,
                         onClick = { navController.navigate(Screens.LookupHistoryScreen.route) },
+                    )
+                    MineCardDivider()
+                    MineCardRow(
+                        title = "Share Last Log",
+                        subtitle = "Copy & send diagnostic report via WhatsApp",
+                        icon = Icons.Outlined.BugReport,
+                        onClick = {
+                            com.wxn.reader.util.ErrorReportManager.copyAndShareWhatsAppReport(
+                                context = context,
+                                contextHint = "Shared from Mine settings",
+                            )
+                        },
                     )
                 }
             }

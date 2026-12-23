@@ -562,12 +562,18 @@ class PdfReaderViewModel @Inject constructor(
     }
 
     private fun onVolumeUp() {
-        if (ttsStateHolder.state.value.ttsPlayerStatus.isPlaying) return
+        if (!_readerPreferences.value.volumeKeyPageTurning) return
+        if (ttsStateHolder.state.value.ttsPlayerStatus.isPlaying ||
+            com.wxn.reader.util.translation.TranslatedAudioPlayer.isPlaying()
+        ) return
         _pageOffset.value = -1
     }
 
     private fun onVolumeDown() {
-        if (ttsStateHolder.state.value.ttsPlayerStatus.isPlaying) return
+        if (!_readerPreferences.value.volumeKeyPageTurning) return
+        if (ttsStateHolder.state.value.ttsPlayerStatus.isPlaying ||
+            com.wxn.reader.util.translation.TranslatedAudioPlayer.isPlaying()
+        ) return
         _pageOffset.value = 1
     }
 
@@ -853,12 +859,15 @@ class PdfReaderViewModel @Inject constructor(
     }
 
     fun updateKeepScreenOn(enabled: Boolean) {
+        _readerPreferences.value = _readerPreferences.value.copy(keepScreenOn = enabled)
         viewModelScope.launch {
             readerPrefsUtil.updateKeepScreenOn(enabled)
         }
     }
 
     fun updateVolumeKeyPageTurning(enabled: Boolean) {
+        VolumeEventBus.volumeKeyPageTurning = enabled
+        _readerPreferences.value = _readerPreferences.value.copy(volumeKeyPageTurning = enabled)
         viewModelScope.launch {
             readerPrefsUtil.updateVolumeKeyPageTurning(enabled)
         }
@@ -1264,6 +1273,7 @@ class PdfReaderViewModel @Inject constructor(
                 engine = _engine.value,
                 geminiApiKeys = keys,
                 sourceLang = _book.value?.language ?: "en",
+                bookFormat = "PDF",
                 forceRefresh = forceRefresh,
                 onStatus = { status -> _translateStatus.value = status },
             )
@@ -1275,16 +1285,35 @@ class PdfReaderViewModel @Inject constructor(
                     }
                     _isReadingTextMode.value = true
                     _isTranslating.value = false
-                    _translateStatus.value = null
+                    _translateStatus.value = cached.fallbackNotice
                     _showTranslateSheet.value = false
+                    if (!cached.fallbackNotice.isNullOrBlank()) {
+                        android.widget.Toast.makeText(context, cached.fallbackNotice, android.widget.Toast.LENGTH_LONG).show()
+                    }
                 },
                 onFailure = { err ->
+                    val mapped = com.wxn.reader.util.ErrorReportManager.recordAndMap(
+                        context = context,
+                        throwable = err,
+                        bookFormat = "PDF",
+                        modelCalled = if (_engine.value == TranslationEngine.SMART_AI) {
+                            BookTranslationManager.GEMINI_TEXT_MODEL
+                        } else {
+                            "mlkit-offline"
+                        },
+                    )
                     _isTranslating.value = false
                     _translateStatus.value = null
-                    _translateError.value = err.message ?: "Translation failed. Try Offline mode."
+                    _translateError.value = mapped.userMessage
                 },
             )
         }
+    }
+
+    fun translateOfflineInstead() {
+        setEngine(TranslationEngine.OFFLINE)
+        _translateStatus.value = "Smart AI busy — translating offline..."
+        triggerTranslate(forceRefresh = true)
     }
 
     // ---- Real TtsPlayer Playback & Controls ----
@@ -2213,17 +2242,44 @@ class PdfReaderViewModel @Inject constructor(
         viewModelScope.launch {
             try {
                 val metrics = context.resources.displayMetrics
-                val bitmap = pdfBitmapConverter.pdfToBitmap(
-                    uri, index, metrics.widthPixels, metrics.heightPixels
+                // 1. Fast lower-res preview pass so pages appear almost instantaneously
+                val preview = pdfBitmapConverter.pdfToBitmap(
+                    uri,
+                    index,
+                    metrics.widthPixels,
+                    metrics.heightPixels,
+                    qualityScale = 0.85f,
                 )
-                val updated = _pdfPages.value.toMutableList()
-                if (index < updated.size) {
-                    updated[index] = bitmap
-                    _pdfPages.value = updated
+                val previewUpdated = _pdfPages.value.toMutableList()
+                if (index < previewUpdated.size && previewUpdated[index] == null) {
+                    previewUpdated[index] = preview
+                    _pdfPages.value = previewUpdated
                 } else {
-                    bitmap.recycle()
+                    preview.recycle()
+                }
+
+                // 2. Sharpen to full 2x display resolution if page is still in the active cache window
+                val sharp = pdfBitmapConverter.pdfToBitmap(
+                    uri,
+                    index,
+                    metrics.widthPixels,
+                    metrics.heightPixels,
+                    qualityScale = 2.0f,
+                )
+                val sharpUpdated = _pdfPages.value.toMutableList()
+                if (index < sharpUpdated.size) {
+                    sharpUpdated[index] = sharp
+                    _pdfPages.value = sharpUpdated
+                } else {
+                    sharp.recycle()
                 }
             } catch (e: Exception) {
+                com.wxn.reader.util.ErrorReportManager.recordAndMap(
+                    context = context,
+                    throwable = e,
+                    bookFormat = "PDF",
+                    modelCalled = "pdf-renderer",
+                )
                 Logger.e("PdfReaderViewModel::loadPage($index) failed", e)
                 _failedPages.value = _failedPages.value + index
             } finally {
@@ -2355,6 +2411,9 @@ class PdfReaderViewModel @Inject constructor(
             ttsServiceController.stop(context)
             ttsStateHolder.stopPlaying()
             ttsSessionActiveForPdf = false
+        }
+        kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.IO).launch {
+            pdfBitmapConverter.close()
         }
         _pdfPages.value = emptyList()
         loadingPages.clear()
