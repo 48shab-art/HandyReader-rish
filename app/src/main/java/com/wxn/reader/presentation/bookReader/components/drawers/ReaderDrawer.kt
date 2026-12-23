@@ -16,6 +16,7 @@ import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -539,9 +540,9 @@ fun PdfChaptersDrawer(
     ) {
         val isExpanded = com.wxn.reader.presentation.sharedComponents.LocalFloatingMenuExpanded.current
         val maxListHeight = if (isExpanded) {
-            (screenHeightDp * 0.54f).dp.coerceIn(260.dp, 520.dp)
+            (screenHeightDp * 0.54f).coerceIn(260.dp, 520.dp)
         } else {
-            (screenHeightDp * 0.25f).dp.coerceIn(170.dp, 240.dp)
+            (screenHeightDp * 0.25f).coerceIn(170.dp, 240.dp)
         }
         Box(
             modifier = Modifier
