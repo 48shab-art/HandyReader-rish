@@ -51,7 +51,7 @@ fun Modifier.sharedBookCoverBounds(bookId: Long): Modifier = composed {
             sharedContentState = rememberSharedContentState(key = "book_cover_$bookId"),
             animatedVisibilityScope = animScope,
             boundsTransform = BookCoverBoundsTransform,
-            resizeMode = SharedTransitionScope.ResizeMode.ScaleToBounds(),
+            resizeMode = SharedTransitionScope.ResizeMode.scaleToBounds(),
         ).clip(RoundedCornerShape(12.dp))
     }
 }

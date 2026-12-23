@@ -26,7 +26,10 @@ data class CachedBookMeta(
         fileType = fileType,
         coverImage = coverImage,
         progress = progress,
+        scrollIndex = 0,
+        scrollOffset = 0,
         lastOpened = lastOpened,
+        category = null,
     )
 
     companion object {

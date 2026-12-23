@@ -58,7 +58,7 @@ fun SegmentedThemeControl(
                 onCheckedChange = { onThemeSelected(theme) },
                 modifier = Modifier.weight(1f),
                 shapes = shapes,
-                colors = ToggleButtonDefaults.tonalToggleButtonColors(
+                colors = ToggleButtonDefaults.colors(
                     containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
                     contentColor = MaterialTheme.colorScheme.onSurfaceVariant,
                     checkedContainerColor = MaterialTheme.colorScheme.primary,
