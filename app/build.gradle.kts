@@ -41,7 +41,11 @@ room {
 
 android {
     namespace = "com.wxn.reader"
-    compileSdk = 36
+    compileSdk {
+        version = release(37) {
+            minorApiLevel = 1
+        }
+    }
     buildToolsVersion = "36.0.0"
     // 与 mobi/jp2forandroid 模块保持同一 NDK，确保下方 strip 任务解析到正确的 llvm-objcopy。
     ndkVersion = "29.0.13599879 rc2"
@@ -54,7 +58,7 @@ android {
         val taskNamesLower = gradle.startParameter.taskNames.map { it.lowercase() }
         val isDebugOnlyBuild = taskNamesLower.any { it.contains("debug") } &&
             taskNamesLower.none { it.contains("release") || it.contains("bundle") }
-        versionName = if (isDebugOnlyBuild) "Pass 5.3" else "1.24.260917"
+        versionName = if (isDebugOnlyBuild) "Pass 5.3b" else "1.24.260917"
         multiDexEnabled = true
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
@@ -63,8 +67,8 @@ android {
         }
 
         buildConfigField("String", "RELEASE_DATE", "\"${SimpleDateFormat("yyyy-MM-dd HH:mm:ss").format(Date())}\"")
-        buildConfigField("String", "PASS_TAG", "\"Pass5.3\"")
-        buildConfigField("String", "PASS_LABEL", "\"Pass 5.3\"")
+        buildConfigField("String", "PASS_TAG", "\"Pass5.3b\"")
+        buildConfigField("String", "PASS_LABEL", "\"Pass 5.3b\"")
         buildConfigField("String", "FEEDBACK_API_URL", "\"https://handyreader.top\"")
         buildConfigField("String", "API_KEY", "\"${apikeyProperties.getProperty("apiKey", "")}\"")
         buildConfigField("String", "EDGE_TTS_KEY", "\"${apikeyProperties.getProperty("EDGE_TTS_API_KEY", "")}\"")
@@ -144,7 +148,6 @@ android {
             // 添加后缀，使 debug 包的应用ID变成 com.your.app.debug
             applicationIdSuffix = ".debug"
             signingConfig = signingConfigs.getByName("debug")
-            applicationIdSuffix = ".debug"
             buildConfigField("String", "RELEASE_DATE", "\"${SimpleDateFormat("yyyy-MM-dd HH:mm:ss").format(Date())}\"")
 
             isMinifyEnabled = false
@@ -237,7 +240,7 @@ android {
         variant.outputs
             .map { it as com.android.build.gradle.internal.api.BaseVariantOutputImpl }
             .forEach { output ->
-                val versionName = (if (variant.buildType.name == "debug") "Pass5.3" else variant.versionName) ?: ""
+                val versionName = (if (variant.buildType.name == "debug") "Pass5.3b" else variant.versionName) ?: ""
                 val versionCode = variant.versionCode
                 val variantName = variant.name // 例如 "release" 或 "debug"
                 // splits.abi 开启后，每个 ABI 产出一个独立 APK；将 ABI 标识写入文件名以便区分。
@@ -253,7 +256,7 @@ android {
 androidComponents {
     onVariants(selector().withBuildType("debug")) { variant ->
         variant.outputs.forEach { output ->
-            output.versionName.set("Pass 5.3")
+            output.versionName.set("Pass 5.3b")
         }
     }
 }
@@ -399,7 +402,6 @@ dependencies {
     implementation(platform(libs.firebase.bom))
     implementation(libs.firebase.analytics)
     implementation(libs.firebase.crashlytics.ndk)
-    implementation(libs.androidx.compose.material3)
 
     coreLibraryDesugaring(libs.desugar.jdk.libs)
     implementation("io.coil-kt.coil3:coil-compose:3.2.0")
@@ -455,8 +457,8 @@ dependencies {
 
     // Unit tests: Compose color APIs + Robolectric (for ColorSchemeContrastTest)
     testImplementation(libs.androidx.ui.graphics)
-    testImplementation(libs.androidx.compose.material3)
     testImplementation(platform(libs.androidx.compose.bom))
+    testImplementation(libs.androidx.material3)
     testImplementation(libs.material.kolor)
     testImplementation(libs.robolectric)
     testImplementation(libs.junit)

@@ -628,6 +628,34 @@ fun ReaderView(
                 onDismiss = { viewModel.readerSettingsOpen(false) },
             )
 
+            if (chapterTranslationState.isSheetVisible) {
+                val navBarBottom = WindowInsets.navigationBarsIgnoringVisibility
+                    .asPaddingValues()
+                    .calculateBottomPadding()
+                com.wxn.reader.presentation.bookReader.components.modals.ReaderTranslateBottomSheet(
+                    targetLang = chapterTranslationState.targetLang,
+                    engine = chapterTranslationState.engine,
+                    displayMode = chapterTranslationState.displayMode,
+                    hasGeminiKeys = viewModel.hasGeminiKeysForTranslation(),
+                    skipFootnotesInAudio = chapterTranslationState.skipFootnotesInAudio,
+                    isTranslating = chapterTranslationState.isTranslating,
+                    isCached = chapterTranslationState.cachedTranslation != null,
+                    statusMessage = chapterTranslationState.statusMessage,
+                    errorMessage = chapterTranslationState.errorMessage,
+                    showFootnoteToggle = true,
+                    bottomClearance = if (areToolbarsVisible) navBarBottom + 86.dp else navBarBottom + 16.dp,
+                    bilingualAudioMode = chapterTranslationState.bilingualAudioMode,
+                    onTargetLangSelected = { viewModel.setChapterTranslateTargetLang(it) },
+                    onEngineSelected = { viewModel.setChapterTranslateEngine(it) },
+                    onDisplayModeSelected = { viewModel.setChapterTranslateDisplayMode(it) },
+                    onBilingualAudioModeSelected = { viewModel.setBilingualAudioMode(it) },
+                    onSkipFootnotesChanged = { viewModel.setSkipFootnotesInAudio(it) },
+                    onTranslateClick = { forceRefresh -> viewModel.translateCurrentChapter(forceRefresh) },
+                    onListenClick = { viewModel.toggleTranslatedAudioListen() },
+                    onDismiss = { viewModel.dismissChapterTranslateSheet() },
+                )
+            }
+
             Box(
                 modifier = Modifier.align(Alignment.BottomCenter)
             ) {

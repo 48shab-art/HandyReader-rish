@@ -41,6 +41,8 @@ import androidx.compose.material.icons.filled.FileDownload
 import androidx.compose.material.icons.filled.PhotoSizeSelectActual
 import androidx.compose.material.icons.filled.Public
 import androidx.compose.material.icons.filled.PublicOff
+import androidx.compose.material.icons.rounded.Check
+import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
@@ -530,7 +532,7 @@ fun ReaderUISettings(
 
                             FontSelectorRow(
                                 label = stringResource(R.string.body_font),
-                                valueText = showFontName,
+                                valueText = formatFontDisplayName(showFontName),
                                 onClick = {
                                     viewModel.setReadUiEditType(ReadUiEditType.FontType)
                                     uiScope.launch {
@@ -541,7 +543,7 @@ fun ReaderUISettings(
 
                             FontSelectorRow(
                                 label = stringResource(R.string.heading_font),
-                                valueText = showHeadingFontName,
+                                valueText = formatFontDisplayName(showHeadingFontName),
                                 onClick = {
                                     viewModel.setReadUiEditType(ReadUiEditType.HeadingFontType)
                                     uiScope.launch {
@@ -563,7 +565,7 @@ fun ReaderUISettings(
                                 Column(
                                     modifier = Modifier
                                         .weight(1f)
-                                        .padding(end = 12.dp),
+                                        .padding(end = 12.dp)
                                 ) {
                                     Text(
                                         text = stringResource(R.string.keep_headings_distinct),
@@ -578,6 +580,13 @@ fun ReaderUISettings(
                                 Switch(
                                     checked = readerPreferences.keepHeadingsDistinct,
                                     onCheckedChange = { viewModel.updateKeepHeadingsDistinct(it) },
+                                    thumbContent = {
+                                        Icon(
+                                            imageVector = if (readerPreferences.keepHeadingsDistinct) Icons.Rounded.Check else Icons.Rounded.Close,
+                                            contentDescription = null,
+                                            modifier = Modifier.size(SwitchDefaults.IconSize),
+                                        )
+                                    },
                                 )
                             }
 
@@ -612,7 +621,14 @@ fun ReaderUISettings(
                                 )
                                 Switch(
                                     checked = readerPreferences.forceAlignOverride,
-                                    onCheckedChange = { viewModel.updateTextAlign(it, readerPreferences.userTextAlign) }
+                                    onCheckedChange = { viewModel.updateTextAlign(it, readerPreferences.userTextAlign) },
+                                    thumbContent = {
+                                        Icon(
+                                            imageVector = if (readerPreferences.forceAlignOverride) Icons.Rounded.Check else Icons.Rounded.Close,
+                                            contentDescription = null,
+                                            modifier = Modifier.size(SwitchDefaults.IconSize),
+                                        )
+                                    },
                                 )
                             }
 
@@ -895,6 +911,29 @@ private fun FontSelectorRow(
         ),
         modifier = Modifier.clickable(onClick = onClick),
     )
+}
+
+private fun formatFontDisplayName(raw: String): String {
+    val trimmed = raw.trim()
+    if (trimmed.isEmpty()) return trimmed
+    if (!trimmed.contains('/') && !trimmed.contains('_')) return trimmed
+    val parts = trimmed.split('/').filter { it.isNotBlank() }
+    val familyPart = parts.firstOrNull().orEmpty()
+        .split('_', '-')
+        .filter { it.isNotBlank() }
+        .joinToString(" ") { word ->
+            if (word.length <= 2 && word.all { it.isLetter() }) word.uppercase()
+            else word.replaceFirstChar { it.uppercaseChar() }
+        }
+    val variantPart = parts.drop(1).firstOrNull().orEmpty()
+        .split('_', '-')
+        .filter { it.isNotBlank() }
+        .joinToString(" ") { it.replaceFirstChar { ch -> ch.uppercaseChar() } }
+    return if (variantPart.isNotBlank() && !variantPart.equals("Regular", ignoreCase = true)) {
+        "$familyPart · $variantPart"
+    } else {
+        familyPart.ifBlank { trimmed }
+    }
 }
 
 @Composable

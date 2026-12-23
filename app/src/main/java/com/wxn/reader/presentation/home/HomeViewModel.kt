@@ -1386,6 +1386,17 @@ class HomeViewModel
             title = openedBook.title,
             author = openedBook.author)
         if (route.isNotEmpty()) {
+            val now = System.currentTimeMillis()
+            com.wxn.reader.data.source.local.HomeSummaryCache.recordBookOpenedImmediate(context, openedBook)
+            viewModelScope.launch(Dispatchers.IO) {
+                runCatching {
+                    val pref = appPreferencesUtil.appPrefsFlow.firstOrNull()
+                    if (pref != null && pref.lastBookId != openedBook.id) {
+                        appPreferencesUtil.updateAppPreferences(pref.copy(lastBookId = openedBook.id))
+                    }
+                    booksRepository.updateLastOpened(openedBook.id, now)
+                }
+            }
             onRouteNav(route)
         }
     }

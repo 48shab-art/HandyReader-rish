@@ -7,8 +7,8 @@ on:
   workflow_dispatch:
 
 env:
-  PASS_TAG: Pass5.3
-  PASS_LABEL: Pass 5.3
+  PASS_TAG: Pass5.3b
+  PASS_LABEL: Pass 5.3b
 
 jobs:
   build:
@@ -36,6 +36,7 @@ jobs:
           "$SDKMANAGER" --install \
             "platform-tools" \
             "platforms;android-36" \
+            "platforms;android-37.1" \
             "build-tools;36.0.0" \
             "cmake;3.22.1" \
             "ndk;29.0.13599879"

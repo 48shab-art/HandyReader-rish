@@ -42,6 +42,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
@@ -53,9 +54,9 @@ import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material3.Switch
+import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.Close
-import androidx.compose.material.icons.rounded.ClosedCaption
 import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.ErrorOutline
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
@@ -70,8 +71,10 @@ import androidx.compose.material.icons.rounded.SkipPrevious
 import androidx.compose.material.icons.rounded.Stop
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.ButtonGroup
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -80,6 +83,11 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.wxn.reader.BuildConfig
+import com.wxn.reader.data.source.local.EnginePlacementPref
+import com.wxn.reader.data.source.local.PlayerStylePref
+import com.wxn.reader.data.source.local.UiLabPreferences
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -673,6 +681,9 @@ fun TtsPlayerContent(
                             engineBadgeLabel = engineBadgeLabel,
                             activeEngine = activeEngine,
                             liveGeminiModel = liveGeminiModel,
+                            ttsPrefs = ttsPrefs,
+                            playingPreviewVoiceId = playingPreviewVoiceId,
+                            loadingPreviewVoiceId = loadingPreviewVoiceId,
                             isCloudEngine = activeEngine == TTSEngineType.GEMINI || activeEngine == TTSEngineType.EDGE_TTS,
                             showDualVoiceToggle = activeEngine == TTSEngineType.GEMINI || activeEngine == TTSEngineType.EDGE_TTS,
                             dualVoiceEnabled = ttsPrefs?.dualVoiceHindiDialogue ?: false,
@@ -702,6 +713,10 @@ fun TtsPlayerContent(
                             },
                             onEngineSelect = onEngineSelect,
                             onGeminiModelSelect = onGeminiModelSelect,
+                            onSelectGeminiVoice = onSelectGeminiVoice,
+                            onSelectEdgeVoice = onSelectEdgeVoice,
+                            onToggleGeminiPreview = onToggleGeminiPreview,
+                            onToggleEdgePreview = onToggleEdgePreview,
                             onSwitchToEdge = onSwitchToEdge,
                             onSwitchToActiveVoice = onSwitchToActiveVoice,
                             onOpenSettings = {
@@ -925,6 +940,7 @@ fun TtsPlayerContent(
     }
 }
 
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
 private fun ExpressiveListenCardContent(
     ttsPlayStatus: TtsPlaybackStatus,
@@ -941,6 +957,9 @@ private fun ExpressiveListenCardContent(
     engineBadgeLabel: String,
     activeEngine: TTSEngineType = TTSEngineType.EDGE_TTS,
     liveGeminiModel: String = TtsPreferences.DEFAULT_GEMINI_MODEL,
+    ttsPrefs: TtsPreferences? = null,
+    playingPreviewVoiceId: String? = null,
+    loadingPreviewVoiceId: String? = null,
     isCloudEngine: Boolean,
     showDualVoiceToggle: Boolean = isCloudEngine,
     dualVoiceEnabled: Boolean,
@@ -966,11 +985,33 @@ private fun ExpressiveListenCardContent(
     onToggleLiveCaptions: () -> Unit = {},
     onEngineSelect: (TTSEngineType) -> Unit = {},
     onGeminiModelSelect: (String) -> Unit = {},
+    onSelectGeminiVoice: (String) -> Unit = {},
+    onSelectEdgeVoice: (String) -> Unit = {},
+    onToggleGeminiPreview: (com.wxn.reader.util.tts.GeminiVoiceOption) -> Unit = {},
+    onToggleEdgePreview: (com.wxn.reader.util.tts.EdgeVoiceOption) -> Unit = {},
     onSwitchToEdge: () -> Unit = {},
     onSwitchToActiveVoice: () -> Unit = {},
     onOpenSettings: () -> Unit,
     onDismissError: () -> Unit,
 ) {
+    val uiLabState by UiLabPreferences.state.collectAsStateWithLifecycle()
+    val useLabOverrides = BuildConfig.DEBUG && uiLabState.unlocked
+    val effectiveStyle = if (useLabOverrides) {
+        if (uiLabState.playerStyle == PlayerStylePref.ASYMMETRIC) {
+            PlayerButtonStyle.EXPRESSIVE_ASYMMETRIC
+        } else {
+            PlayerButtonStyle.CLASSIC_CENTERED
+        }
+    } else {
+        buttonStyle
+    }
+    val buttonHeightDp = if (useLabOverrides) uiLabState.playerHeight.dpValue.dp else 52.dp
+    val engineInDock = if (useLabOverrides) {
+        uiLabState.enginePlacement == EnginePlacementPref.BOTTOM_DOCK
+    } else {
+        true
+    }
+
     val isPlaying = ttsPlayStatus.isPlaying
     val isPending = ttsPlayStatus == TtsPlaybackStatus.PENDING_PLAYING ||
         ttsPlayStatus == TtsPlaybackStatus.PENDING_PAUSE
@@ -984,8 +1025,49 @@ private fun ExpressiveListenCardContent(
     val elapsedText = formatChapterTimestamp(displayedElapsedMs)
     val totalText = formatChapterTimestamp(totalChapterMs)
 
+    val swipeDownAnim = remember { Animatable(0f) }
+    val swipeScope = rememberCoroutineScope()
+    val density = LocalDensity.current
+    val dismissSwipeThresholdPx = with(density) { 42.dp.toPx() }
+
     Column(
-        modifier = Modifier.fillMaxWidth(),
+        modifier = Modifier
+            .fillMaxWidth()
+            .graphicsLayer {
+                translationY = swipeDownAnim.value
+                val fadeRatio = (swipeDownAnim.value / (dismissSwipeThresholdPx * 2.2f)).coerceIn(0f, 0.45f)
+                alpha = 1f - fadeRatio
+            }
+            .pointerInput(onMinimize) {
+                detectVerticalDragGestures(
+                    onDragEnd = {
+                        if (swipeDownAnim.value >= dismissSwipeThresholdPx) {
+                            onMinimize()
+                        }
+                        swipeScope.launch {
+                            swipeDownAnim.animateTo(
+                                targetValue = 0f,
+                                animationSpec = spring(
+                                    dampingRatio = Spring.DampingRatioMediumBouncy,
+                                    stiffness = Spring.StiffnessMedium,
+                                ),
+                            )
+                        }
+                    },
+                    onDragCancel = {
+                        swipeScope.launch {
+                            swipeDownAnim.animateTo(0f, animationSpec = M3Motion.spatialDefault())
+                        }
+                    },
+                    onVerticalDrag = { change, dragAmount ->
+                        val next = (swipeDownAnim.value + dragAmount).coerceIn(0f, dismissSwipeThresholdPx * 2.4f)
+                        if (next > 0f || dragAmount > 0f) {
+                            change.consume()
+                            swipeScope.launch { swipeDownAnim.snapTo(next) }
+                        }
+                    },
+                )
+            },
         verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
         // Active line protection strip (paginated EPUB bottom-third) or 4-5 word Live Captions pill
@@ -1159,327 +1241,230 @@ private fun ExpressiveListenCardContent(
             }
         }
 
+        // Unified full-width wavy M3 scrubber + timestamps (identical across Classic & Asymmetric)
+        Column(
+            modifier = Modifier.fillMaxWidth(),
+            verticalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+            Slider(
+                value = displayedProgress,
+                onValueChange = { next ->
+                    isScrubbing = true
+                    scrubProgress = next
+                },
+                onValueChangeFinished = {
+                    val committed = scrubProgress
+                    isScrubbing = false
+                    onScrubFinished(committed)
+                },
+                enabled = hasChapterSentences,
+                wavyActiveTrack = true,
+                animateWave = isPlaying && !showLoadingRing,
+                bufferedRanges = bufferedRanges,
+                thumbSize = 18.dp,
+                trackHeight = 4.dp,
+                modifier = Modifier.fillMaxWidth(),
+            )
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Text(
+                    text = elapsedText,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = onPageMutedInk,
+                    maxLines = 1,
+                    softWrap = false,
+                )
+
+                if (!engineInDock) {
+                    Box {
+                        EngineBadgePill(
+                            label = engineBadgeLabel,
+                            onClick = { showEnginePopover = true },
+                        )
+                        EngineQuickSwitcherPopover(
+                            expanded = showEnginePopover,
+                            activeEngine = activeEngine,
+                            liveGeminiModel = liveGeminiModel,
+                            ttsPrefs = ttsPrefs,
+                            dualVoiceEnabled = dualVoiceEnabled,
+                            showDualVoiceToggle = showDualVoiceToggle,
+                            playingPreviewVoiceId = playingPreviewVoiceId,
+                            loadingPreviewVoiceId = loadingPreviewVoiceId,
+                            onSelectEngine = {
+                                onEngineSelect(it)
+                            },
+                            onSelectGeminiModel = {
+                                onGeminiModelSelect(it)
+                            },
+                            onSelectGeminiVoice = onSelectGeminiVoice,
+                            onSelectEdgeVoice = onSelectEdgeVoice,
+                            onToggleGeminiPreview = onToggleGeminiPreview,
+                            onToggleEdgePreview = onToggleEdgePreview,
+                            onToggleDualVoice = onToggleDualVoice,
+                            onOpenAllSettings = {
+                                showEnginePopover = false
+                                onOpenSettings()
+                            },
+                            onDismiss = { showEnginePopover = false },
+                        )
+                    }
+                }
+
+                Text(
+                    text = totalText,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = onPageMutedInk,
+                    maxLines = 1,
+                    softWrap = false,
+                )
+            }
+        }
+
+        // Unified M3 1.5.0 ButtonGroup transport row in normal left-to-right order: Prev | Play/Pause | Next
         AnimatedContent(
-            targetState = buttonStyle,
+            targetState = effectiveStyle,
             transitionSpec = {
                 fadeIn(tween(M3Motion.Duration.SHORT)) togetherWith
                     fadeOut(tween(M3Motion.Duration.SHORT))
             },
             label = "playerButtonStyle",
         ) { style ->
-            Column(
-                modifier = Modifier.fillMaxWidth(),
-                verticalArrangement = Arrangement.spacedBy(10.dp),
+            val prevInteraction = remember { MutableInteractionSource() }
+            val playInteraction = remember { MutableInteractionSource() }
+            val nextInteraction = remember { MutableInteractionSource() }
+            val isClassic = style == PlayerButtonStyle.CLASSIC_CENTERED
+            val sideSize = if (isClassic) 46.dp else buttonHeightDp
+            val playCornerRadius by animateDpAsState(
+                targetValue = if (isPlaying) 16.dp else 28.dp,
+                animationSpec = M3Motion.spatialDefault(),
+                label = "listenPlayCornerMorph",
+            )
+            val playPressed by playInteraction.collectIsPressedAsState()
+            val playScale by animateFloatAsState(
+                targetValue = if (playPressed) 0.94f else 1f,
+                animationSpec = M3Motion.spatialFast(),
+                label = "listenPlayPressBounce",
+            )
+
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(vertical = 2.dp),
+                contentAlignment = Alignment.Center,
             ) {
-                    if (style == PlayerButtonStyle.CLASSIC_CENTERED) {
-                        // Style A: Full-width wavy M3 scrubber with 3-layer buffered track & timestamps cleanly underneath
-                        Column(
-                            modifier = Modifier.fillMaxWidth(),
-                            verticalArrangement = Arrangement.spacedBy(4.dp),
-                        ) {
-                            Slider(
-                                value = displayedProgress,
-                                onValueChange = { next ->
-                                    isScrubbing = true
-                                    scrubProgress = next
-                                },
-                                onValueChangeFinished = {
-                                    val committed = scrubProgress
-                                    isScrubbing = false
-                                    onScrubFinished(committed)
-                                },
-                                enabled = hasChapterSentences,
-                                wavyActiveTrack = true,
-                                animateWave = isPlaying && !showLoadingRing,
-                                bufferedRanges = bufferedRanges,
-                                thumbSize = 18.dp,
-                                trackHeight = 4.dp,
-                                modifier = Modifier.fillMaxWidth(),
+                ButtonGroup(
+                    overflowIndicator = {},
+                    horizontalArrangement = Arrangement.spacedBy(if (isClassic) 14.dp else 10.dp),
+                    modifier = if (isClassic) Modifier else Modifier.fillMaxWidth(),
+                ) {
+                    customItem(
+                        buttonGroupContent = {
+                            CircularTransportButton(
+                                icon = Icons.Rounded.SkipPrevious,
+                                contentDescription = stringResource(R.string.tts_action_prev),
+                                enabled = canSkipPrev,
+                                size = sideSize,
+                                interactionSource = prevInteraction,
+                                modifier = Modifier.animateWidth(prevInteraction),
+                                onClick = onSkipPrev,
                             )
-
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                            ) {
-                                Text(
-                                    text = elapsedText,
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = onPageMutedInk,
-                                    maxLines = 1,
-                                    softWrap = false,
-                                )
-
-                                Box {
-                                    EngineBadgePill(
-                                        label = engineBadgeLabel,
-                                        onClick = { showEnginePopover = true },
-                                    )
-                                    EngineQuickSwitcherPopover(
-                                        expanded = showEnginePopover,
-                                        activeEngine = activeEngine,
-                                        liveGeminiModel = liveGeminiModel,
-                                        onSelectEngine = {
-                                            showEnginePopover = false
-                                            onEngineSelect(it)
-                                        },
-                                        onSelectGeminiModel = {
-                                            showEnginePopover = false
-                                            onGeminiModelSelect(it)
-                                        },
-                                        onOpenAllSettings = {
-                                            showEnginePopover = false
-                                            onOpenSettings()
-                                        },
-                                        onDismiss = { showEnginePopover = false },
-                                    )
-                                }
-
-                                Text(
-                                    text = totalText,
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = onPageMutedInk,
-                                    maxLines = 1,
-                                    softWrap = false,
-                                )
-                            }
-                        }
-
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(vertical = 2.dp),
-                        horizontalArrangement = Arrangement.spacedBy(18.dp, Alignment.CenterHorizontally),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        CircularTransportButton(
-                            icon = Icons.Rounded.SkipPrevious,
-                            contentDescription = stringResource(R.string.tts_action_prev),
-                            enabled = canSkipPrev,
-                            size = 46.dp,
-                            onClick = onSkipPrev,
-                        )
-
-                        val playCornerRadius by animateDpAsState(
-                            targetValue = if (isPlaying) 16.dp else 28.dp,
-                            animationSpec = M3Motion.spatialDefault(),
-                            label = "listenPlayCornerMorph",
-                        )
-                        val playButtonWidth by animateDpAsState(
-                            targetValue = if (isPlaying) 64.dp else 72.dp,
-                            animationSpec = M3Motion.spatialDefault(),
-                            label = "listenPlayWidthMorph",
-                        )
-                        val playInteractionSource = remember { MutableInteractionSource() }
-                        val playPressed by playInteractionSource.collectIsPressedAsState()
-                        val playScale by animateFloatAsState(
-                            targetValue = if (playPressed) 0.90f else 1f,
-                            animationSpec = M3Motion.spatialFast(),
-                            label = "listenPlayPressBounce",
-                        )
-
-                        Surface(
-                            onClick = {
-                                if (isPlaying) onPause() else if (!isPending) onPlay()
-                            },
-                            interactionSource = playInteractionSource,
-                            shape = RoundedCornerShape(playCornerRadius),
-                            color = MaterialTheme.colorScheme.tertiaryContainer,
-                            contentColor = MaterialTheme.colorScheme.onTertiaryContainer,
-                            tonalElevation = 2.dp,
-                            modifier = Modifier
-                                .scale(playScale)
-                                .size(width = playButtonWidth, height = 56.dp),
-                        ) {
-                            Box(contentAlignment = Alignment.Center) {
-                                if (showLoadingRing) {
-                                    ExpressiveLoadingIndicator(
-                                        modifier = Modifier.size(26.dp),
-                                        color = MaterialTheme.colorScheme.onTertiaryContainer,
-                                    )
-                                } else {
-                                    Icon(
-                                        imageVector = if (isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
-                                        contentDescription = if (isPlaying) {
-                                            stringResource(R.string.tts_action_pause)
-                                        } else {
-                                            stringResource(R.string.tts_action_play)
-                                        },
-                                        tint = MaterialTheme.colorScheme.onTertiaryContainer,
-                                        modifier = Modifier.size(30.dp),
-                                    )
-                                }
-                            }
-                        }
-
-                        CircularTransportButton(
-                            icon = Icons.Rounded.SkipNext,
-                            contentDescription = stringResource(R.string.tts_action_next),
-                            enabled = canSkipNext,
-                            size = 46.dp,
-                            onClick = onSkipNext,
-                        )
-                    }
-                } else {
-                    // Style B (SERAFINA / EXPRESSIVE_ASYMMETRIC):
-                    // Row 1: Wide pill PLAY/PAUSE + circular Prev (⏮)
-                    // Row 2: Circular Next (⏭) + YouTube-style buffered wavy scrubber + engine badge
-                    val asymPlayInteraction = remember { MutableInteractionSource() }
-                    val asymPlayPressed by asymPlayInteraction.collectIsPressedAsState()
-                    val asymPlayScale by animateFloatAsState(
-                        targetValue = if (asymPlayPressed) 0.94f else 1f,
-                        animationSpec = M3Motion.spatialFast(),
-                        label = "serafinaPlayBounce",
+                        },
+                        menuContent = {},
                     )
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(12.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Surface(
-                            onClick = {
-                                if (isPlaying) onPause() else if (!showLoadingRing) onPlay()
-                            },
-                            interactionSource = asymPlayInteraction,
-                            shape = CircleShape,
-                            color = MaterialTheme.colorScheme.tertiaryContainer,
-                            contentColor = MaterialTheme.colorScheme.onTertiaryContainer,
-                            tonalElevation = 2.dp,
-                            modifier = Modifier
-                                .weight(1f)
-                                .scale(asymPlayScale)
-                                .height(60.dp),
-                        ) {
-                            Row(
-                                modifier = Modifier.padding(horizontal = 22.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(10.dp, Alignment.CenterHorizontally),
+
+                    customItem(
+                        buttonGroupContent = {
+                            Surface(
+                                onClick = {
+                                    if (isPlaying) onPause() else if (!showLoadingRing) onPlay()
+                                },
+                                interactionSource = playInteraction,
+                                shape = if (isClassic) RoundedCornerShape(playCornerRadius) else CircleShape,
+                                color = MaterialTheme.colorScheme.tertiaryContainer,
+                                contentColor = MaterialTheme.colorScheme.onTertiaryContainer,
+                                tonalElevation = 2.dp,
+                                modifier = Modifier
+                                    .then(
+                                        if (isClassic) {
+                                            val playW by animateDpAsState(
+                                                targetValue = if (isPlaying) 64.dp else 72.dp,
+                                                animationSpec = M3Motion.spatialDefault(),
+                                                label = "listenPlayWidthMorph",
+                                            )
+                                            Modifier.size(width = playW, height = buttonHeightDp)
+                                        } else {
+                                            Modifier
+                                                .weight(1f)
+                                                .height(buttonHeightDp)
+                                        }
+                                    )
+                                    .animateWidth(playInteraction)
+                                    .scale(playScale),
                             ) {
-                                if (showLoadingRing) {
-                                    ExpressiveLoadingIndicator(
-                                        modifier = Modifier.size(26.dp),
-                                        color = MaterialTheme.colorScheme.onTertiaryContainer,
-                                    )
-                                } else {
-                                    Icon(
-                                        imageVector = if (isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
-                                        contentDescription = null,
-                                        modifier = Modifier.size(28.dp),
-                                    )
+                                Row(
+                                    modifier = Modifier.padding(horizontal = if (isClassic) 0.dp else 20.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
+                                ) {
+                                    if (showLoadingRing) {
+                                        ExpressiveLoadingIndicator(
+                                            modifier = Modifier.size(24.dp),
+                                            color = MaterialTheme.colorScheme.onTertiaryContainer,
+                                        )
+                                    } else {
+                                        Icon(
+                                            imageVector = if (isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
+                                            contentDescription = if (isPlaying) {
+                                                stringResource(R.string.tts_action_pause)
+                                            } else {
+                                                stringResource(R.string.tts_action_play)
+                                            },
+                                            tint = MaterialTheme.colorScheme.onTertiaryContainer,
+                                            modifier = Modifier.size(28.dp),
+                                        )
+                                    }
+                                    if (!isClassic) {
+                                        Text(
+                                            text = when {
+                                                showLoadingRing -> stringResource(R.string.tts_loading)
+                                                isPlaying -> stringResource(R.string.tts_action_pause).uppercase()
+                                                else -> stringResource(R.string.tts_action_play).uppercase()
+                                            },
+                                            style = MaterialTheme.typography.titleMedium,
+                                            fontWeight = FontWeight.Bold,
+                                            maxLines = 1,
+                                            softWrap = false,
+                                        )
+                                    }
                                 }
-                                Text(
-                                    text = when {
-                                        showLoadingRing -> stringResource(R.string.tts_loading)
-                                        isPlaying -> stringResource(R.string.tts_action_pause).uppercase()
-                                        else -> stringResource(R.string.tts_action_play).uppercase()
-                                    },
-                                    style = MaterialTheme.typography.titleMedium,
-                                    fontWeight = FontWeight.Bold,
-                                    maxLines = 1,
-                                    softWrap = false,
-                                )
                             }
-                        }
+                        },
+                        menuContent = {},
+                    )
 
-                        CircularTransportButton(
-                            icon = Icons.Rounded.SkipPrevious,
-                            contentDescription = stringResource(R.string.tts_action_prev),
-                            enabled = canSkipPrev,
-                            size = 52.dp,
-                            onClick = onSkipPrev,
-                        )
-                    }
-
-                    Column(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalArrangement = Arrangement.spacedBy(4.dp),
-                    ) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(12.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
+                    customItem(
+                        buttonGroupContent = {
                             CircularTransportButton(
                                 icon = Icons.Rounded.SkipNext,
                                 contentDescription = stringResource(R.string.tts_action_next),
                                 enabled = canSkipNext,
-                                size = 48.dp,
+                                size = sideSize,
+                                interactionSource = nextInteraction,
+                                modifier = Modifier.animateWidth(nextInteraction),
                                 onClick = onSkipNext,
                             )
-
-                            Slider(
-                                value = displayedProgress,
-                                onValueChange = { next ->
-                                    isScrubbing = true
-                                    scrubProgress = next
-                                },
-                                onValueChangeFinished = {
-                                    val committed = scrubProgress
-                                    isScrubbing = false
-                                    onScrubFinished(committed)
-                                },
-                                enabled = hasChapterSentences,
-                                wavyActiveTrack = true,
-                                animateWave = isPlaying && !showLoadingRing,
-                                bufferedRanges = bufferedRanges,
-                                thumbSize = 18.dp,
-                                trackHeight = 4.dp,
-                                modifier = Modifier.weight(1f),
-                            )
-                        }
-
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                        ) {
-                            Text(
-                                text = elapsedText,
-                                style = MaterialTheme.typography.labelSmall,
-                                color = onPageMutedInk,
-                                maxLines = 1,
-                                softWrap = false,
-                            )
-
-                            Box {
-                                EngineBadgePill(
-                                    label = engineBadgeLabel,
-                                    onClick = { showEnginePopover = true },
-                                )
-                                EngineQuickSwitcherPopover(
-                                    expanded = showEnginePopover,
-                                    activeEngine = activeEngine,
-                                    liveGeminiModel = liveGeminiModel,
-                                    onSelectEngine = {
-                                        showEnginePopover = false
-                                        onEngineSelect(it)
-                                    },
-                                    onSelectGeminiModel = {
-                                        showEnginePopover = false
-                                        onGeminiModelSelect(it)
-                                    },
-                                    onOpenAllSettings = {
-                                        showEnginePopover = false
-                                        onOpenSettings()
-                                    },
-                                    onDismiss = { showEnginePopover = false },
-                                )
-                            }
-
-                            Text(
-                                text = totalText,
-                                style = MaterialTheme.typography.labelSmall,
-                                color = onPageMutedInk,
-                                maxLines = 1,
-                                softWrap = false,
-                            )
-                        }
-                    }
+                        },
+                        menuContent = {},
+                    )
                 }
             }
         }
 
-        // Bottom row: Left group (Speed + optional 2-Voice + Live Captions) & Right grouped utility dock [Settings | Minimize | Stop]
+        // Unified 3-tile bottom dock: [1.0x | (Engine if engineInDock) | Settings | X]
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.SpaceBetween,
@@ -1487,48 +1472,50 @@ private fun ExpressiveListenCardContent(
         ) {
             Row(
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 GboardSpeedPill(
                     speed = speed,
                     onSpeedChange = onSpeedChange,
                 )
 
-                if (showDualVoiceToggle) {
-                    DualVoiceTogglePill(
-                        enabled = dualVoiceEnabled,
-                        onClick = onToggleDualVoice,
-                    )
-                }
-
-                Surface(
-                    onClick = onToggleLiveCaptions,
-                    shape = CircleShape,
-                    color = if (showLiveCaptions) {
-                        MaterialTheme.colorScheme.primaryContainer
-                    } else {
-                        MaterialTheme.colorScheme.surfaceContainerHighest
-                    },
-                    contentColor = if (showLiveCaptions) {
-                        MaterialTheme.colorScheme.onPrimaryContainer
-                    } else {
-                        MaterialTheme.colorScheme.onSurfaceVariant
-                    },
-                ) {
-                    Box(
-                        modifier = Modifier.padding(horizontal = 9.dp, vertical = 7.dp),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.ClosedCaption,
-                            contentDescription = stringResource(R.string.tts_live_captions_label),
-                            modifier = Modifier.size(16.dp),
+                if (engineInDock) {
+                    Box {
+                        EngineBadgePill(
+                            label = engineBadgeLabel,
+                            onClick = { showEnginePopover = true },
+                        )
+                        EngineQuickSwitcherPopover(
+                            expanded = showEnginePopover,
+                            activeEngine = activeEngine,
+                            liveGeminiModel = liveGeminiModel,
+                            ttsPrefs = ttsPrefs,
+                            dualVoiceEnabled = dualVoiceEnabled,
+                            showDualVoiceToggle = showDualVoiceToggle,
+                            playingPreviewVoiceId = playingPreviewVoiceId,
+                            loadingPreviewVoiceId = loadingPreviewVoiceId,
+                            onSelectEngine = {
+                                onEngineSelect(it)
+                            },
+                            onSelectGeminiModel = {
+                                onGeminiModelSelect(it)
+                            },
+                            onSelectGeminiVoice = onSelectGeminiVoice,
+                            onSelectEdgeVoice = onSelectEdgeVoice,
+                            onToggleGeminiPreview = onToggleGeminiPreview,
+                            onToggleEdgePreview = onToggleEdgePreview,
+                            onToggleDualVoice = onToggleDualVoice,
+                            onOpenAllSettings = {
+                                showEnginePopover = false
+                                onOpenSettings()
+                            },
+                            onDismiss = { showEnginePopover = false },
                         )
                     }
                 }
             }
 
-            // Grouped tonal utility dock separating Minimize (⌄) from Stop (✕)
+            // Unified tonal 3-tile dock [Settings | Minimize | Close]
             Surface(
                 shape = CircleShape,
                 color = MaterialTheme.colorScheme.surfaceContainerHighest,
@@ -1837,8 +1824,18 @@ private fun EngineQuickSwitcherPopover(
     expanded: Boolean,
     activeEngine: TTSEngineType,
     liveGeminiModel: String,
+    ttsPrefs: TtsPreferences? = null,
+    dualVoiceEnabled: Boolean = false,
+    showDualVoiceToggle: Boolean = false,
+    playingPreviewVoiceId: String? = null,
+    loadingPreviewVoiceId: String? = null,
     onSelectEngine: (TTSEngineType) -> Unit,
     onSelectGeminiModel: (String) -> Unit,
+    onSelectGeminiVoice: (String) -> Unit = {},
+    onSelectEdgeVoice: (String) -> Unit = {},
+    onToggleGeminiPreview: (com.wxn.reader.util.tts.GeminiVoiceOption) -> Unit = {},
+    onToggleEdgePreview: (com.wxn.reader.util.tts.EdgeVoiceOption) -> Unit = {},
+    onToggleDualVoice: () -> Unit = {},
     onOpenAllSettings: () -> Unit,
     onDismiss: () -> Unit,
 ) {
@@ -1867,111 +1864,285 @@ private fun EngineQuickSwitcherPopover(
         properties = PopupProperties(focusable = true),
     ) {
         Surface(
-            shape = RoundedCornerShape(20.dp),
-            color = MaterialTheme.colorScheme.surfaceContainerHigh,
+            shape = RoundedCornerShape(22.dp),
+            color = MaterialTheme.colorScheme.surfaceContainerLow,
             contentColor = MaterialTheme.colorScheme.onSurface,
             tonalElevation = 6.dp,
             shadowElevation = 6.dp,
-            modifier = Modifier.widthIn(min = 210.dp, max = 270.dp),
+            modifier = Modifier.widthIn(min = 240.dp, max = 290.dp),
         ) {
             Column(
                 modifier = Modifier.padding(10.dp),
-                verticalArrangement = Arrangement.spacedBy(4.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                val engines = listOf(
-                    TTSEngineType.GEMINI to "Gemini (${GeminiTtsClient.shortModelLabel(liveGeminiModel)})",
-                    TTSEngineType.EDGE_TTS to "Edge Neural",
-                    TTSEngineType.OFFLINE_NEURAL_AI to "Offline AI",
-                    TTSEngineType.SYSTEM to "System TTS",
-                )
-                engines.forEach { (engine, label) ->
-                    val selected = activeEngine == engine
-                    Surface(
-                        onClick = { onSelectEngine(engine) },
-                        shape = RoundedCornerShape(if (selected) 12.dp else 18.dp),
-                        color = if (selected) {
-                            MaterialTheme.colorScheme.primaryContainer
-                        } else {
-                            Color.Transparent
-                        },
-                        contentColor = if (selected) {
-                            MaterialTheme.colorScheme.onPrimaryContainer
-                        } else {
-                            MaterialTheme.colorScheme.onSurface
-                        },
+                // Card 1: Engine selection
+                Surface(
+                    shape = RoundedCornerShape(16.dp),
+                    color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                ) {
+                    Column(
+                        modifier = Modifier.padding(6.dp),
+                        verticalArrangement = Arrangement.spacedBy(3.dp),
                     ) {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 12.dp, vertical = 8.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                        ) {
-                            Text(
-                                text = label,
-                                style = MaterialTheme.typography.labelLarge,
-                                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
-                            )
-                            if (selected) {
-                                Icon(
-                                    imageVector = Icons.Rounded.Check,
-                                    contentDescription = null,
-                                    modifier = Modifier.size(16.dp),
-                                )
+                        val engines = listOf(
+                            TTSEngineType.GEMINI to "Gemini (${GeminiTtsClient.shortModelLabel(liveGeminiModel)})",
+                            TTSEngineType.EDGE_TTS to "Edge Neural",
+                            TTSEngineType.OFFLINE_NEURAL_AI to "Offline Voices",
+                            TTSEngineType.SYSTEM to "System TTS",
+                        )
+                        engines.forEach { (engine, label) ->
+                            val selected = activeEngine == engine
+                            Surface(
+                                onClick = { onSelectEngine(engine) },
+                                shape = RoundedCornerShape(if (selected) 12.dp else 16.dp),
+                                color = if (selected) {
+                                    MaterialTheme.colorScheme.primaryContainer
+                                } else {
+                                    Color.Transparent
+                                },
+                                contentColor = if (selected) {
+                                    MaterialTheme.colorScheme.onPrimaryContainer
+                                } else {
+                                    MaterialTheme.colorScheme.onSurface
+                                },
+                            ) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 12.dp, vertical = 8.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                ) {
+                                    Text(
+                                        text = label,
+                                        style = MaterialTheme.typography.labelLarge,
+                                        fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                                    )
+                                    if (selected) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.Check,
+                                            contentDescription = null,
+                                            modifier = Modifier.size(16.dp),
+                                        )
+                                    }
+                                }
                             }
                         }
                     }
                 }
+
+                // Card 2: Lite | Flash toggle (when Gemini active)
                 if (activeEngine == TTSEngineType.GEMINI) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(top = 4.dp),
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    Surface(
+                        shape = RoundedCornerShape(16.dp),
+                        color = MaterialTheme.colorScheme.surfaceContainerHigh,
                     ) {
-                        listOf(
-                            GeminiTtsClient.MODEL_FLASH_LITE to "Lite",
-                            GeminiTtsClient.MODEL_FLASH to "Flash",
-                        ).forEach { (modelId, shortLabel) ->
-                            val isLive = liveGeminiModel == modelId
-                            Surface(
-                                onClick = { onSelectGeminiModel(modelId) },
-                                shape = RoundedCornerShape(if (isLive) 12.dp else 20.dp),
-                                color = if (isLive) {
-                                    MaterialTheme.colorScheme.primary
-                                } else {
-                                    MaterialTheme.colorScheme.surfaceContainerHighest
-                                },
-                                contentColor = if (isLive) {
-                                    MaterialTheme.colorScheme.onPrimary
-                                } else {
-                                    MaterialTheme.colorScheme.onSurfaceVariant
-                                },
-                                modifier = Modifier.weight(1f),
-                            ) {
-                                Box(
-                                    modifier = Modifier.padding(vertical = 6.dp),
-                                    contentAlignment = Alignment.Center,
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(6.dp),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            listOf(
+                                GeminiTtsClient.MODEL_FLASH_LITE to "Lite",
+                                GeminiTtsClient.MODEL_FLASH to "Flash",
+                            ).forEach { (modelId, shortLabel) ->
+                                val isLive = liveGeminiModel == modelId
+                                Surface(
+                                    onClick = { onSelectGeminiModel(modelId) },
+                                    shape = RoundedCornerShape(if (isLive) 12.dp else 18.dp),
+                                    color = if (isLive) {
+                                        MaterialTheme.colorScheme.primary
+                                    } else {
+                                        MaterialTheme.colorScheme.surfaceContainerHighest
+                                    },
+                                    contentColor = if (isLive) {
+                                        MaterialTheme.colorScheme.onPrimary
+                                    } else {
+                                        MaterialTheme.colorScheme.onSurfaceVariant
+                                    },
+                                    modifier = Modifier.weight(1f),
+                                ) {
+                                    Box(
+                                        modifier = Modifier.padding(vertical = 7.dp),
+                                        contentAlignment = Alignment.Center,
+                                    ) {
+                                        Text(
+                                            text = shortLabel,
+                                            style = MaterialTheme.typography.labelMedium,
+                                            fontWeight = FontWeight.SemiBold,
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // Card 3: Quick Voice list with ▶ previews & 2-Voice toggle
+                if (activeEngine == TTSEngineType.GEMINI || activeEngine == TTSEngineType.EDGE_TTS) {
+                    Surface(
+                        shape = RoundedCornerShape(16.dp),
+                        color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
+                            if (activeEngine == TTSEngineType.GEMINI) {
+                                val quickGemini = remember { TtsVoiceCatalog.geminiVoices.take(3) }
+                                val currentGeminiId = ttsPrefs?.geminiVoice
+                                quickGemini.forEach { voice ->
+                                    val selected = voice.id == currentGeminiId
+                                    val isPreviewing = playingPreviewVoiceId == voice.id
+                                    val isLoadingPrev = loadingPreviewVoiceId == voice.id
+                                    Surface(
+                                        onClick = { onSelectGeminiVoice(voice.id) },
+                                        shape = RoundedCornerShape(12.dp),
+                                        color = if (selected) {
+                                            MaterialTheme.colorScheme.primaryContainer
+                                        } else {
+                                            Color.Transparent
+                                        },
+                                    ) {
+                                        Row(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .padding(horizontal = 8.dp, vertical = 5.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.SpaceBetween,
+                                        ) {
+                                            Column(modifier = Modifier.weight(1f)) {
+                                                Text(
+                                                    text = voice.displayName,
+                                                    style = MaterialTheme.typography.labelMedium,
+                                                    fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis,
+                                                )
+                                                Text(
+                                                    text = voice.styleHint,
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis,
+                                                )
+                                            }
+                                            IconButton(
+                                                onClick = { onToggleGeminiPreview(voice) },
+                                                modifier = Modifier.size(28.dp),
+                                            ) {
+                                                if (isLoadingPrev) {
+                                                    ExpressiveLoadingIndicator(modifier = Modifier.size(16.dp))
+                                                } else {
+                                                    Icon(
+                                                        imageVector = if (isPreviewing) Icons.Rounded.Stop else Icons.Rounded.PlayArrow,
+                                                        contentDescription = "Preview",
+                                                        modifier = Modifier.size(16.dp),
+                                                    )
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            } else {
+                                val quickEdge = remember { TtsVoiceCatalog.edgeVoices.take(3) }
+                                val currentEdgeId = ttsPrefs?.edgeVoice
+                                quickEdge.forEach { voice ->
+                                    val selected = voice.id == currentEdgeId
+                                    val isPreviewing = playingPreviewVoiceId == voice.id
+                                    val isLoadingPrev = loadingPreviewVoiceId == voice.id
+                                    Surface(
+                                        onClick = { onSelectEdgeVoice(voice.id) },
+                                        shape = RoundedCornerShape(12.dp),
+                                        color = if (selected) {
+                                            MaterialTheme.colorScheme.primaryContainer
+                                        } else {
+                                            Color.Transparent
+                                        },
+                                    ) {
+                                        Row(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .padding(horizontal = 8.dp, vertical = 5.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.SpaceBetween,
+                                        ) {
+                                            Column(modifier = Modifier.weight(1f)) {
+                                                Text(
+                                                    text = voice.displayName,
+                                                    style = MaterialTheme.typography.labelMedium,
+                                                    fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis,
+                                                )
+                                                Text(
+                                                    text = voice.regionLabel,
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis,
+                                                )
+                                            }
+                                            IconButton(
+                                                onClick = { onToggleEdgePreview(voice) },
+                                                modifier = Modifier.size(28.dp),
+                                            ) {
+                                                if (isLoadingPrev) {
+                                                    ExpressiveLoadingIndicator(modifier = Modifier.size(16.dp))
+                                                } else {
+                                                    Icon(
+                                                        imageVector = if (isPreviewing) Icons.Rounded.Stop else Icons.Rounded.PlayArrow,
+                                                        contentDescription = "Preview",
+                                                        modifier = Modifier.size(16.dp),
+                                                    )
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+
+                            if (showDualVoiceToggle) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(top = 4.dp, start = 4.dp, end = 4.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.SpaceBetween,
                                 ) {
                                     Text(
-                                        text = shortLabel,
+                                        text = "2-Voice",
                                         style = MaterialTheme.typography.labelMedium,
-                                        fontWeight = FontWeight.SemiBold,
+                                        fontWeight = FontWeight.Medium,
+                                    )
+                                    Switch(
+                                        checked = dualVoiceEnabled,
+                                        onCheckedChange = { onToggleDualVoice() },
+                                        thumbContent = {
+                                            Icon(
+                                                imageVector = if (dualVoiceEnabled) Icons.Rounded.Check else Icons.Rounded.Close,
+                                                contentDescription = null,
+                                                modifier = Modifier.size(SwitchDefaults.IconSize),
+                                            )
+                                        },
                                     )
                                 }
                             }
                         }
                     }
                 }
+
+                // Card 4: All TTS Settings
                 Surface(
                     onClick = onOpenAllSettings,
-                    shape = RoundedCornerShape(14.dp),
-                    color = MaterialTheme.colorScheme.surfaceContainerHighest,
+                    shape = RoundedCornerShape(16.dp),
+                    color = MaterialTheme.colorScheme.surfaceContainerHigh,
                 ) {
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(horizontal = 12.dp, vertical = 7.dp),
+                            .padding(horizontal = 12.dp, vertical = 9.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.SpaceBetween,
                     ) {
@@ -2084,9 +2255,10 @@ private fun CircularTransportButton(
     contentDescription: String,
     enabled: Boolean,
     size: Dp,
+    modifier: Modifier = Modifier,
+    interactionSource: MutableInteractionSource = remember { MutableInteractionSource() },
     onClick: () -> Unit,
 ) {
-    val interactionSource = remember { MutableInteractionSource() }
     val pressed by interactionSource.collectIsPressedAsState()
     val scale by animateFloatAsState(
         targetValue = if (pressed && enabled) 0.88f else 1f,
@@ -2104,7 +2276,7 @@ private fun CircularTransportButton(
         contentColor = MaterialTheme.colorScheme.onSurface.copy(
             alpha = if (enabled) 1f else 0.4f,
         ),
-        modifier = Modifier
+        modifier = modifier
             .scale(scale)
             .size(size),
     ) {
@@ -2193,28 +2365,12 @@ private fun TtsSettingsCardContent(
     Column(
         modifier = Modifier.fillMaxWidth(),
     ) {
-        // Header row
+        // Header row (no back arrow — FloatingMenuCard handles drag/tap/back dismiss)
         Row(
             modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween,
         ) {
-            Surface(
-                onClick = onBack,
-                shape = CircleShape,
-                color = MaterialTheme.colorScheme.surfaceContainerHighest,
-                contentColor = MaterialTheme.colorScheme.onSurface,
-                modifier = Modifier.size(36.dp),
-            ) {
-                Box(contentAlignment = Alignment.Center) {
-                    Icon(
-                        imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
-                        contentDescription = stringResource(R.string.close),
-                        modifier = Modifier.size(18.dp),
-                    )
-                }
-            }
-
             Text(
                 text = stringResource(R.string.tts_settings_title),
                 style = MaterialTheme.typography.titleMedium,
@@ -2227,234 +2383,6 @@ private fun TtsSettingsCardContent(
                 state = activeChapterOfflineState,
                 onClick = onDownloadChapterClick,
             )
-        }
-
-        Spacer(modifier = Modifier.height(10.dp))
-
-        // Compact borderless shape-morphing Engine / Voice quick-switch strip
-        val engineEntries = listOf(
-            TTSEngineType.GEMINI to "Gemini",
-            TTSEngineType.EDGE_TTS to "Edge",
-            TTSEngineType.OFFLINE_NEURAL_AI to "Offline AI",
-            TTSEngineType.SYSTEM to "System",
-        )
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
-        ) {
-            engineEntries.forEach { (engine, label) ->
-                val selected = activeEngine == engine
-                val cornerRadius by animateDpAsState(
-                    targetValue = if (selected) 12.dp else 20.dp,
-                    animationSpec = M3Motion.spatialFast(),
-                    label = "engineMorph",
-                )
-                Surface(
-                    onClick = { onEngineSelect(engine) },
-                    shape = RoundedCornerShape(cornerRadius),
-                    color = if (selected) {
-                        MaterialTheme.colorScheme.primary
-                    } else {
-                        MaterialTheme.colorScheme.surfaceContainerHighest
-                    },
-                    contentColor = if (selected) {
-                        MaterialTheme.colorScheme.onPrimary
-                    } else {
-                        MaterialTheme.colorScheme.onSurfaceVariant
-                    },
-                    modifier = Modifier.weight(1f),
-                ) {
-                    Box(
-                        modifier = Modifier.padding(horizontal = 4.dp, vertical = 9.dp),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Text(
-                            text = label,
-                            style = MaterialTheme.typography.labelSmall,
-                            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
-                            maxLines = 1,
-                            softWrap = false,
-                        )
-                    }
-                }
-            }
-        }
-
-        if (activeEngine == TTSEngineType.GEMINI) {
-            Spacer(modifier = Modifier.height(8.dp))
-            val selectedModel = ttsPrefs?.geminiModel ?: TtsPreferences.DEFAULT_GEMINI_MODEL
-            val liveModel = if (ttsState.ttsPlayerStatus != TtsPlaybackStatus.IDLE && ttsState.activeGeminiModel.isNotBlank()) {
-                ttsState.activeGeminiModel
-            } else {
-                selectedModel
-            }
-            val modelEntries = listOf(
-                GeminiTtsClient.MODEL_FLASH_LITE to "Flash-Lite",
-                GeminiTtsClient.MODEL_FLASH to "Flash",
-            )
-            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Text(
-                        text = stringResource(R.string.tts_gemini_model_label),
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                    Text(
-                        text = "Live: ${GeminiTtsClient.shortModelLabel(liveModel)}",
-                        style = MaterialTheme.typography.labelSmall,
-                        fontWeight = FontWeight.SemiBold,
-                        color = MaterialTheme.colorScheme.primary,
-                    )
-                }
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    modelEntries.forEach { (modelId, label) ->
-                        val cap = geminiModelCapacity[modelId]
-                        val dotColor = when {
-                            cap == null -> MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.4f)
-                            cap.readyKeyCount > 0 -> Color(0xFF2E7D32)
-                            cap.isCooling -> Color(0xFFF57C00)
-                            else -> MaterialTheme.colorScheme.error
-                        }
-                        val isSelectedModel = selectedModel == modelId || liveModel == modelId
-                        val modelCorner by animateDpAsState(
-                            targetValue = if (isSelectedModel) 12.dp else 20.dp,
-                            animationSpec = M3Motion.spatialFast(),
-                            label = "geminiModelMorph",
-                        )
-                        Surface(
-                            onClick = { onGeminiModelSelect(modelId) },
-                            shape = RoundedCornerShape(modelCorner),
-                            color = if (isSelectedModel) {
-                                MaterialTheme.colorScheme.primaryContainer
-                            } else {
-                                MaterialTheme.colorScheme.surfaceContainerHighest
-                            },
-                            contentColor = if (isSelectedModel) {
-                                MaterialTheme.colorScheme.onPrimaryContainer
-                            } else {
-                                MaterialTheme.colorScheme.onSurfaceVariant
-                            },
-                            modifier = Modifier.weight(1f),
-                        ) {
-                            Row(
-                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 9.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterHorizontally),
-                            ) {
-                                Box(
-                                    modifier = Modifier
-                                        .size(7.dp)
-                                        .background(dotColor, CircleShape),
-                                )
-                                Text(
-                                    text = label,
-                                    style = MaterialTheme.typography.labelSmall,
-                                    fontWeight = if (isSelectedModel) FontWeight.SemiBold else FontWeight.Medium,
-                                    maxLines = 1,
-                                    softWrap = false,
-                                )
-                            }
-                        }
-                    }
-                }
-            }
-        } else if (activeEngine == TTSEngineType.OFFLINE_NEURAL_AI) {
-            Spacer(modifier = Modifier.height(6.dp))
-            Surface(
-                onClick = onOpenOfflineModels,
-                shape = RoundedCornerShape(12.dp),
-                color = MaterialTheme.colorScheme.tertiaryContainer.copy(alpha = 0.55f),
-                modifier = Modifier.fillMaxWidth(),
-            ) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 12.dp, vertical = 7.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                ) {
-                    Text(
-                        text = stringResource(R.string.tts_manage_offline_models),
-                        style = MaterialTheme.typography.labelMedium,
-                        color = MaterialTheme.colorScheme.onTertiaryContainer,
-                        fontWeight = FontWeight.Medium,
-                    )
-                    Icon(
-                        imageVector = Icons.Rounded.ChevronRight,
-                        contentDescription = null,
-                        tint = MaterialTheme.colorScheme.onTertiaryContainer,
-                        modifier = Modifier.size(16.dp),
-                    )
-                }
-            }
-        }
-
-        Spacer(modifier = Modifier.height(8.dp))
-
-        // Compact active Voice / Language quick-switch pill
-        val voiceTitle = when (activeEngine) {
-            TTSEngineType.GEMINI -> TtsVoiceCatalog.findGeminiVoice(ttsPrefs?.geminiVoice).displayName
-            TTSEngineType.EDGE_TTS -> TtsVoiceCatalog.findEdgeVoice(ttsPrefs?.edgeVoice).displayName
-            TTSEngineType.OFFLINE_NEURAL_AI -> ttsPrefs?.selectedTTSModel?.takeIf { it.isNotBlank() }
-                ?: stringResource(R.string.tts_no_offline_model_selected)
-            else -> language?.displayName ?: stringResource(R.string.tts_engine_system)
-        }
-        val voiceSubtitle = when (activeEngine) {
-            TTSEngineType.GEMINI -> TtsVoiceCatalog.findGeminiVoice(ttsPrefs?.geminiVoice).styleHint
-            TTSEngineType.EDGE_TTS -> TtsVoiceCatalog.findEdgeVoice(ttsPrefs?.edgeVoice).regionLabel
-            TTSEngineType.OFFLINE_NEURAL_AI -> "Speaker ${(ttsPrefs?.selectedSpeaker ?: 0) + 1} · On-Device"
-            else -> stringResource(R.string.language)
-        }
-        Surface(
-            onClick = {
-                if (activeEngine != TTSEngineType.SYSTEM) {
-                    onOpenVoicePicker()
-                } else {
-                    onOpenLanguagePicker()
-                }
-            },
-            shape = RoundedCornerShape(14.dp),
-            color = MaterialTheme.colorScheme.surfaceContainerHigh,
-            modifier = Modifier.fillMaxWidth(),
-        ) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 12.dp, vertical = 8.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
-            ) {
-                Icon(
-                    imageVector = if (activeEngine == TTSEngineType.SYSTEM || activeEngine == TTSEngineType.OFFLINE_NEURAL_AI) {
-                        Icons.Rounded.Language
-                    } else {
-                        Icons.Rounded.RecordVoiceOver
-                    },
-                    contentDescription = null,
-                    tint = MaterialTheme.colorScheme.primary,
-                    modifier = Modifier.size(18.dp),
-                )
-                Text(
-                    text = "$voiceTitle · $voiceSubtitle",
-                    style = MaterialTheme.typography.labelLarge,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f),
-                )
-                Icon(
-                    imageVector = Icons.Rounded.ChevronRight,
-                    contentDescription = null,
-                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.size(18.dp),
-                )
-            }
         }
 
         Spacer(modifier = Modifier.height(10.dp))
@@ -2593,6 +2521,14 @@ private fun TtsSettingsCardContent(
                 Switch(
                     checked = ttsPrefs?.autoScrollWithNarration ?: true,
                     onCheckedChange = onAutoScrollChange,
+                    thumbContent = {
+                        val isOn = ttsPrefs?.autoScrollWithNarration ?: true
+                        Icon(
+                            imageVector = if (isOn) Icons.Rounded.Check else Icons.Rounded.Close,
+                            contentDescription = null,
+                            modifier = Modifier.size(SwitchDefaults.IconSize),
+                        )
+                    },
                 )
             }
 
@@ -2617,6 +2553,13 @@ private fun TtsSettingsCardContent(
                 Switch(
                     checked = autoMinimizeFixedPages,
                     onCheckedChange = onAutoMinimizeFixedPagesChanged,
+                    thumbContent = {
+                        Icon(
+                            imageVector = if (autoMinimizeFixedPages) Icons.Rounded.Check else Icons.Rounded.Close,
+                            contentDescription = null,
+                            modifier = Modifier.size(SwitchDefaults.IconSize),
+                        )
+                    },
                 )
             }
 

@@ -112,6 +112,21 @@ private fun resolveVerifiedGmsCertificates(context: Context): List<List<ByteArra
     }
 }
 
+private fun readCachedGoogleSansFiles(context: Context): Map<Int, File> {
+    val systemFiles = resolveSystemGoogleSansFiles()
+    if (systemFiles.isNotEmpty()) return systemFiles
+    val cacheDir = File(context.filesDir, "ui_fonts")
+    if (!cacheDir.exists()) return emptyMap()
+    val cachedMap = HashMap<Int, File>()
+    for ((_, weightInt) in targetFontWeights) {
+        val f = File(cacheDir, "google_sans_flex_$weightInt.ttf")
+        if (f.exists() && f.length() > 1024L) {
+            cachedMap[weightInt] = f
+        }
+    }
+    return cachedMap
+}
+
 private fun loadOrFetchGmsGoogleSansFlex(context: Context): Map<Int, File> {
     val systemFiles = resolveSystemGoogleSansFiles()
     if (systemFiles.isNotEmpty()) return systemFiles
@@ -131,22 +146,29 @@ private fun loadOrFetchGmsGoogleSansFlex(context: Context): Map<Int, File> {
     for ((_, weightInt) in targetFontWeights) {
         if (cachedMap.containsKey(weightInt)) continue
         try {
-            val request = FontRequest(
-                "com.google.android.gms.fonts",
-                "com.google.android.gms",
+            val queries = listOf(
                 "name=Google Sans Flex&weight=$weightInt",
-                verifiedCerts,
+                "name=Google Sans&weight=$weightInt",
             )
-            val result = FontsContractCompat.fetchFonts(context, null, request)
-            if (result.statusCode == FontsContractCompat.FontFamilyResult.STATUS_OK) {
-                val fontInfo = result.fonts.firstOrNull { !it.isItalic } ?: result.fonts.firstOrNull()
-                if (fontInfo != null) {
-                    val outFile = File(cacheDir, "google_sans_flex_$weightInt.ttf")
-                    context.contentResolver.openInputStream(fontInfo.uri)?.use { input ->
-                        outFile.outputStream().use { output -> input.copyTo(output) }
-                    }
-                    if (outFile.exists() && outFile.length() > 1024L) {
-                        cachedMap[weightInt] = outFile
+            for (query in queries) {
+                val request = FontRequest(
+                    "com.google.android.gms.fonts",
+                    "com.google.android.gms",
+                    query,
+                    verifiedCerts,
+                )
+                val result = FontsContractCompat.fetchFonts(context, null, request)
+                if (result.statusCode == FontsContractCompat.FontFamilyResult.STATUS_OK) {
+                    val fontInfo = result.fonts.firstOrNull { !it.isItalic } ?: result.fonts.firstOrNull()
+                    if (fontInfo != null) {
+                        val outFile = File(cacheDir, "google_sans_flex_$weightInt.ttf")
+                        context.contentResolver.openInputStream(fontInfo.uri)?.use { input ->
+                            outFile.outputStream().use { output -> input.copyTo(output) }
+                        }
+                        if (outFile.exists() && outFile.length() > 1024L) {
+                            cachedMap[weightInt] = outFile
+                            break
+                        }
                     }
                 }
             }
@@ -170,12 +192,14 @@ private fun buildGoogleSansFlexFontFamily(fontFiles: Map<Int, File>): FontFamily
                         style = FontStyle.Normal,
                         variationSettings = FontVariation.Settings(
                             FontVariation.weight(weightInt),
+                            FontVariation.Setting("ROND", 100f),
                         ),
                     )
                 )
             }
             add(Font(familyName = DeviceFontFamilyName("google-sans-flex"), weight = weight))
             add(Font(familyName = DeviceFontFamilyName("google-sans"), weight = weight))
+            add(Font(familyName = DeviceFontFamilyName("sans-serif-rounded"), weight = weight))
             add(Font(familyName = DeviceFontFamilyName("sans-serif"), weight = weight))
         }
     }
@@ -297,14 +321,16 @@ fun rememberUiTypography(useGoogleSansFlex: Boolean): Typography {
     if (!useGoogleSansFlex) return Typography
 
     val context = LocalContext.current
-    var fontFiles by remember { mutableStateOf<Map<Int, File>>(emptyMap()) }
+    var fontFiles by remember(context) { mutableStateOf(readCachedGoogleSansFiles(context)) }
 
     LaunchedEffect(context) {
-        val loaded = withContext(Dispatchers.IO) {
-            loadOrFetchGmsGoogleSansFlex(context)
-        }
-        if (loaded.isNotEmpty()) {
-            fontFiles = loaded
+        if (fontFiles.size < targetFontWeights.size) {
+            val loaded = withContext(Dispatchers.IO) {
+                loadOrFetchGmsGoogleSansFlex(context)
+            }
+            if (loaded.isNotEmpty()) {
+                fontFiles = loaded
+            }
         }
     }
 

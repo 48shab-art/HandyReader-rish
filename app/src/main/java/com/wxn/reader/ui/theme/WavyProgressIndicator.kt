@@ -196,56 +196,65 @@ internal fun DrawScope.drawWavySliderTracks(
     val centerY = size.height / 2f
     val halfStroke = strokeWidthPx / 2f
 
-    // Layer 1 & 2 (YouTube-style): muted uncached base track + soft grey cached/downloaded layer
+    val gapStart = (thumbCenterX - thumbGapPx).coerceIn(0f, width)
+    val gapEnd = (thumbCenterX + thumbGapPx).coerceIn(0f, width)
+
+    fun drawSplitPill(left: Float, right: Float, color: Color) {
+        if (right <= left) return
+        if (right <= gapStart || left >= gapEnd) {
+            if (right - left > 1.5f) {
+                drawPillSegment(
+                    left = left,
+                    right = right,
+                    centerY = centerY,
+                    heightPx = inactiveTrackHeightPx,
+                    color = color,
+                )
+            }
+        } else {
+            if (gapStart - left > 1.5f) {
+                drawPillSegment(
+                    left = left,
+                    right = gapStart,
+                    centerY = centerY,
+                    heightPx = inactiveTrackHeightPx,
+                    color = color,
+                )
+            }
+            if (right - gapEnd > 1.5f) {
+                drawPillSegment(
+                    left = gapEnd,
+                    right = right,
+                    centerY = centerY,
+                    heightPx = inactiveTrackHeightPx,
+                    color = color,
+                )
+            }
+        }
+    }
+
+    // Layer 1: neutral unfilled track (only outside the active track and thumb cutout gap)
+    if (!isRtl) {
+        drawSplitPill(gapEnd, width, trackColor)
+    } else {
+        drawSplitPill(0f, gapStart, trackColor)
+    }
+
+    // Layer 2 (YouTube-style): brighter neutral grey cached/downloaded spans with thumb cutout gap
     if (bufferedRanges.isNotEmpty() && bufferedTrackColor != Color.Unspecified) {
-        drawPillSegment(
-            left = 0f,
-            right = width,
-            centerY = centerY,
-            heightPx = inactiveTrackHeightPx,
-            color = trackColor,
-        )
         for (range in bufferedRanges) {
             val s = range.start.coerceIn(0f, 1f)
             val e = range.endInclusive.coerceIn(s, 1f)
             if (e - s <= 0.002f) continue
             val segLeft = if (isRtl) width * (1f - e) else width * s
             val segRight = if (isRtl) width * (1f - s) else width * e
-            drawPillSegment(
-                left = segLeft,
-                right = segRight,
-                centerY = centerY,
-                heightPx = inactiveTrackHeightPx,
-                color = bufferedTrackColor,
-            )
-        }
-    } else if (!isRtl) {
-        val inactiveStart = (thumbCenterX + thumbGapPx).coerceAtMost(width)
-        if (width - inactiveStart > 2f) {
-            drawPillSegment(
-                left = inactiveStart,
-                right = width,
-                centerY = centerY,
-                heightPx = inactiveTrackHeightPx,
-                color = trackColor,
-            )
-        }
-    } else {
-        val inactiveEnd = (thumbCenterX - thumbGapPx).coerceAtLeast(0f)
-        if (inactiveEnd > 2f) {
-            drawPillSegment(
-                left = 0f,
-                right = inactiveEnd,
-                centerY = centerY,
-                heightPx = inactiveTrackHeightPx,
-                color = trackColor,
-            )
+            drawSplitPill(segLeft, segRight, bufferedTrackColor)
         }
     }
 
     // Stop dot at the end of the track (M3 Expressive slider anchor)
     val stopDotX = if (isRtl) halfStroke else (width - halfStroke).coerceAtLeast(halfStroke)
-    if ((!isRtl && stopDotX > thumbCenterX + thumbGapPx) || (isRtl && stopDotX < thumbCenterX - thumbGapPx)) {
+    if ((!isRtl && stopDotX > gapEnd) || (isRtl && stopDotX < gapStart)) {
         drawCircle(
             color = activeColor.copy(alpha = 0.55f),
             radius = (inactiveTrackHeightPx * 0.36f).coerceIn(2f, 4f),

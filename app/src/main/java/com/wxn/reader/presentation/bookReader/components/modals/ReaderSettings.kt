@@ -29,6 +29,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.rounded.Check
+import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalButton
@@ -91,7 +92,7 @@ fun ReaderSettings(
         bottomClearance = bottomClearance,
         topClearance = 76.dp,
         compactHeightFraction = 0.40f,
-        maxHeightFraction = 0.68f,
+        maxHeightFraction = 0.75f,
         header = {
             Box(
                 modifier = Modifier
@@ -256,59 +257,73 @@ fun ReaderSettings(
 
                     // v5：双列开启时 scroll=6（连续滚动）置灰——两者语义互斥
                     val isDualCol = readerPreferences.columns == 2
-                    FlowRow(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                        listOf(
-                            0 to stringResource(R.string.no_page_trans_anim),
-                            1 to stringResource(R.string.page_trans_anim_cover_horizontal),
-                            2 to stringResource(R.string.page_trans_anim_slide_horizontal),
-                            3 to stringResource(R.string.page_trans_anim_simulation),
-                            4 to stringResource(R.string.page_trans_anim_cover_vertical),
-                            5 to stringResource(R.string.page_trans_anim_slide_vertical),
-                            6 to stringResource(R.string.page_trans_anim_scroll),
-                        ) .forEach {  (id, label) ->
+                    val scrollOptions = listOf(
+                        0 to stringResource(R.string.no_page_trans_anim),
+                        1 to stringResource(R.string.page_trans_anim_cover_horizontal),
+                        2 to stringResource(R.string.page_trans_anim_slide_horizontal),
+                        3 to stringResource(R.string.page_trans_anim_simulation),
+                        4 to stringResource(R.string.page_trans_anim_cover_vertical),
+                        5 to stringResource(R.string.page_trans_anim_slide_vertical),
+                        6 to stringResource(R.string.page_trans_anim_scroll),
+                    )
+                    Column(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalArrangement = Arrangement.spacedBy(2.dp),
+                    ) {
+                        scrollOptions.forEachIndexed { index, (id, rawLabel) ->
                             val isDisabled = (id == 6 && isDualCol)
                             val isSelected = readerPreferences.scroll == id
-                            val chipCorner by animateDpAsState(
-                                targetValue = if (isSelected) 12.dp else 50.dp,
-                                animationSpec = spring(
-                                    dampingRatio = 0.78f,
-                                    stiffness = Spring.StiffnessMediumLow,
-                                ),
-                                label = "scrollChipCorner",
-                            )
+                            val displayLabel = remember(rawLabel) {
+                                rawLabel.trim().split(Regex("\\s+")).joinToString(" ") { word ->
+                                    word.replaceFirstChar { ch ->
+                                        if (ch.isLowerCase()) ch.titlecase() else ch.toString()
+                                    }
+                                }
+                            }
+                            val topCorner = if (index == 0) 16.dp else 4.dp
+                            val bottomCorner = if (index == scrollOptions.lastIndex) 16.dp else 4.dp
                             Surface(
                                 onClick = { viewModel.updateScrollType(scrollType = id) },
                                 enabled = !isDisabled,
-                                shape = RoundedCornerShape(chipCorner),
+                                modifier = Modifier.fillMaxWidth(),
+                                shape = RoundedCornerShape(
+                                    topStart = topCorner,
+                                    topEnd = topCorner,
+                                    bottomStart = bottomCorner,
+                                    bottomEnd = bottomCorner,
+                                ),
                                 color = when {
-                                    isDisabled -> MaterialTheme.colorScheme.onSurface.copy(alpha = 0.12f)
-                                    isSelected -> MaterialTheme.colorScheme.primary
+                                    isDisabled -> MaterialTheme.colorScheme.onSurface.copy(alpha = 0.08f)
+                                    isSelected -> MaterialTheme.colorScheme.primaryContainer
                                     else -> MaterialTheme.colorScheme.surfaceContainerHigh
                                 },
                                 contentColor = when {
                                     isDisabled -> MaterialTheme.colorScheme.onSurface.copy(alpha = 0.38f)
-                                    isSelected -> MaterialTheme.colorScheme.onPrimary
+                                    isSelected -> MaterialTheme.colorScheme.onPrimaryContainer
                                     else -> MaterialTheme.colorScheme.onSurface
                                 },
                             ) {
                                 Row(
-                                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 9.dp),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 16.dp, vertical = 12.dp),
                                     verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
                                 ) {
+                                    Text(
+                                        text = displayLabel,
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Medium,
+                                        maxLines = 1,
+                                    )
                                     if (isSelected) {
                                         Icon(
                                             imageVector = Icons.Rounded.Check,
                                             contentDescription = null,
-                                            modifier = Modifier.size(15.dp),
+                                            tint = MaterialTheme.colorScheme.primary,
+                                            modifier = Modifier.size(18.dp),
                                         )
                                     }
-                                    Text(
-                                        text = label,
-                                        style = MaterialTheme.typography.bodySmall,
-                                        fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Medium,
-                                        maxLines = 1,
-                                    )
                                 }
                             }
                         }
@@ -685,7 +700,14 @@ fun SettingsSwitch(
         Switch(
             checked = checked,
             onCheckedChange = onCheckedChange,
-            enabled = enabled
+            enabled = enabled,
+            thumbContent = {
+                Icon(
+                    imageVector = if (checked) Icons.Rounded.Check else Icons.Rounded.Close,
+                    contentDescription = null,
+                    modifier = Modifier.size(androidx.compose.material3.SwitchDefaults.IconSize),
+                )
+            },
         )
     }
     Spacer(modifier = Modifier.height(4.dp))

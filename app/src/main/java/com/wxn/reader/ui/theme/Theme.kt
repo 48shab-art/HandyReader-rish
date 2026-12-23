@@ -10,8 +10,14 @@ import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.ui.unit.dp
 import androidx.compose.material3.ColorScheme
-import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
+import androidx.compose.material3.MaterialExpressiveTheme
+import androidx.compose.material3.MotionScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
@@ -72,6 +78,7 @@ fun SystemBarContrastEffect(isDarkTheme: Boolean = LocalIsDarkTheme.current) {
     }
 }
 
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
 fun ReadTheme(
     viewModel: AppThemeViewModel = hiltViewModel(),
@@ -81,6 +88,14 @@ fun ReadTheme(
     val expressiveExtras by viewModel.expressiveExtras.collectAsStateWithLifecycle()
     val view = LocalView.current
     val activity = LocalActivity.current
+
+    val context = LocalContext.current
+    SideEffect {
+        com.wxn.reader.data.source.local.UiLabPreferences.init(context)
+    }
+    val uiLabState by com.wxn.reader.data.source.local.UiLabPreferences.state.collectAsStateWithLifecycle()
+    val coldStartMs by com.wxn.reader.data.source.local.UiLabPreferences.coldStartMs.collectAsStateWithLifecycle()
+    val bookOpenMs by com.wxn.reader.data.source.local.UiLabPreferences.bookOpenMs.collectAsStateWithLifecycle()
 
     if (themePreferences != null) {
         val prefs = themePreferences!!
@@ -92,13 +107,17 @@ fun ReadTheme(
             AppTheme.DARK -> true
         }
         val isAmoledActive = darkTheme && prefs.amoledBlack
-        val coverSeedColor = if (prefs.coverArtSeedEnabled) {
+        val coverSeedEnabledEffective = if (com.wxn.reader.BuildConfig.DEBUG && uiLabState.unlocked) {
+            uiLabState.coverSeedMode == com.wxn.reader.data.source.local.CoverSeedModePref.WHOLE_APP
+        } else {
+            prefs.coverArtSeedEnabled
+        }
+        val coverSeedColor = if (coverSeedEnabledEffective) {
             expressiveExtras.coverArtSeedArgb?.let { Color(it) }
         } else {
             null
         }
 
-        val context = LocalContext.current
         val targetScheme = remember(
             option,
             darkTheme,
@@ -114,8 +133,10 @@ fun ReadTheme(
                 isAmoled = isAmoledActive,
                 customSeedColor = coverSeedColor,
             )
+            // On Android 16+ (API 36+) in Auto mode, respect the native OS expressive dynamic palette
+            // without forcing a +100deg HSV hue shift. Only apply dual-accent boost on Android 12–15.
             if (option == ColorSchemeOption.DYNAMIC &&
-                Build.VERSION.SDK_INT >= 36 &&
+                Build.VERSION.SDK_INT < 36 &&
                 prefs.paletteStyle == com.wxn.reader.data.model.DynamicPaletteStyle.AUTO &&
                 coverSeedColor == null
             ) {
@@ -178,11 +199,34 @@ fun ReadTheme(
             LocalIsDarkTheme provides darkTheme,
             LocalAmoledBlack provides isAmoledActive,
         ) {
-            MaterialTheme(
+            MaterialExpressiveTheme(
                 colorScheme = animatedScheme,
+                motionScheme = MotionScheme.expressive(),
                 typography = uiTypography,
-                content = content,
-            )
+            ) {
+                androidx.compose.foundation.layout.Box(
+                    modifier = androidx.compose.ui.Modifier.fillMaxSize(),
+                ) {
+                    content()
+                    if (com.wxn.reader.BuildConfig.DEBUG && uiLabState.debugTimingHud) {
+                        androidx.compose.material3.Surface(
+                            shape = androidx.compose.foundation.shape.CircleShape,
+                            color = androidx.compose.material3.MaterialTheme.colorScheme.inverseSurface.copy(alpha = 0.88f),
+                            contentColor = androidx.compose.material3.MaterialTheme.colorScheme.inverseOnSurface,
+                            modifier = androidx.compose.ui.Modifier
+                                .align(androidx.compose.ui.Alignment.TopEnd)
+                                .statusBarsPadding()
+                                .padding(top = 8.dp, end = 12.dp),
+                        ) {
+                            androidx.compose.material3.Text(
+                                text = "Start ${coldStartMs}ms · Open ${bookOpenMs}ms",
+                                style = androidx.compose.material3.MaterialTheme.typography.labelSmall,
+                                modifier = androidx.compose.ui.Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                            )
+                        }
+                    }
+                }
+            }
         }
     }
 }

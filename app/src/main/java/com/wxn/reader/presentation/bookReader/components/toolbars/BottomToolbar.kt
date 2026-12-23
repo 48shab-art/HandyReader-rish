@@ -386,34 +386,6 @@ fun BottomToolbar(
             }
         }
     }
-
-    if (translateState.isSheetVisible) {
-        val navBarBottom = WindowInsets.navigationBarsIgnoringVisibility
-            .asPaddingValues()
-            .calculateBottomPadding()
-        ReaderTranslateBottomSheet(
-            targetLang = translateState.targetLang,
-            engine = translateState.engine,
-            displayMode = translateState.displayMode,
-            hasGeminiKeys = viewModel.hasGeminiKeysForTranslation(),
-            skipFootnotesInAudio = translateState.skipFootnotesInAudio,
-            isTranslating = translateState.isTranslating,
-            isCached = translateState.cachedTranslation != null,
-            statusMessage = translateState.statusMessage,
-            errorMessage = translateState.errorMessage,
-            showFootnoteToggle = true,
-            bottomClearance = if (showToolbar) navBarBottom + 86.dp else navBarBottom + 16.dp,
-            bilingualAudioMode = translateState.bilingualAudioMode,
-            onTargetLangSelected = { viewModel.setChapterTranslateTargetLang(it) },
-            onEngineSelected = { viewModel.setChapterTranslateEngine(it) },
-            onDisplayModeSelected = { viewModel.setChapterTranslateDisplayMode(it) },
-            onBilingualAudioModeSelected = { viewModel.setBilingualAudioMode(it) },
-            onSkipFootnotesChanged = { viewModel.setSkipFootnotesInAudio(it) },
-            onTranslateClick = { forceRefresh -> viewModel.translateCurrentChapter(forceRefresh) },
-            onListenClick = { viewModel.toggleTranslatedAudioListen() },
-            onDismiss = { viewModel.dismissChapterTranslateSheet() },
-        )
-    }
 }
 
 @Composable

@@ -66,6 +66,7 @@ fun HomeOverviewPanel(
         } else {
             LazyColumn(
                 modifier = Modifier.fillMaxSize(),
+                flingBehavior = com.wxn.reader.navigation.rememberConfiguredFlingBehavior(),
                 contentPadding = PaddingValues(
                     start = contentPadding.calculateStartPadding(layoutDirection),
                     top = headerTop + 16.dp,

@@ -1,6 +1,7 @@
 package com.wxn.reader.presentation.sharedComponents
 
-import androidx.activity.compose.BackHandler
+import androidx.activity.compose.PredictiveBackHandler
+import kotlinx.coroutines.CancellationException
 import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.Spring
@@ -42,6 +43,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.graphicsLayer
@@ -54,6 +56,7 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.Velocity
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.zIndex
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
 
@@ -87,11 +90,19 @@ fun FloatingMenuCard(
     val dragOffsetAnim = remember { Animatable(0f) }
     val coroutineScope = rememberCoroutineScope()
 
-    BackHandler(enabled = visible) {
-        if (isExpanded) {
-            isExpanded = false
-        } else {
-            onDismiss()
+    PredictiveBackHandler(enabled = visible) { progressFlow ->
+        try {
+            progressFlow.collect { backEvent ->
+                dragOffsetAnim.snapTo(backEvent.progress * 96f)
+            }
+            dragOffsetAnim.snapTo(0f)
+            if (isExpanded) {
+                isExpanded = false
+            } else {
+                onDismiss()
+            }
+        } catch (_: CancellationException) {
+            dragOffsetAnim.animateTo(0f)
         }
     }
 
@@ -143,7 +154,17 @@ fun FloatingMenuCard(
         .calculateTopPadding()
     val availableHeight = (screenHeightDp - topSafeInset - topClearance - bottomClearance)
         .coerceAtLeast(220.dp)
-    val targetFraction = if (isExpanded) maxHeightFraction else compactHeightFraction.coerceAtMost(maxHeightFraction)
+    val baseCompactFraction = compactHeightFraction.coerceAtMost(maxHeightFraction)
+    val dragExpandPx = with(density) { 110.dp.toPx() }
+    val dragFractionBoost = if (!isExpanded && dragOffsetAnim.value < 0f) {
+        ((-dragOffsetAnim.value) / dragExpandPx).coerceIn(0f, 1f) * (maxHeightFraction - baseCompactFraction)
+    } else if (isExpanded && dragOffsetAnim.value > 0f) {
+        -((dragOffsetAnim.value / dragExpandPx).coerceIn(0f, 1f) * (maxHeightFraction - baseCompactFraction))
+    } else {
+        0f
+    }
+    val targetFraction = (if (isExpanded) maxHeightFraction else baseCompactFraction + dragFractionBoost)
+        .coerceIn(baseCompactFraction, maxHeightFraction)
     val animatedHeightFraction by animateFloatAsState(
         targetValue = targetFraction,
         animationSpec = spring(
@@ -154,7 +175,7 @@ fun FloatingMenuCard(
     )
     val maxCardHeight = minOf(screenHeightDp * animatedHeightFraction, availableHeight)
 
-    val liftDistancePx = with(density) { 12.dp.toPx() }
+    val liftDistancePx = with(density) { 24.dp.toPx() }
     val expandThresholdPx = with(density) { 28.dp.toPx() }
     val collapseThresholdPx = with(density) { 36.dp.toPx() }
     val dismissThresholdPx = with(density) { 64.dp.toPx() }
@@ -258,7 +279,7 @@ fun FloatingMenuCard(
                         alpha = (clampedP / 0.35f).coerceIn(0f, 1f)
                         scaleX = 0.88f + 0.12f * clampedP
                         scaleY = 0.80f + 0.20f * p.coerceAtLeast(0f)
-                        translationY = (1f - clampedP) * liftDistancePx + dragOffsetAnim.value * clampedP
+                    translationY = (1f - clampedP) * liftDistancePx + dragOffsetAnim.value.coerceAtLeast(0f) * clampedP
                     }
                     .pointerInput(Unit) {
                         detectTapGestures { }
@@ -272,12 +293,13 @@ fun FloatingMenuCard(
                                 dampingRatio = Spring.DampingRatioNoBouncy,
                                 stiffness = Spring.StiffnessMedium,
                             ),
-                        )
-                        .padding(bottom = 16.dp),
+                        ),
                 ) {
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
+                            .zIndex(1f)
+                            .background(MaterialTheme.colorScheme.surfaceContainerLow)
                             .pointerInput(Unit) {
                                 detectVerticalDragGestures(
                                     onDragEnd = {
@@ -315,7 +337,7 @@ fun FloatingMenuCard(
                                         }
                                     },
                                     onVerticalDrag = { change, dragAmount ->
-                                        val minOffset = if (isExpanded) 0f else -expandThresholdPx * 1.4f
+                                        val minOffset = if (isExpanded) 0f else -dragExpandPx
                                         val next = (dragOffsetAnim.value + dragAmount).coerceAtLeast(minOffset)
                                         change.consume()
                                         coroutineScope.launch {
@@ -340,8 +362,18 @@ fun FloatingMenuCard(
                         header?.invoke(this)
                     }
 
-                    CompositionLocalProvider(LocalFloatingMenuExpanded provides isExpanded) {
-                        content()
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .weight(1f, fill = false)
+                            .clipToBounds()
+                            .padding(bottom = 16.dp),
+                    ) {
+                        Column(modifier = Modifier.fillMaxWidth()) {
+                            CompositionLocalProvider(LocalFloatingMenuExpanded provides isExpanded) {
+                                content()
+                            }
+                        }
                     }
                 }
             }

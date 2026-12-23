@@ -21,26 +21,20 @@ object BookOpenMemoryCache {
         val layoutHeight: Int,
     )
 
-    private const val MAX_BOOKS = 3
+    private const val MAX_BOOKS = 5
     private val cache = LruCache<Long, WarmBookEntry>(MAX_BOOKS)
 
     @Synchronized
     fun get(
         bookId: Long,
         expectedFilePath: String?,
-        styleVersion: Int,
-        layoutWidth: Int,
-        layoutHeight: Int,
+        @Suppress("UNUSED_PARAMETER") styleVersion: Int,
+        @Suppress("UNUSED_PARAMETER") layoutWidth: Int,
+        @Suppress("UNUSED_PARAMETER") layoutHeight: Int,
     ): WarmBookEntry? {
         if (bookId <= 0L) return null
         val entry = cache.get(bookId) ?: return null
         if (!expectedFilePath.isNullOrBlank() && entry.book.filePath != expectedFilePath) {
-            return null
-        }
-        if (entry.styleVersion != styleVersion) return null
-        if (layoutWidth > 0 && layoutHeight > 0 &&
-            (entry.layoutWidth != layoutWidth || entry.layoutHeight != layoutHeight)
-        ) {
             return null
         }
         if (entry.chapters.isEmpty() || entry.activeTextChapter.pages.isEmpty()) {

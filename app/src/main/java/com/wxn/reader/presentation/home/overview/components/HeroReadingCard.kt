@@ -37,6 +37,7 @@ import com.wxn.reader.R
 import com.wxn.reader.data.dto.FileType
 import com.wxn.reader.data.dto.FileType.Companion.stringToFileType
 import com.wxn.reader.data.dto.ReadingStatus
+import com.wxn.reader.navigation.sharedBookCoverBounds
 import com.wxn.reader.presentation.sharedComponents.BookCover
 import com.wxn.reader.presentation.statistics.components.formatReadingTimeShort
 import com.wxn.reader.ui.theme.WavyLinearProgressIndicator
@@ -127,7 +128,8 @@ private fun HeroContent(book: Book, onOpenBook: (Book) -> Unit) {
             isAudiobook = stringToFileType(book.fileType) == FileType.AUDIOBOOK,
             modifier = Modifier
                 .width(100.dp)
-                .height(150.dp),
+                .height(150.dp)
+                .sharedBookCoverBounds(book.id),
             bookSource = book.source,
             shape = RoundedCornerShape(16.dp),
             showText = true,

@@ -38,6 +38,7 @@ import androidx.compose.material.icons.outlined.FontDownload
 import androidx.compose.material.icons.outlined.ImageSearch
 import androidx.compose.material.icons.outlined.Palette
 import androidx.compose.material.icons.rounded.Check
+import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.ColorScheme
@@ -49,6 +50,7 @@ import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
+import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -246,6 +248,13 @@ fun ThemeScreen(
                                 onCheckedChange = { enabled ->
                                     viewModel.updateUseGoogleSansFlex(enabled)
                                 },
+                                thumbContent = {
+                                    Icon(
+                                        imageVector = if (prefs.useGoogleSansFlex) Icons.Rounded.Check else Icons.Rounded.Close,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(SwitchDefaults.IconSize),
+                                    )
+                                },
                             )
                         }
 
@@ -287,6 +296,13 @@ fun ThemeScreen(
                                 checked = prefs.amoledBlack,
                                 onCheckedChange = { enabled ->
                                     viewModel.updateAmoledBlack(enabled)
+                                },
+                                thumbContent = {
+                                    Icon(
+                                        imageVector = if (prefs.amoledBlack) Icons.Rounded.Check else Icons.Rounded.Close,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(SwitchDefaults.IconSize),
+                                    )
                                 },
                             )
                         }
@@ -398,6 +414,13 @@ fun ThemeScreen(
                                         checked = prefs.coverArtSeedEnabled,
                                         onCheckedChange = { enabled ->
                                             viewModel.updateCoverArtSeedEnabled(enabled)
+                                        },
+                                        thumbContent = {
+                                            Icon(
+                                                imageVector = if (prefs.coverArtSeedEnabled) Icons.Rounded.Check else Icons.Rounded.Close,
+                                                contentDescription = null,
+                                                modifier = Modifier.size(SwitchDefaults.IconSize),
+                                            )
                                         },
                                     )
                                 }

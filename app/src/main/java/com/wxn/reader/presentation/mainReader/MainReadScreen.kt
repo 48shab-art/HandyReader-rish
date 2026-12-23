@@ -35,7 +35,15 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.activity.BackEventCompat
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.PredictiveBackHandler
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.graphicsLayer
+import com.wxn.reader.navigation.sharedBookCoverBounds
+import com.wxn.reader.ui.theme.LocalIsDarkTheme
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
@@ -205,20 +213,69 @@ fun MainReadScreen(viewModel: MainReadViewModel = hiltViewModel()) {
         }
     }
 
+    val currentBookId by viewModel.currentBookId.collectAsStateWithLifecycle()
+    var predictiveBackProgress by remember { mutableStateOf(0f) }
+    var predictiveSwipeLeftEdge by remember { mutableStateOf(true) }
+
+    val anyOverlayOpen = showMenu ||
+        showReaderUISettings ||
+        showReaderSettings ||
+        showQuickEdit ||
+        showAutoReadSheet ||
+        showTextToolbar ||
+        isDrawerOpen ||
+        showReadBgList ||
+        showNoteDialog ||
+        showTranslatePanel ||
+        showTranslatePicker ||
+        showDictionaryPanel ||
+        showDictionaryPicker ||
+        searchSheetState == SearchSheetState.EXPANDED ||
+        autoReadActive
+
+    PredictiveBackHandler(enabled = !anyOverlayOpen) { progressFlow ->
+        try {
+            progressFlow.collect { backEvent ->
+                predictiveBackProgress = backEvent.progress.coerceIn(0f, 1f)
+                predictiveSwipeLeftEdge = backEvent.swipeEdge == BackEventCompat.EDGE_LEFT
+            }
+            predictiveBackProgress = 0f
+            navigateToHome(navController)
+        } catch (_: CancellationException) {
+            predictiveBackProgress = 0f
+        }
+    }
+
     val isLoading = uiState is BookReaderUiState.Loading
     val isError = uiState is BookReaderUiState.Error
+    val isAppDark = LocalIsDarkTheme.current
     val rawPageBgColor = remember(readerPreferences.backgroundColor) {
         readerPreferences.backgroundColor.toComposeColor()
     }
-    val activePageBgColor = if (rawPageBgColor == Color.Unspecified || rawPageBgColor.alpha == 0f) {
+    val activePageBgColor = if (
+        (isLoading && isAppDark) ||
+        rawPageBgColor == Color.Unspecified ||
+        rawPageBgColor.alpha == 0f
+    ) {
         MaterialTheme.colorScheme.surface
     } else {
         rawPageBgColor.copy(alpha = 1f)
     }
 
+    val cornerRadiusDp = (28f * predictiveBackProgress).dp
+    val backScale = 1f - 0.12f * predictiveBackProgress
+
     Box(
         modifier = Modifier
             .fillMaxSize()
+            .sharedBookCoverBounds(currentBookId ?: -1L)
+            .graphicsLayer {
+                scaleX = backScale
+                scaleY = backScale
+                val dir = if (predictiveSwipeLeftEdge) 1f else -1f
+                translationX = dir * 24.dp.toPx() * predictiveBackProgress
+            }
+            .clip(RoundedCornerShape(cornerRadiusDp))
             .background(activePageBgColor),
         contentAlignment = Alignment.Center
     ) {
@@ -271,7 +328,7 @@ fun MainReadScreen(viewModel: MainReadViewModel = hiltViewModel()) {
         var showSlowLoadingCover by remember { mutableStateOf(false) }
         LaunchedEffect(isLoading) {
             if (isLoading) {
-                delay(150L)
+                delay(250L)
                 showSlowLoadingCover = true
             } else {
                 showSlowLoadingCover = false

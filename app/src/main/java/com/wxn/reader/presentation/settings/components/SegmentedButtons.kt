@@ -10,12 +10,13 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.DarkMode
 import androidx.compose.material.icons.filled.LightMode
 import androidx.compose.material.icons.filled.PhoneAndroid
+import androidx.compose.material3.ButtonGroupDefaults
+import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.SegmentedButton
-import androidx.compose.material3.SegmentedButtonDefaults
-import androidx.compose.material3.SingleChoiceSegmentedButtonRow
 import androidx.compose.material3.Text
+import androidx.compose.material3.ToggleButton
+import androidx.compose.material3.ToggleButtonDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -26,9 +27,10 @@ import com.wxn.reader.R
 import com.wxn.reader.data.model.AppTheme
 
 /**
- * Horizontal M3 `System | Light | Dark` segmented selector shared between
- * the `Mine` -> `Appearance & Theme` card and the `ThemeScreen` sub-page.
+ * Horizontal M3 Expressive borderless connected `System | Light | Dark` selector
+ * shared between the `Mine` -> `Appearance & Theme` card and the `ThemeScreen` sub-page.
  */
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
 fun SegmentedThemeControl(
     selectedTheme: AppTheme,
@@ -41,15 +43,27 @@ fun SegmentedThemeControl(
         Triple(AppTheme.DARK, Icons.Default.DarkMode, R.string.model_dark),
     )
 
-    SingleChoiceSegmentedButtonRow(
+    Row(
         modifier = modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(ButtonGroupDefaults.ConnectedSpaceBetween),
     ) {
         options.forEachIndexed { index, (theme, icon, labelRes) ->
-            SegmentedButton(
-                selected = selectedTheme == theme,
-                onClick = { onThemeSelected(theme) },
-                shape = SegmentedButtonDefaults.itemShape(index = index, count = options.size),
-                icon = {},
+            val shapes = when (index) {
+                0 -> ButtonGroupDefaults.connectedLeadingButtonShapes()
+                options.lastIndex -> ButtonGroupDefaults.connectedTrailingButtonShapes()
+                else -> ButtonGroupDefaults.connectedMiddleButtonShapes()
+            }
+            ToggleButton(
+                checked = selectedTheme == theme,
+                onCheckedChange = { onThemeSelected(theme) },
+                modifier = Modifier.weight(1f),
+                shapes = shapes,
+                colors = ToggleButtonDefaults.toggleButtonColors(
+                    containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+                    contentColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                    checkedContainerColor = MaterialTheme.colorScheme.primary,
+                    checkedContentColor = MaterialTheme.colorScheme.onPrimary,
+                ),
             ) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,

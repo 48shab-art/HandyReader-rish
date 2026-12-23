@@ -57,6 +57,8 @@ import androidx.compose.material.icons.outlined.QueryStats
 import androidx.compose.material.icons.outlined.RecordVoiceOver
 import androidx.compose.material.icons.outlined.Translate
 import androidx.compose.material.icons.outlined.Tune
+import androidx.compose.material.icons.rounded.Check
+import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.HorizontalDivider
@@ -600,6 +602,87 @@ fun HomeMinePanel(
                     )
                 }
             }
+
+            if (com.wxn.reader.BuildConfig.DEBUG) {
+                item {
+                    val uiLabState by com.wxn.reader.data.source.local.UiLabPreferences.state.collectAsStateWithLifecycle()
+                    var tapCount by remember { mutableStateOf(0) }
+
+                    Column(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
+                        if (uiLabState.unlocked) {
+                            MineExpressiveCardGroup(title = "Developer UI Lab") {
+                                UiLabChoiceRow(
+                                    title = "Player Style",
+                                    options = com.wxn.reader.data.source.local.PlayerStylePref.entries,
+                                    selected = uiLabState.playerStyle,
+                                    labelOf = { it.label },
+                                    onSelect = { com.wxn.reader.data.source.local.UiLabPreferences.setPlayerStyle(it) },
+                                )
+                                MineCardDivider()
+                                UiLabChoiceRow(
+                                    title = "Engine Switcher Placement",
+                                    options = com.wxn.reader.data.source.local.EnginePlacementPref.entries,
+                                    selected = uiLabState.enginePlacement,
+                                    labelOf = { it.label },
+                                    onSelect = { com.wxn.reader.data.source.local.UiLabPreferences.setEnginePlacement(it) },
+                                )
+                                MineCardDivider()
+                                UiLabChoiceRow(
+                                    title = "Player Height",
+                                    options = com.wxn.reader.data.source.local.PlayerHeightPref.entries,
+                                    selected = uiLabState.playerHeight,
+                                    labelOf = { it.label },
+                                    onSelect = { com.wxn.reader.data.source.local.UiLabPreferences.setPlayerHeight(it) },
+                                )
+                                MineCardDivider()
+                                UiLabChoiceRow(
+                                    title = "Scroll Physics",
+                                    options = com.wxn.reader.data.source.local.ScrollPhysicsPref.entries,
+                                    selected = uiLabState.scrollPhysics,
+                                    labelOf = { it.label },
+                                    onSelect = { com.wxn.reader.data.source.local.UiLabPreferences.setScrollPhysics(it) },
+                                )
+                                MineCardDivider()
+                                UiLabChoiceRow(
+                                    title = "Cover Seed",
+                                    options = com.wxn.reader.data.source.local.CoverSeedModePref.entries,
+                                    selected = uiLabState.coverSeedMode,
+                                    labelOf = { it.label },
+                                    onSelect = { com.wxn.reader.data.source.local.UiLabPreferences.setCoverSeedMode(it) },
+                                )
+                                MineCardDivider()
+                                MineCardSwitchRow(
+                                    title = "Debug Timing HUD",
+                                    subtitle = "Show cold-start & book-open ms readout",
+                                    icon = Icons.Outlined.QueryStats,
+                                    checked = uiLabState.debugTimingHud,
+                                    onCheckedChange = { com.wxn.reader.data.source.local.UiLabPreferences.setDebugTimingHud(it) },
+                                )
+                            }
+                        }
+
+                        Text(
+                            text = "HandyReader · ${com.wxn.reader.BuildConfig.VERSION_NAME}",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.72f),
+                            modifier = Modifier
+                                .align(Alignment.CenterHorizontally)
+                                .clickable {
+                                    if (!uiLabState.unlocked) {
+                                        tapCount++
+                                        if (tapCount >= 7) {
+                                            com.wxn.reader.data.source.local.UiLabPreferences.unlock()
+                                        }
+                                    }
+                                }
+                                .padding(vertical = 8.dp, horizontal = 16.dp),
+                        )
+                    }
+                }
+            }
         }
 
         TopHeaderScrollFade(
@@ -844,6 +927,13 @@ private fun MineCardSwitchRow(
         Switch(
             checked = checked,
             onCheckedChange = onCheckedChange,
+            thumbContent = {
+                Icon(
+                    imageVector = if (checked) Icons.Rounded.Check else Icons.Rounded.Close,
+                    contentDescription = null,
+                    modifier = Modifier.size(androidx.compose.material3.SwitchDefaults.IconSize),
+                )
+            },
         )
     }
 }
@@ -854,4 +944,63 @@ private fun MineCardDivider() {
         color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f),
         modifier = Modifier.padding(start = 68.dp, end = 16.dp),
     )
+}
+
+@Composable
+private fun <T> UiLabChoiceRow(
+    title: String,
+    options: List<T>,
+    selected: T,
+    labelOf: (T) -> String,
+    onSelect: (T) -> Unit,
+) {
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 16.dp, vertical = 12.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Text(
+            text = title,
+            style = MaterialTheme.typography.bodyMedium,
+            fontWeight = FontWeight.Medium,
+            color = MaterialTheme.colorScheme.onSurface,
+        )
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            options.forEach { option ->
+                val isSelected = option == selected
+                Surface(
+                    onClick = { onSelect(option) },
+                    shape = RoundedCornerShape(14.dp),
+                    color = if (isSelected) {
+                        MaterialTheme.colorScheme.primary
+                    } else {
+                        MaterialTheme.colorScheme.surfaceContainerHigh
+                    },
+                    contentColor = if (isSelected) {
+                        MaterialTheme.colorScheme.onPrimary
+                    } else {
+                        MaterialTheme.colorScheme.onSurfaceVariant
+                    },
+                    modifier = Modifier.weight(1f),
+                ) {
+                    Box(
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 8.dp),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text(
+                            text = labelOf(option),
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Medium,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                }
+            }
+        }
+    }
 }

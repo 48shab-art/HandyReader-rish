@@ -187,7 +187,7 @@ fun ColorSection(
     Spacer(modifier = Modifier.height(6.dp))
     LazyRow(
         modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.SpaceAround
+        horizontalArrangement = Arrangement.spacedBy(8.dp)
     ) {
         visibleColors.forEach { pc ->
             item {
@@ -217,31 +217,24 @@ private fun ColorBox(
     onClick: () -> Unit,
     isCustomColor: Boolean = false
 ) {
-    // Shape-morphing swatch: Circle -> Rounded Square (14dp) + Checkmark when selected
-    val cornerRadius by animateDpAsState(
-        targetValue = if (isSelected) 14.dp else 25.dp,
-        animationSpec = spring(
-            dampingRatio = 0.78f,
-            stiffness = Spring.StiffnessMediumLow,
-        ),
-        label = "colorSwatchCorner",
-    )
     val borderColor = if (isSelected) {
         MaterialTheme.colorScheme.primary
     } else {
-        Color.Transparent
+        MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f)
     }
     val iconTint = if (color.luminance() < 0.5f) Color.White else Color.Black
-    val shape = RoundedCornerShape(cornerRadius)
+    val shape = CircleShape
     Box(
         modifier = Modifier
-            .size(50.dp)
+            .size(46.dp)
             .clip(shape)
             .border(
-                width = if (isSelected) 2.5.dp else 0.dp,
+                width = if (isSelected) 2.5.dp else 1.dp,
                 color = borderColor,
                 shape = shape
             )
+            .padding(if (isSelected) 3.dp else 0.dp)
+            .clip(shape)
             .background(color)
             .clickable(onClick = onClick),
         contentAlignment = Alignment.Center
@@ -257,7 +250,7 @@ private fun ColorBox(
                 imageVector = Icons.Rounded.Check,
                 contentDescription = null,
                 tint = iconTint,
-                modifier = Modifier.size(20.dp)
+                modifier = Modifier.size(18.dp)
             )
         }
     }

@@ -1,6 +1,8 @@
 package com.wxn.reader.ui.theme
 
 import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.Orientation
@@ -133,9 +135,12 @@ fun Slider(
 
     val thumbColor = if (enabled) colors.thumbColor else colors.disabledThumbColor
     val activeTrackColor = if (enabled) colors.activeTrackColor else colors.disabledActiveTrackColor
-    val inactiveTrackColor = if (enabled) colors.inactiveTrackColor else colors.disabledInactiveTrackColor
+    val neutralInactive = MaterialTheme.colorScheme.onSurfaceVariant.copy(
+        alpha = if (enabled) 0.18f else 0.09f
+    )
+    val inactiveTrackColor = neutralInactive
     val bufferedTrackColor = MaterialTheme.colorScheme.onSurfaceVariant.copy(
-        alpha = if (enabled) 0.34f else 0.16f
+        alpha = if (enabled) 0.38f else 0.18f
     )
     val effectiveTrackHeight = if (trackHeight < 6.dp) 6.dp else trackHeight
 
@@ -239,9 +244,14 @@ fun Slider(
                         }
                     }
                 }
+                val waveAmplitudeFactor by animateFloatAsState(
+                    targetValue = if (animateWave) 1f else 0f,
+                    animationSpec = tween(durationMillis = 240),
+                    label = "slider-wave-amplitude",
+                )
                 val wavePath = remember { Path() }
                 val waveStrokeWidthPx = with(density) { 4.5.dp.toPx() }
-                val waveAmplitudePx = with(density) { 2.2.dp.toPx() }
+                val waveAmplitudePx = with(density) { 2.2.dp.toPx() } * waveAmplitudeFactor
                 val wavelengthPx = with(density) { 22.dp.toPx() }
                 val inactiveHeightPx = with(density) { effectiveTrackHeight.toPx() }
                 val thumbGapPx = with(density) { 6.dp.toPx() }
@@ -304,7 +314,7 @@ fun Slider(
                 }
             } else {
                 val trackHeightPx = with(density) { effectiveTrackHeight.toPx() }
-                val thumbGapPx = with(density) { 5.dp.toPx() }
+                val thumbGapPx = with(density) { 6.dp.toPx() }
                 val thumbCenterX = if (isRtl) {
                     trackWidthPx - thumbSizePx / 2f - trackEndPx * snappedProgress
                 } else {
@@ -318,43 +328,69 @@ fun Slider(
                     val width = size.width
                     val centerY = size.height / 2f
                     val radius = CornerRadius(trackHeightPx / 2f)
+                    val gapStart = (thumbCenterX - thumbGapPx).coerceIn(0f, width)
+                    val gapEnd = (thumbCenterX + thumbGapPx).coerceIn(0f, width)
 
-                    // Layer 1: muted uncached base track
-                    drawRoundRect(
-                        color = inactiveTrackColor,
-                        topLeft = Offset(0f, centerY - trackHeightPx / 2f),
-                        size = Size(width, trackHeightPx),
-                        cornerRadius = radius,
-                    )
+                    fun drawSplitTrack(left: Float, right: Float, color: Color) {
+                        if (right <= left) return
+                        if (right <= gapStart || left >= gapEnd) {
+                            if (right - left > 1f) {
+                                drawRoundRect(
+                                    color = color,
+                                    topLeft = Offset(left, centerY - trackHeightPx / 2f),
+                                    size = Size(right - left, trackHeightPx),
+                                    cornerRadius = radius,
+                                )
+                            }
+                        } else {
+                            if (gapStart - left > 1f) {
+                                drawRoundRect(
+                                    color = color,
+                                    topLeft = Offset(left, centerY - trackHeightPx / 2f),
+                                    size = Size(gapStart - left, trackHeightPx),
+                                    cornerRadius = radius,
+                                )
+                            }
+                            if (right - gapEnd > 1f) {
+                                drawRoundRect(
+                                    color = color,
+                                    topLeft = Offset(gapEnd, centerY - trackHeightPx / 2f),
+                                    size = Size(right - gapEnd, trackHeightPx),
+                                    cornerRadius = radius,
+                                )
+                            }
+                        }
+                    }
 
-                    // Layer 2: soft grey cached/downloaded layer
+                    // Layer 1: neutral unfilled track (outside active & thumb cutout gap)
+                    if (!isRtl) {
+                        drawSplitTrack(gapEnd, width, inactiveTrackColor)
+                    } else {
+                        drawSplitTrack(0f, gapStart, inactiveTrackColor)
+                    }
+
+                    // Layer 2: brighter neutral grey cached/downloaded layer (with cutout gap)
                     for (range in bufferedRanges) {
                         val s = range.start.coerceIn(0f, 1f)
                         val e = range.endInclusive.coerceIn(s, 1f)
                         if (e - s <= 0.002f) continue
                         val segLeft = if (isRtl) width * (1f - e) else width * s
                         val segRight = if (isRtl) width * (1f - s) else width * e
-                        drawRoundRect(
-                            color = bufferedTrackColor,
-                            topLeft = Offset(segLeft, centerY - trackHeightPx / 2f),
-                            size = Size((segRight - segLeft).coerceAtLeast(0f), trackHeightPx),
-                            cornerRadius = radius,
-                        )
+                        drawSplitTrack(segLeft, segRight, bufferedTrackColor)
                     }
 
-                    // Layer 3: played active track (with small gap before vertical bar handle)
+                    // Layer 3: played active track (with transparent cutout gap before vertical bar handle)
                     if (!isRtl) {
-                        val activeEnd = (thumbCenterX - thumbGapPx).coerceAtLeast(0f)
-                        if (activeEnd > 1f) {
+                        if (gapStart > 1f) {
                             drawRoundRect(
                                 color = activeTrackColor,
                                 topLeft = Offset(0f, centerY - trackHeightPx / 2f),
-                                size = Size(activeEnd, trackHeightPx),
+                                size = Size(gapStart, trackHeightPx),
                                 cornerRadius = radius,
                             )
                         }
                         val stopDotX = (width - trackHeightPx * 0.6f).coerceAtLeast(0f)
-                        if (stopDotX > thumbCenterX + thumbGapPx) {
+                        if (stopDotX > gapEnd) {
                             drawCircle(
                                 color = activeTrackColor.copy(alpha = 0.55f),
                                 radius = (trackHeightPx * 0.34f).coerceIn(2f, 3.8f),
@@ -362,17 +398,16 @@ fun Slider(
                             )
                         }
                     } else {
-                        val activeLeft = (thumbCenterX + thumbGapPx).coerceAtMost(width)
-                        if (width - activeLeft > 1f) {
+                        if (width - gapEnd > 1f) {
                             drawRoundRect(
                                 color = activeTrackColor,
-                                topLeft = Offset(activeLeft, centerY - trackHeightPx / 2f),
-                                size = Size(width - activeLeft, trackHeightPx),
+                                topLeft = Offset(gapEnd, centerY - trackHeightPx / 2f),
+                                size = Size(width - gapEnd, trackHeightPx),
                                 cornerRadius = radius,
                             )
                         }
                         val stopDotX = (trackHeightPx * 0.6f).coerceAtMost(width)
-                        if (stopDotX < thumbCenterX - thumbGapPx) {
+                        if (stopDotX < gapStart) {
                             drawCircle(
                                 color = activeTrackColor.copy(alpha = 0.55f),
                                 radius = (trackHeightPx * 0.34f).coerceIn(2f, 3.8f),

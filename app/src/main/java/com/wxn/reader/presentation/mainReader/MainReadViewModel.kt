@@ -1710,10 +1710,12 @@ class MainReadViewModel @Inject constructor(
                 cachedActiveChapter = warmEntry.activeTextChapter,
             )
             _uiState.value = BookReaderUiState.LOAD_SUCCESS
+            val openDurationMs = SystemClock.elapsedRealtime() - initElapsedMs
+            com.wxn.reader.data.source.local.UiLabPreferences.recordBookOpenMs(openDurationMs)
             if (BuildConfig.DEBUG) {
                 android.util.Log.d(
                     "StartupPerf",
-                    "EPUB warm open LOAD_SUCCESS in ${SystemClock.elapsedRealtime() - initElapsedMs}ms (bookId=${warmBook.id})",
+                    "EPUB warm open LOAD_SUCCESS in ${openDurationMs}ms (bookId=${warmBook.id})",
                 )
             }
             val isMdOrTxt = isMarkdownOrTextBook(warmBook)
@@ -1728,6 +1730,11 @@ class MainReadViewModel @Inject constructor(
             }
             _enableTts.value = !pageController.currentPage()?.text.isNullOrEmpty()
             _showProgressBar.value = isMdOrTxt || warmBook.wordCount > 0L
+
+            val needsLayoutRefresh = warmEntry.styleVersion != ChapterProvider.styleVersion.get() ||
+                (ChapterProvider.viewWidth > 0 && ChapterProvider.viewHeight > 0 &&
+                    (warmEntry.layoutWidth != ChapterProvider.viewWidth ||
+                        warmEntry.layoutHeight != ChapterProvider.viewHeight))
 
             viewModelScope.launchIO {
                 val freshBook = runCatching { getBookByIdUseCase(warmBook.id) }.getOrNull()
@@ -1744,7 +1751,7 @@ class MainReadViewModel @Inject constructor(
                         return@launchIO
                     }
                     _book.value = freshBook
-                    if (freshBook.scrollIndex != warmEntry.activeChapterIndex) {
+                    if (freshBook.scrollIndex != warmEntry.activeChapterIndex || needsLayoutRefresh) {
                         pageControllerOwnerToken = pageController.resetBookActiveChapterFirst(freshBook, allChapters.size) { ok ->
                             if (ok) {
                                 pageController.curTextChapter?.let { loaded ->

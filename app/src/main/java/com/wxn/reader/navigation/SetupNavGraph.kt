@@ -1,9 +1,13 @@
 package com.wxn.reader.navigation
 
 import androidx.compose.animation.ExitTransition
+import androidx.compose.animation.ExperimentalSharedTransitionApi
+import androidx.compose.animation.SharedTransitionLayout
 import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
 import androidx.compose.animation.core.tween
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.navigation.NavHostController
 import androidx.navigation.NavType
 import androidx.navigation.compose.NavHost
@@ -37,30 +41,42 @@ import com.wxn.reader.presentation.opds.OpdsBrowseScreen
 import com.wxn.reader.presentation.opds.OpdsCatalogListScreen
 import com.wxn.reader.ui.theme.M3Motion
 
+@OptIn(ExperimentalSharedTransitionApi::class)
 @Composable
 fun SetupNavGraph(startDestination: String) {
     val navController : NavHostController = LocalNavController.current
-    NavHost(
-        navController = navController,
-        startDestination = startDestination
-    ) {
-        composable(
-            route = Screens.GettingStartedScreen.route,
-            exitTransition = { ExitTransition.None }
-        ) {
-            GettingStartedScreen()
-        }
-        composable(
-            route = Screens.HomeScreen.route,
-            enterTransition = { fadeIn(animationSpec = tween(M3Motion.Duration.LONG, easing = M3Motion.EmphasizedDecelerate)) }
-        ) {
-            HomeScreen()
-        }
-        composable(
-            route = Screens.MainReaderScreen.route + "/{bookId}/{bookUri}/{coverImage}/{title}/{author}",
-        ) {
-            MainReadScreen()
-        }
+    SharedTransitionLayout {
+        CompositionLocalProvider(LocalSharedTransitionScope provides this) {
+            NavHost(
+                navController = navController,
+                startDestination = startDestination
+            ) {
+                composable(
+                    route = Screens.GettingStartedScreen.route,
+                    exitTransition = { ExitTransition.None }
+                ) {
+                    GettingStartedScreen()
+                }
+                composable(
+                    route = Screens.HomeScreen.route,
+                    enterTransition = { fadeIn(animationSpec = tween(M3Motion.Duration.LONG, easing = M3Motion.EmphasizedDecelerate)) },
+                    exitTransition = { fadeOut(animationSpec = tween(M3Motion.Duration.SHORT)) },
+                    popEnterTransition = { fadeIn(animationSpec = tween(M3Motion.Duration.SHORT)) },
+                ) {
+                    CompositionLocalProvider(LocalAnimatedContentScope provides this) {
+                        HomeScreen()
+                    }
+                }
+                composable(
+                    route = Screens.MainReaderScreen.route + "/{bookId}/{bookUri}/{coverImage}/{title}/{author}",
+                    enterTransition = { fadeIn(animationSpec = tween(M3Motion.Duration.MEDIUM)) },
+                    exitTransition = { fadeOut(animationSpec = tween(M3Motion.Duration.SHORT)) },
+                    popExitTransition = { fadeOut(animationSpec = tween(M3Motion.Duration.SHORT)) },
+                ) {
+                    CompositionLocalProvider(LocalAnimatedContentScope provides this) {
+                        MainReadScreen()
+                    }
+                }
         composable(
             route = Screens.PdfReaderScreen.route + "/{bookId}/{bookUri}",
         ) {
@@ -195,20 +211,8 @@ fun SetupNavGraph(startDestination: String) {
         ) {
             AudioOfflineManagerScreen()
         }
-
-        //composable(
-        //    route = Screens.OnlineBooksScreen.route,
-        //) {
-        //    OnlineBooksScreen(purchaseHelper)
-        //}
-        //composable(
-        //    route = "webview/{url}",
-        //    arguments = listOf(navArgument("url") { type = NavType.StringType })
-        //) { backStackEntry ->
-        //    val encodedUrl = backStackEntry.arguments?.getString("url") ?: ""
-        //    val decodedUrl = URLDecoder.decode(encodedUrl, StandardCharsets.UTF_8.toString())
-        //    WebViewScreen(url = decodedUrl)
-        //}
+            }
+        }
     }
 }
 
