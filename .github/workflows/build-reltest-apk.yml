@@ -1,0 +1,126 @@
+name: Build Reltest APK (R8)
+
+on:
+  workflow_dispatch:
+
+jobs:
+  build:
+    name: Build Reltest R8 APK
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+
+    steps:
+      - name: Checkout Code
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          java-version: '17'
+          distribution: 'temurin'
+          cache: gradle
+
+      - name: Install Android SDK, CMake, and NDK
+        run: |
+          SDK_ROOT="${ANDROID_HOME:-/usr/local/lib/android/sdk}"
+          SDKMANAGER="$SDK_ROOT/cmdline-tools/latest/bin/sdkmanager"
+          yes | "$SDKMANAGER" --licenses > /dev/null || true
+          "$SDKMANAGER" --install \
+            "platform-tools" \
+            "platforms;android-36" \
+            "platforms;android-37.1" \
+            "build-tools;36.0.0" \
+            "cmake;3.22.1" \
+            "ndk;29.0.13599879"
+
+          NDK_SRC="$SDK_ROOT/ndk/29.0.13599879"
+          NDK_RC2="$SDK_ROOT/ndk/29.0.13599879 rc2"
+          if [ -d "$NDK_SRC" ]; then
+            rm -rf "$NDK_RC2"
+            cp -a "$NDK_SRC" "$NDK_RC2"
+            if [ -f "$NDK_RC2/source.properties" ]; then
+              sed -i 's/Pkg.Revision = .*/Pkg.Revision = 29.0.13599879 rc2/' "$NDK_RC2/source.properties"
+            fi
+          fi
+          echo "ANDROID_NDK_HOME=$NDK_RC2" >> "$GITHUB_ENV"
+
+      - name: Fetch SheenBidi Native Dependency
+        run: |
+          if [ ! -d "bookread/src/main/cpp/SheenBidi" ]; then
+            git clone --depth 1 --branch v3.0.0 https://github.com/Tehreer/SheenBidi.git bookread/src/main/cpp/SheenBidi
+          fi
+
+      - name: Generate Mock key.properties and google-services.json
+        run: |
+          touch key.properties
+          mkdir -p app/src/reltest
+          cat << 'JSON' > app/google-services.json
+          {
+            "project_info": {
+              "project_number": "1234567890",
+              "project_id": "mock-handy-reader",
+              "storage_bucket": "mock-handy-reader.appspot.com"
+            },
+            "client": [
+              {
+                "client_info": {
+                  "mobilesdk_app_id": "1:1234567890:android:abcdef1234567890",
+                  "android_client_info": { "package_name": "com.wxn.reader" }
+                },
+                "oauth_client": [],
+                "api_key": [{ "current_key": "fakeApiKeyForDebugBuild1234567890" }],
+                "services": {}
+              },
+              {
+                "client_info": {
+                  "mobilesdk_app_id": "1:1234567890:android:abcdef1234567892",
+                  "android_client_info": { "package_name": "com.wxn.reader.reltest" }
+                },
+                "oauth_client": [],
+                "api_key": [{ "current_key": "fakeApiKeyForDebugBuild1234567890" }],
+                "services": {}
+              }
+            ],
+            "configuration_version": "1"
+          }
+          JSON
+          cp app/google-services.json app/src/reltest/google-services.json
+
+      - name: Restore Persistent Debug Keystore
+        env:
+          ANDROID_DEBUG_KEYSTORE_B64: ${{ secrets.ANDROID_DEBUG_KEYSTORE_B64 }}
+        run: |
+          if [ -n "$ANDROID_DEBUG_KEYSTORE_B64" ]; then
+            mkdir -p "$HOME/.android"
+            printf '%s' "$ANDROID_DEBUG_KEYSTORE_B64" | tr -d '[:space:]' | base64 -d > "$HOME/.android/debug.keystore"
+            ls -lh "$HOME/.android/debug.keystore"
+            keytool -list -keystore "$HOME/.android/debug.keystore" -storepass android -alias androiddebugkey
+          fi
+
+      - name: Grant Execute Permission for Gradlew
+        run: chmod +x gradlew
+
+      - name: Build Reltest R8 APK
+        run: |
+          set -o pipefail
+          ./gradlew :app:assembleReltest --stacktrace 2>&1 | tee gradle_reltest.log
+
+      - name: Verify Reltest APK Signing
+        run: |
+          APK_PATH=$(find app/build/outputs/apk/reltest -maxdepth 1 -name '*.apk' | head -n 1)
+          if [ -z "$APK_PATH" ]; then
+            echo "::error::No reltest APK found in app/build/outputs/apk/reltest/"
+            exit 1
+          fi
+          SDK_ROOT="${ANDROID_HOME:-/usr/local/lib/android/sdk}"
+          "$SDK_ROOT/build-tools/36.0.0/apksigner" verify --print-certs "$APK_PATH" | grep -E "Signer #1|SHA-1|SHA-256" || true
+
+      - name: Upload Reltest APK Artifact
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: HandyReader-Reltest-APK
+          path: |
+            app/build/outputs/apk/reltest/*.apk
+            gradle_reltest.log

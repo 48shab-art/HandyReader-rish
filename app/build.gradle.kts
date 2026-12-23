@@ -144,6 +144,25 @@ android {
             )
             signingConfig = signingConfigs.getByName("release")
         }
+        create("reltest") {
+            initWith(getByName("release"))
+            applicationIdSuffix = ".reltest"
+            matchingFallbacks += listOf("release")
+            signingConfig = signingConfigs.getByName("debug")
+            isMinifyEnabled = true
+            isShrinkResources = true
+            isDebuggable = false
+            ndk {
+                debugSymbolLevel = "SYMBOL_TABLE"
+                abiFilters += listOf("arm64-v8a")
+            }
+            proguardFiles(
+                getDefaultProguardFile("proguard-android-optimize.txt"),
+                "proguard-rules.pro"
+            )
+            buildConfigField("String", "PASS_TAG", "\"Reltest\"")
+            buildConfigField("String", "PASS_LABEL", "\"R8 Test\"")
+        }
         debug {
             // 添加后缀，使 debug 包的应用ID变成 com.your.app.debug
             applicationIdSuffix = ".debug"
