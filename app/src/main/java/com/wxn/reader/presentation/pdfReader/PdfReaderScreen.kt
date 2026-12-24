@@ -27,6 +27,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.calculateCentroid
 import androidx.compose.foundation.gestures.calculatePan
 import androidx.compose.foundation.gestures.calculateZoom
 import androidx.compose.foundation.gestures.detectTapGestures
@@ -712,18 +713,26 @@ fun PdfReaderScreen(
                                         modifier = Modifier
                                             .fillMaxSize()
                                             .background(pageBackdropColor)
-                                            .pointerInput(viewportWidthPx) {
+                                            .pointerInput(viewportWidthPx, viewportHeightPx) {
                                                 detectTapGestures(
-                                                    onDoubleTap = {
+                                                    onDoubleTap = { tapOffset ->
                                                         if (scale > 1.05f) {
                                                             scale = 1f
                                                             offsetX = 0f
                                                             offsetY = 0f
                                                         } else {
-                                                            scale = 2f
-                                                            val maxPanX = (viewportWidthPx * (scale - 1f)) / 2f
-                                                            offsetX = offsetX.coerceIn(-maxPanX, maxPanX)
+                                                            val targetScale = 2f
+                                                            val maxPanX = (viewportWidthPx * (targetScale - 1f)) / 2f
+                                                            val focalDeltaX = tapOffset.x - (viewportWidthPx / 2f)
+                                                            scale = targetScale
+                                                            offsetX = (-focalDeltaX * (targetScale - 1f)).coerceIn(-maxPanX, maxPanX)
                                                             offsetY = 0f
+                                                            val focalDeltaY = tapOffset.y - (viewportHeightPx / 2f)
+                                                            if (focalDeltaY != 0f) {
+                                                                coroutineScope.launch {
+                                                                    verticalListState.scrollBy(focalDeltaY * 0.5f)
+                                                                }
+                                                            }
                                                         }
                                                     },
                                                     onTap = {
@@ -740,16 +749,25 @@ fun PdfReaderScreen(
                                                         if (pointerCount >= 2 || scale > 1.02f) {
                                                             val zoomChange = event.calculateZoom()
                                                             val panChange = event.calculatePan()
+                                                            val centroid = event.calculateCentroid(useCurrent = true)
                                                             if (zoomChange != 1f || scale > 1.02f) {
-                                                                val nextScale = (scale * zoomChange).coerceIn(1f, 3.5f)
+                                                                val oldScale = scale
+                                                                val nextScale = (oldScale * zoomChange).coerceIn(1f, 3.5f)
                                                                 if (nextScale <= 1.02f) {
                                                                     scale = 1f
                                                                     offsetX = 0f
                                                                     offsetY = 0f
                                                                 } else {
                                                                     val maxPanX = (viewportWidthPx * (nextScale - 1f)) / 2f
+                                                                    val centerX = viewportWidthPx / 2f
+                                                                    val anchoredOffsetX = if (centroid.isSpecified && zoomChange != 1f) {
+                                                                        val focalX = centroid.x - centerX
+                                                                        focalX - (nextScale / oldScale) * (focalX - offsetX) + panChange.x
+                                                                    } else {
+                                                                        offsetX + panChange.x
+                                                                    }
                                                                     scale = nextScale
-                                                                    offsetX = (offsetX + panChange.x).coerceIn(-maxPanX, maxPanX)
+                                                                    offsetX = anchoredOffsetX.coerceIn(-maxPanX, maxPanX)
                                                                     offsetY = 0f
                                                                     if (panChange.y != 0f) {
                                                                         coroutineScope.launch {
@@ -1188,6 +1206,9 @@ fun PdfReaderScreen(
                         onTranslateClick = { forceRefresh -> viewModel.triggerTranslate(forceRefresh) },
                         onTranslateOfflineClick = { viewModel.translateOfflineInstead() },
                         onListenClick = {
+                            if (displayMode == TranslationDisplayMode.ORIGINAL) {
+                                viewModel.setDisplayMode(TranslationDisplayMode.TRANSLATED)
+                            }
                             viewModel.dismissTranslateSheet()
                             triggerListenWithPermission()
                         },

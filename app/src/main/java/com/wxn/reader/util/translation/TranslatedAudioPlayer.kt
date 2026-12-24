@@ -2,7 +2,10 @@ package com.wxn.reader.util.translation
 
 import android.content.Context
 import android.media.AudioAttributes
+import android.media.AudioFocusRequest
+import android.media.AudioManager
 import android.media.MediaPlayer
+import android.os.Build
 import android.speech.tts.TextToSpeech
 import android.speech.tts.UtteranceProgressListener
 import android.util.Base64
@@ -65,24 +68,91 @@ object TranslatedAudioPlayer {
     @Volatile
     private var isPlayingFlag: Boolean = false
 
+    @Volatile
+    private var audioManagerRef: AudioManager? = null
+
+    @Volatile
+    private var audioFocusRequest: AudioFocusRequest? = null
+
+    private val audioFocusListener = AudioManager.OnAudioFocusChangeListener { focusChange ->
+        when (focusChange) {
+            AudioManager.AUDIOFOCUS_LOSS,
+            AudioManager.AUDIOFOCUS_LOSS_TRANSIENT,
+            AudioManager.AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK -> {
+                if (isPlayingFlag) {
+                    stop()
+                }
+            }
+        }
+    }
+
+    private fun requestAudioFocus(context: Context) {
+        val am = (context.applicationContext.getSystemService(Context.AUDIO_SERVICE) as? AudioManager) ?: return
+        audioManagerRef = am
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            val req = audioFocusRequest ?: AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK)
+                .setAudioAttributes(
+                    AudioAttributes.Builder()
+                        .setUsage(AudioAttributes.USAGE_MEDIA)
+                        .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+                        .build()
+                )
+                .setWillPauseWhenDucked(true)
+                .setOnAudioFocusChangeListener(audioFocusListener)
+                .build()
+                .also { audioFocusRequest = it }
+            am.requestAudioFocus(req)
+        } else {
+            @Suppress("DEPRECATION")
+            am.requestAudioFocus(
+                audioFocusListener,
+                AudioManager.STREAM_MUSIC,
+                AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK,
+            )
+        }
+    }
+
+    private fun abandonAudioFocus() {
+        val am = audioManagerRef ?: return
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            audioFocusRequest?.let { runCatching { am.abandonAudioFocusRequest(it) } }
+        } else {
+            @Suppress("DEPRECATION")
+            runCatching { am.abandonAudioFocus(audioFocusListener) }
+        }
+    }
+
+    private fun fadeOutAndReleaseMediaPlayer(mp: MediaPlayer) {
+        try {
+            if (mp.isPlaying) {
+                val steps = 5
+                for (i in (steps - 1) downTo 0) {
+                    val v = i.toFloat() / steps.toFloat()
+                    runCatching { mp.setVolume(v, v) }
+                    runCatching { Thread.sleep(5L) }
+                }
+                mp.stop()
+            }
+            mp.reset()
+            mp.release()
+        } catch (_: Exception) {
+        }
+    }
+
     fun isPlaying(): Boolean = isPlayingFlag
 
     fun stop() {
         isPlayingFlag = false
-        try {
-            mediaPlayer?.apply {
-                if (isPlaying) stop()
-                reset()
-                release()
-            }
-        } catch (_: Exception) {
-        } finally {
-            mediaPlayer = null
+        val mp = mediaPlayer
+        mediaPlayer = null
+        if (mp != null) {
+            fadeOutAndReleaseMediaPlayer(mp)
         }
         try {
             systemTts?.stop()
         } catch (_: Exception) {
         }
+        abandonAudioFocus()
     }
 
     /**
@@ -140,6 +210,7 @@ object TranslatedAudioPlayer {
         val resolvedEdgeVoice = preferredEdgeVoiceFor(targetLang, edgeVoice)
         val chunks = chunkForSpeech(combinedText, maxChars = SPEECH_CHUNK_MAX_CHARS)
         isPlayingFlag = true
+        requestAudioFocus(context)
 
         try {
             withContext(Dispatchers.Main) {
@@ -173,6 +244,7 @@ object TranslatedAudioPlayer {
                         context = context,
                         text = chunk,
                         voiceName = resolvedEdgeVoice,
+                        localeTag = langOption.ttsLocaleTag,
                         ratePercent = ((speed - 1.0f) * 100f).toInt().coerceIn(-40, 60),
                     )
                 }
@@ -206,6 +278,7 @@ object TranslatedAudioPlayer {
             }
         } finally {
             isPlayingFlag = false
+            abandonAudioFocus()
         }
     }
 
@@ -249,6 +322,7 @@ object TranslatedAudioPlayer {
 
         val targetLangOption = BookTranslationManager.findLanguage(targetLang)
         isPlayingFlag = true
+        requestAudioFocus(context)
         try {
             withContext(Dispatchers.Main) {
                 val engineLabel = if (useGemini && geminiApiKeys.isNotEmpty()) {
@@ -281,6 +355,7 @@ object TranslatedAudioPlayer {
                             context = context,
                             text = chunk,
                             voiceName = resolvedEdge,
+                            localeTag = itemLangOption.ttsLocaleTag,
                             ratePercent = ((speed - 1.0f) * 100f).toInt().coerceIn(-40, 60),
                         )
                     }
@@ -312,6 +387,7 @@ object TranslatedAudioPlayer {
             }
         } finally {
             isPlayingFlag = false
+            abandonAudioFocus()
         }
     }
 
@@ -343,7 +419,7 @@ object TranslatedAudioPlayer {
         }
     }
 
-    private fun synthesizeWithGemini(
+    private suspend fun synthesizeWithGemini(
         context: Context,
         text: String,
         apiKeys: List<String>,
@@ -351,92 +427,53 @@ object TranslatedAudioPlayer {
         voiceName: String,
     ): File? {
         val safeModel = model.trim().ifEmpty { GeminiTtsClient.MODEL_FLASH_LITE }
-        val cached = cachedClipFile(context, "gemini|$safeModel|$voiceName|$text", "wav")
+        val safeVoice = GeminiTtsClient.sanitizeCoreVoiceName(voiceName)
+        val cached = cachedClipFile(context, "gemini|$safeModel|$safeVoice|$text", "wav")
         if (cached.exists() && cached.length() > 44L) {
             runCatching { cached.setLastModified(System.currentTimeMillis()) }
             return cached
         }
-        val payload = JSONObject().apply {
-            put(
-                "contents",
-                JSONArray().put(
-                    JSONObject().put(
-                        "parts",
-                        JSONArray().put(JSONObject().put("text", text))
-                    )
-                )
+        return try {
+            val result = GeminiTtsClient.synthesizeWithRotationDetailed(
+                text = text,
+                apiKeys = apiKeys,
+                model = safeModel,
+                voice = safeVoice,
+                stylePrompt = "",
+                alternateModel = true,
             )
-            put(
-                "generationConfig",
-                JSONObject().apply {
-                    put("responseModalities", JSONArray().put("AUDIO"))
-                    put(
-                        "speechConfig",
-                        JSONObject().put(
-                            "voiceConfig",
-                            GeminiTtsClient.buildVoiceConfigJson(voiceName),
-                        )
-                    )
-                }
+            val polished = GeminiPcmPolish.polish(result.audio)
+            val tmpFile = File(cached.parentFile, "${cached.name}.tmp")
+            writePcmAsWav(
+                tmpFile,
+                polished.pcmBytes,
+                sampleRate = polished.sampleRate,
+                channels = polished.channelCount,
+                bitsPerSample = 16,
             )
-        }
-
-        for (key in apiKeys) {
-            try {
-                val url = "https://generativelanguage.googleapis.com/v1beta/models/$safeModel:generateContent?key=${key.trim()}"
-                val request = Request.Builder()
-                    .url(url)
-                    .post(payload.toString().toRequestBody("application/json; charset=utf-8".toMediaType()))
-                    .build()
-
-                httpClient.newCall(request).execute().use { response ->
-                    if (!response.isSuccessful) {
-                        Logger.w("TranslatedAudioPlayer: Gemini TTS HTTP ${response.code}")
-                        return@use
-                    }
-                    val body = response.body?.string().orEmpty()
-                    val root = JSONObject(body)
-                    val inlineData = root.optJSONArray("candidates")
-                        ?.optJSONObject(0)
-                        ?.optJSONObject("content")
-                        ?.optJSONArray("parts")
-                        ?.optJSONObject(0)
-                        ?.optJSONObject("inlineData") ?: return@use
-                    val base64Audio = inlineData.optString("data")
-                    val mimeType = inlineData.optString("mimeType", "audio/pcm")
-                    if (base64Audio.isBlank()) return@use
-                    val rawBytes = Base64.decode(base64Audio, Base64.DEFAULT)
-                    val decodedPcm = PcmAudioDecoder.decodeWavOrPcm(rawBytes, mimeType)
-                    val polished = GeminiPcmPolish.polish(decodedPcm)
-                    val tmpFile = File(cached.parentFile, "${cached.name}.tmp")
-                    writePcmAsWav(
-                        tmpFile,
-                        polished.pcmBytes,
-                        sampleRate = polished.sampleRate,
-                        channels = polished.channelCount,
-                        bitsPerSample = 16,
-                    )
-                    if (!tmpFile.renameTo(cached)) {
-                        tmpFile.copyTo(cached, overwrite = true)
-                        runCatching { tmpFile.delete() }
-                    }
-                    pruneAudioCacheIfNeeded(cacheDir(context))
-                    return cached
-                }
-            } catch (e: Exception) {
-                Logger.w("TranslatedAudioPlayer: Gemini TTS key failed: ${e.message}")
+            if (!tmpFile.renameTo(cached)) {
+                tmpFile.copyTo(cached, overwrite = true)
+                runCatching { tmpFile.delete() }
             }
+            pruneAudioCacheIfNeeded(cacheDir(context))
+            cached
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (e: Exception) {
+            Logger.w("TranslatedAudioPlayer: Gemini TTS rotation failed: ${e.message}")
+            null
         }
-        return null
     }
 
     private fun synthesizeWithEdgeTts(
         context: Context,
         text: String,
         voiceName: String,
+        localeTag: String,
         ratePercent: Int,
     ): File? {
-        val cached = cachedClipFile(context, "edge|$voiceName|$ratePercent|$text", "mp3")
+        val safeLocale = localeTag.ifBlank { "en-US" }
+        val cached = cachedClipFile(context, "edge|$voiceName|$safeLocale|$ratePercent|$text", "mp3")
         if (cached.exists() && cached.length() > 0L) {
             runCatching { cached.setLastModified(System.currentTimeMillis()) }
             return cached
@@ -450,7 +487,7 @@ object TranslatedAudioPlayer {
             .replace("<", "&lt;")
             .replace(">", "&gt;")
 
-        val ssml = """<speak version='1.0' xmlns='http://www.w3.org/2001/10/synthesis' xml:lang='en-US'><voice name='$voiceName'><prosody rate='$rateStr'>$escaped</prosody></voice></speak>"""
+        val ssml = """<speak version='1.0' xmlns='http://www.w3.org/2001/10/synthesis' xml:lang='$safeLocale'><voice name='$voiceName'><prosody rate='$rateStr'>$escaped</prosody></voice></speak>"""
 
         val configMessage = "Content-Type:application/json; charset=utf-8\r\nPath:speech.config\r\n\r\n" +
             """{"context":{"synthesis":{"audio":{"metadataoptions":{"sentenceBoundaryEnabled":"false","wordBoundaryEnabled":"false"},"outputFormat":"audio-24khz-48kbitrate-mono-mp3"}}}}"""
@@ -551,13 +588,8 @@ object TranslatedAudioPlayer {
                 }
             }
         } finally {
-            try {
-                if (mp.isPlaying) mp.stop()
-                mp.reset()
-                mp.release()
-            } catch (_: Exception) {
-            }
             if (mediaPlayer === mp) mediaPlayer = null
+            fadeOutAndReleaseMediaPlayer(mp)
         }
     }
 

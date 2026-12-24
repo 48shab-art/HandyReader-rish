@@ -243,7 +243,7 @@ class PdfReaderViewModel @Inject constructor(
     private val _pdfId = MutableStateFlow<Long>(-1)
 
     private var contentUri: Uri? = null
-    private val loadingPages = mutableSetOf<Int>()
+    private val pageRenderJobs = mutableMapOf<Int, kotlinx.coroutines.Job>()
     private val _failedPages = MutableStateFlow<Set<Int>>(emptySet())
     val failedPages = _failedPages.asStateFlow()
 
@@ -508,6 +508,7 @@ class PdfReaderViewModel @Inject constructor(
             _isLoading.value = true
             if (pdfId != null && pdfUri != null) {
                 _pdfId.value = pdfId
+                _displayMode.value = BookTranslationManager.getSavedBookDisplayMode(context, pdfId)
                 contentUri = Uri.parse(pdfUri)
                 _book.value = getBookByIdUseCase(pdfId)
 
@@ -769,7 +770,7 @@ class PdfReaderViewModel @Inject constructor(
 
     private fun buildFallbackPageSections(totalPages: Int): List<PdfChapterSection> {
         if (totalPages <= 0) return emptyList()
-        val sectionSize = 10
+        val sectionSize = 2
         val sections = mutableListOf<PdfChapterSection>()
         var start = 0
         var idx = 0
@@ -1227,6 +1228,8 @@ class PdfReaderViewModel @Inject constructor(
     fun setDisplayMode(mode: TranslationDisplayMode) {
         _displayMode.value = mode
         _translateError.value = null
+        val bid = _book.value?.id ?: _pdfId.value
+        BookTranslationManager.saveBookDisplayMode(context, bid, mode)
     }
 
     fun setSkipFootnotesInAudio(skip: Boolean) {
@@ -1246,6 +1249,7 @@ class PdfReaderViewModel @Inject constructor(
             if (_displayMode.value == TranslationDisplayMode.ORIGINAL) {
                 _displayMode.value = TranslationDisplayMode.TRANSLATED
             }
+            BookTranslationManager.saveBookDisplayMode(context, bid, _displayMode.value)
             _isReadingTextMode.value = true
             _showTranslateSheet.value = false
             return
@@ -1283,6 +1287,7 @@ class PdfReaderViewModel @Inject constructor(
                     if (_displayMode.value == TranslationDisplayMode.ORIGINAL) {
                         _displayMode.value = TranslationDisplayMode.TRANSLATED
                     }
+                    BookTranslationManager.saveBookDisplayMode(context, bid, _displayMode.value)
                     _isReadingTextMode.value = true
                     _isTranslating.value = false
                     _translateStatus.value = cached.fallbackNotice
@@ -1329,6 +1334,65 @@ class PdfReaderViewModel @Inject constructor(
     }
 
     @OptIn(UnstableApi::class)
+    fun startListenFromTranslateSheet() {
+        val bid = _book.value?.id ?: _pdfId.value
+        if (_displayMode.value == TranslationDisplayMode.ORIGINAL) {
+            _displayMode.value = TranslationDisplayMode.TRANSLATED
+            BookTranslationManager.saveBookDisplayMode(context, bid, TranslationDisplayMode.TRANSLATED)
+        }
+        _showTranslateSheet.value = false
+        startListenCurrentChapter(startParagraphIndex = 0)
+    }
+
+    private fun splitIntoSentenceBlocks(
+        paragraph: String,
+        maxSentences: Int = 3,
+        maxChars: Int = 260,
+    ): List<Triple<String, Int, Int>> {
+        val trimmed = paragraph.trim()
+        if (trimmed.isEmpty()) return emptyList()
+        if (trimmed.length <= maxChars) {
+            return listOf(Triple(trimmed, 0, trimmed.length))
+        }
+        val sentenceRegex = Regex("""[^.!?।॥]+(?:[.!?।॥]+["”’')\]]*|$)""")
+        val matches = sentenceRegex.findAll(trimmed).toList()
+        if (matches.size <= 1) {
+            return listOf(Triple(trimmed, 0, trimmed.length))
+        }
+        val blocks = ArrayList<Triple<String, Int, Int>>()
+        var blockStart = -1
+        var blockEnd = 0
+        var sentenceCount = 0
+        for (m in matches) {
+            val sStart = m.range.first
+            val sEnd = m.range.last + 1
+            if (trimmed.substring(sStart, sEnd).isBlank()) continue
+            if (blockStart < 0) {
+                blockStart = sStart
+                blockEnd = sEnd
+                sentenceCount = 1
+            } else {
+                val wouldExceed = (sEnd - blockStart > maxChars) || (sentenceCount >= maxSentences)
+                if (wouldExceed) {
+                    val text = trimmed.substring(blockStart, blockEnd).trim()
+                    if (text.isNotEmpty()) blocks.add(Triple(text, blockStart, blockEnd))
+                    blockStart = sStart
+                    blockEnd = sEnd
+                    sentenceCount = 1
+                } else {
+                    blockEnd = sEnd
+                    sentenceCount++
+                }
+            }
+        }
+        if (blockStart >= 0) {
+            val text = trimmed.substring(blockStart, blockEnd).trim()
+            if (text.isNotEmpty()) blocks.add(Triple(text, blockStart, blockEnd))
+        }
+        return if (blocks.isEmpty()) listOf(Triple(trimmed, 0, trimmed.length)) else blocks
+    }
+
+    @OptIn(UnstableApi::class)
     fun startListenCurrentChapter(startParagraphIndex: Int = 0, forceActiveVoice: Boolean = false) {
         val chIdx = findChapterIndexForPage(_currentPage.value)
         _activeChapterIndex.value = chIdx
@@ -1349,7 +1413,58 @@ class PdfReaderViewModel @Inject constructor(
             }
             refreshCachedTranslationForChapter(chIdx)
 
-            val useTranslated = _displayMode.value != TranslationDisplayMode.ORIGINAL &&
+            val wantTranslated = _displayMode.value != TranslationDisplayMode.ORIGINAL
+            if (wantTranslated) {
+                val existing = _cachedTranslation.value
+                val needsTranslate = existing == null ||
+                    !existing.targetLang.equals(_targetLang.value, ignoreCase = true) ||
+                    existing.chapterOrPageIndex != chIdx ||
+                    existing.translatedParagraphs.isEmpty()
+                if (needsTranslate) {
+                    val bid = _book.value?.id ?: _pdfId.value
+                    val keys = translateRepository.getGeminiApiKeys().ifEmpty { geminiTtsCredentialStore.getApiKeys() }
+                    _isTranslating.value = true
+                    _translateStatus.value = "Translating for Listen..."
+                    val trResult = BookTranslationManager.translateParagraphs(
+                        context = context,
+                        bookId = bid,
+                        chapterOrPageIndex = chIdx,
+                        originalParagraphs = content.paragraphs,
+                        targetLang = _targetLang.value,
+                        engine = _engine.value,
+                        geminiApiKeys = keys,
+                        sourceLang = _book.value?.language ?: "en",
+                        bookFormat = "PDF",
+                        forceRefresh = false,
+                        onStatus = { status -> _translateStatus.value = status },
+                    )
+                    _isTranslating.value = false
+                    _translateStatus.value = null
+                    val translated = trResult.getOrElse { err ->
+                        val mapped = com.wxn.reader.util.ErrorReportManager.recordAndMap(
+                            context = context,
+                            throwable = err,
+                            bookFormat = "PDF",
+                            modelCalled = if (_engine.value == TranslationEngine.SMART_AI) {
+                                BookTranslationManager.GEMINI_TEXT_MODEL
+                            } else {
+                                "mlkit-offline"
+                            },
+                        )
+                        _ttsPlayStatus.value = TtsPlaybackStatus.IDLE
+                        _ttsPanelStatus.value = TtsPlayerPanelStatus.PanelClose
+                        ttsSessionActiveForPdf = false
+                        ToastUtil.show(mapped.userMessage)
+                        return@launch
+                    }
+                    _cachedTranslation.value = translated
+                    if (!translated.fallbackNotice.isNullOrBlank()) {
+                        ToastUtil.show(translated.fallbackNotice)
+                    }
+                }
+            }
+
+            val useTranslated = wantTranslated &&
                 _cachedTranslation.value != null &&
                 _cachedTranslation.value!!.translatedParagraphs.isNotEmpty()
             val rawParagraphs = if (useTranslated) {
@@ -1383,14 +1498,16 @@ class PdfReaderViewModel @Inject constructor(
                     trimmed.isNotEmpty() &&
                     trimmed != PdfTextCleaner.SKIPPED_PLACEHOLDER
                 if (include) {
-                    lines.add(
-                        TextLine(
-                            text = trimmed,
-                            paragraphIndex = displayIdx,
-                            charStartOffset = 0,
-                            charEndOffset = trimmed.length,
+                    splitIntoSentenceBlocks(trimmed).forEach { (blockText, startOff, endOff) ->
+                        lines.add(
+                            TextLine(
+                                text = blockText,
+                                paragraphIndex = displayIdx,
+                                charStartOffset = startOff,
+                                charEndOffset = endOff,
+                            )
                         )
-                    )
+                    }
                 }
             }
 
@@ -1754,7 +1871,7 @@ class PdfReaderViewModel @Inject constructor(
                 val v = prefs.edgeVoice.ifBlank { TtsPreferences.DEFAULT_EDGE_VOICE }
                 VoicePoolIdentity(
                     engine = TTSEngineType.EDGE_TTS.name,
-                    model = "default",
+                    model = "neural",
                     voice = v,
                     displayLabel = TtsVoiceCatalog.edgeVoices.firstOrNull { it.shortName == v }?.displayName ?: v,
                 )
@@ -2235,11 +2352,10 @@ class PdfReaderViewModel @Inject constructor(
         val uri = contentUri ?: return
         val currentPages = _pdfPages.value
         if (index < currentPages.size && currentPages[index] != null) return
-        if (index in loadingPages) return
-        loadingPages.add(index)
+        if (pageRenderJobs[index]?.isActive == true) return
         _failedPages.value = _failedPages.value - index
 
-        viewModelScope.launch {
+        pageRenderJobs[index] = viewModelScope.launch {
             try {
                 val metrics = context.resources.displayMetrics
                 // 1. Fast lower-res preview pass so pages appear almost instantaneously
@@ -2254,8 +2370,6 @@ class PdfReaderViewModel @Inject constructor(
                 if (index < previewUpdated.size && previewUpdated[index] == null) {
                     previewUpdated[index] = preview
                     _pdfPages.value = previewUpdated
-                } else {
-                    preview.recycle()
                 }
 
                 // 2. Sharpen to full 2x display resolution if page is still in the active cache window
@@ -2270,9 +2384,9 @@ class PdfReaderViewModel @Inject constructor(
                 if (index < sharpUpdated.size) {
                     sharpUpdated[index] = sharp
                     _pdfPages.value = sharpUpdated
-                } else {
-                    sharp.recycle()
                 }
+            } catch (ce: kotlinx.coroutines.CancellationException) {
+                throw ce
             } catch (e: Exception) {
                 com.wxn.reader.util.ErrorReportManager.recordAndMap(
                     context = context,
@@ -2283,7 +2397,7 @@ class PdfReaderViewModel @Inject constructor(
                 Logger.e("PdfReaderViewModel::loadPage($index) failed", e)
                 _failedPages.value = _failedPages.value + index
             } finally {
-                loadingPages.remove(index)
+                pageRenderJobs.remove(index)
             }
         }
     }
@@ -2293,6 +2407,11 @@ class PdfReaderViewModel @Inject constructor(
 
         val windowStart = (currentPage - CACHE_RADIUS).coerceAtLeast(0)
         val windowEnd = (currentPage + CACHE_RADIUS).coerceAtMost(_pageCount.value - 1)
+
+        val outOfWindowJobs = pageRenderJobs.keys.filter { it < windowStart || it > windowEnd }
+        for (idx in outOfWindowJobs) {
+            pageRenderJobs.remove(idx)?.cancel()
+        }
 
         val currentList = _pdfPages.value
         val indicesToEvict = mutableListOf<Int>()
@@ -2320,10 +2439,13 @@ class PdfReaderViewModel @Inject constructor(
                 val currentTime = System.currentTimeMillis()
                 lastSaveTime = currentTime
 
-                val newProgression = if (_pageCount.value != 0) {
-                    ((currentPage).toFloat() / _pageCount.value.toFloat()) * 100f
-                } else {
-                    0f
+                val newProgression = when {
+                    _pageCount.value == 1 -> 100f
+                    _pageCount.value > 1 -> {
+                        val denom = (_pageCount.value - 1).coerceAtLeast(1)
+                        ((currentPage.toFloat() / denom.toFloat()) * 100f).coerceIn(0f, 100f)
+                    }
+                    else -> 0f
                 }
 
                 val newReadingStatus = if (newProgression >= 98f) {
@@ -2407,21 +2529,17 @@ class PdfReaderViewModel @Inject constructor(
 
     override fun onCleared() {
         super.onCleared()
-        if (ttsSessionActiveForPdf) {
-            ttsServiceController.stop(context)
-            ttsStateHolder.stopPlaying()
-            ttsSessionActiveForPdf = false
-        }
+        pageRenderJobs.values.forEach { it.cancel() }
+        pageRenderJobs.clear()
         kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.IO).launch {
             pdfBitmapConverter.close()
         }
         _pdfPages.value = emptyList()
-        loadingPages.clear()
         _failedPages.value = emptySet()
     }
 
     companion object {
-        private const val CACHE_RADIUS = 10
+        private const val CACHE_RADIUS = 2
 
         fun formatPdfDisplayTitle(rawTitle: String?, filePath: String?): String {
             val candidate = rawTitle?.trim()?.takeIf { it.isNotBlank() }

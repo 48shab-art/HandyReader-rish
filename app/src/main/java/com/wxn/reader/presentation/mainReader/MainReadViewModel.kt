@@ -4688,6 +4688,29 @@ class MainReadViewModel @Inject constructor(
     private fun restorePerBookVoiceMemory(bookId: Long) {
         if (perBookVoiceRestored || bookId <= 0L) return
         perBookVoiceRestored = true
+        val savedDisplayMode = com.wxn.reader.util.translation.BookTranslationManager.getSavedBookDisplayMode(context, bookId)
+        val savedTargetLang = com.wxn.reader.util.translation.BookTranslationManager.getSavedTargetLang(context)
+        val hasKeys = geminiTtsCredentialStore.getApiKeys().isNotEmpty()
+        val savedEngine = com.wxn.reader.util.translation.BookTranslationManager.getSavedEngine(context, hasKeys)
+        val chIdx = pageController.durChapterIndex.coerceAtLeast(0)
+        val cachedTr = if (savedDisplayMode != com.wxn.reader.util.translation.TranslationDisplayMode.ORIGINAL) {
+            com.wxn.reader.util.translation.BookTranslationManager.loadCachedTranslation(
+                context = context,
+                bookId = bookId,
+                chapterOrPageIndex = chIdx,
+                targetLang = savedTargetLang,
+            )
+        } else {
+            null
+        }
+        _chapterTranslationState.update {
+            it.copy(
+                displayMode = savedDisplayMode,
+                targetLang = savedTargetLang,
+                engine = savedEngine,
+                cachedTranslation = cachedTr,
+            )
+        }
         val currentState = pageController.ttsStateHolder.state.value
         if (currentState.ttsPlayerStatus.isPlaying && currentState.bookId > 0L && currentState.bookId != bookId) {
             return
@@ -5067,15 +5090,11 @@ class MainReadViewModel @Inject constructor(
      */
     fun toggleTts() {
         val trState = _chapterTranslationState.value
-        val activeTranslation = trState.cachedTranslation
         if (trState.isPlayingTranslatedAudio) {
             stopTranslatedAudioListen()
             return
         }
-        if (trState.displayMode != com.wxn.reader.util.translation.TranslationDisplayMode.ORIGINAL &&
-            activeTranslation != null &&
-            activeTranslation.translatedParagraphs.isNotEmpty()
-        ) {
+        if (trState.displayMode != com.wxn.reader.util.translation.TranslationDisplayMode.ORIGINAL) {
             if (autoReadController.isActive) stopAutoReadInternal()
             toggleTranslatedAudioListen()
             return
@@ -5159,6 +5178,8 @@ class MainReadViewModel @Inject constructor(
         if (mode == com.wxn.reader.util.translation.TranslationDisplayMode.ORIGINAL) {
             stopTranslatedAudioListen()
         }
+        val bookId = _book.value?.id ?: _currentBookId.value ?: 0L
+        com.wxn.reader.util.translation.BookTranslationManager.saveBookDisplayMode(context, bookId, mode)
         _chapterTranslationState.update { it.copy(displayMode = mode, errorMessage = null) }
     }
 
@@ -5187,6 +5208,7 @@ class MainReadViewModel @Inject constructor(
             } else {
                 currentState.displayMode
             }
+            com.wxn.reader.util.translation.BookTranslationManager.saveBookDisplayMode(context, bookId, nextMode)
             _chapterTranslationState.update {
                 it.copy(
                     displayMode = nextMode,
@@ -5241,6 +5263,7 @@ class MainReadViewModel @Inject constructor(
                         } else {
                             st.displayMode
                         }
+                        com.wxn.reader.util.translation.BookTranslationManager.saveBookDisplayMode(context, bookId, nextMode)
                         st.copy(
                             isTranslating = false,
                             statusMessage = cached.fallbackNotice,
@@ -5334,26 +5357,14 @@ class MainReadViewModel @Inject constructor(
             stopTranslatedAudioListen()
             return
         }
-        val cached = st.cachedTranslation ?: return
-        val effectiveAudioMode = if (st.displayMode == com.wxn.reader.util.translation.TranslationDisplayMode.BILINGUAL) {
-            st.bilingualAudioMode
+        val bookId = _book.value?.id ?: _currentBookId.value ?: 0L
+        val chIdx = pageController.durChapterIndex.coerceAtLeast(0)
+        val nextMode = if (st.displayMode == com.wxn.reader.util.translation.TranslationDisplayMode.ORIGINAL) {
+            com.wxn.reader.util.translation.TranslationDisplayMode.TRANSLATED
         } else {
-            com.wxn.reader.util.translation.BilingualAudioMode.TRANSLATED_ONLY
+            st.displayMode
         }
-        val rawParagraphs: List<String> = when (effectiveAudioMode) {
-            com.wxn.reader.util.translation.BilingualAudioMode.ORIGINAL_ONLY -> cached.originalParagraphs
-            com.wxn.reader.util.translation.BilingualAudioMode.TRANSLATED_ONLY -> cached.translatedParagraphs
-            com.wxn.reader.util.translation.BilingualAudioMode.BOTH -> {
-                val maxLen = maxOf(cached.originalParagraphs.size, cached.translatedParagraphs.size)
-                buildList {
-                    for (i in 0 until maxLen) {
-                        cached.originalParagraphs.getOrNull(i)?.trim()?.takeIf { it.isNotEmpty() }?.let { add(it) }
-                        cached.translatedParagraphs.getOrNull(i)?.trim()?.takeIf { it.isNotEmpty() }?.let { add(it) }
-                    }
-                }
-            }
-        }
-        if (rawParagraphs.isEmpty()) return
+        com.wxn.reader.util.translation.BookTranslationManager.saveBookDisplayMode(context, bookId, nextMode)
 
         // Route translated / bilingual narration through real TtsPlayer + progressive auto-follow
         pageController.stopTts()
@@ -5365,10 +5376,126 @@ class MainReadViewModel @Inject constructor(
         _showMenu.value = false
         _ttsErrorBanner.value = null
         _ttsPlayStatus.value = TtsPlaybackStatus.PENDING_PLAYING
-        _chapterTranslationState.update { it.copy(isPlayingTranslatedAudio = true, isSheetVisible = false) }
+        _chapterTranslationState.update {
+            it.copy(
+                displayMode = nextMode,
+                isPlayingTranslatedAudio = true,
+                isSheetVisible = false,
+                errorMessage = null,
+            )
+        }
 
         translatedAudioJob = viewModelScope.launch {
-            val chIdx = pageController.durChapterIndex.coerceAtLeast(0)
+            var cached = st.cachedTranslation?.takeIf {
+                it.chapterOrPageIndex == chIdx &&
+                    it.targetLang.equals(st.targetLang, ignoreCase = true) &&
+                    it.translatedParagraphs.isNotEmpty()
+            }
+            if (cached == null && bookId > 0L) {
+                cached = withContext(Dispatchers.IO) {
+                    com.wxn.reader.util.translation.BookTranslationManager.loadCachedTranslation(
+                        context = context,
+                        bookId = bookId,
+                        chapterOrPageIndex = chIdx,
+                        targetLang = st.targetLang,
+                    )
+                }
+            }
+            if (cached == null || cached.translatedParagraphs.isEmpty()) {
+                val paragraphs = extractCurrentChapterParagraphs(chIdx)
+                if (paragraphs.isEmpty()) {
+                    _ttsPlayStatus.value = TtsPlaybackStatus.IDLE
+                    setTtsPanelStatus(TtsPlayerPanelStatus.PanelClose)
+                    _chapterTranslationState.update { it.copy(isPlayingTranslatedAudio = false) }
+                    ToastUtil.show("No readable text found in this chapter.")
+                    return@launch
+                }
+                val detectedFormat = _book.value?.filePath?.substringAfterLast('.', "")
+                    ?.uppercase(java.util.Locale.US)
+                    ?.ifBlank { "EPUB" }
+                    ?: "EPUB"
+                _chapterTranslationState.update {
+                    it.copy(isTranslating = true, statusMessage = "Translating for Listen...")
+                }
+                val trResult = com.wxn.reader.util.translation.BookTranslationManager.translateParagraphs(
+                    context = context,
+                    bookId = bookId,
+                    chapterOrPageIndex = chIdx,
+                    originalParagraphs = paragraphs,
+                    targetLang = st.targetLang,
+                    engine = st.engine,
+                    geminiApiKeys = geminiTtsCredentialStore.getApiKeys(),
+                    sourceLang = _book.value?.language ?: "en",
+                    bookFormat = detectedFormat,
+                    forceRefresh = false,
+                    onStatus = { status ->
+                        _chapterTranslationState.update { it.copy(statusMessage = status) }
+                    },
+                )
+                val resolved = trResult.getOrElse { error ->
+                    val mapped = com.wxn.reader.util.ErrorReportManager.recordAndMap(
+                        context = context,
+                        throwable = error,
+                        bookFormat = detectedFormat,
+                        modelCalled = if (st.engine == com.wxn.reader.util.translation.TranslationEngine.SMART_AI) {
+                            com.wxn.reader.util.translation.BookTranslationManager.GEMINI_TEXT_MODEL
+                        } else {
+                            "mlkit-offline"
+                        },
+                    )
+                    _ttsPlayStatus.value = TtsPlaybackStatus.IDLE
+                    setTtsPanelStatus(TtsPlayerPanelStatus.PanelClose)
+                    _chapterTranslationState.update {
+                        it.copy(
+                            isTranslating = false,
+                            isPlayingTranslatedAudio = false,
+                            statusMessage = null,
+                            errorMessage = mapped.userMessage,
+                        )
+                    }
+                    ToastUtil.show(mapped.userMessage)
+                    return@launch
+                }
+                cached = resolved
+                _chapterTranslationState.update {
+                    it.copy(
+                        isTranslating = false,
+                        statusMessage = resolved.fallbackNotice,
+                        cachedTranslation = resolved,
+                    )
+                }
+                if (!resolved.fallbackNotice.isNullOrBlank()) {
+                    ToastUtil.show(resolved.fallbackNotice)
+                }
+            } else {
+                _chapterTranslationState.update { it.copy(cachedTranslation = cached) }
+            }
+
+            val effectiveAudioMode = if (nextMode == com.wxn.reader.util.translation.TranslationDisplayMode.BILINGUAL) {
+                st.bilingualAudioMode
+            } else {
+                com.wxn.reader.util.translation.BilingualAudioMode.TRANSLATED_ONLY
+            }
+            val rawParagraphs: List<String> = when (effectiveAudioMode) {
+                com.wxn.reader.util.translation.BilingualAudioMode.ORIGINAL_ONLY -> cached.originalParagraphs
+                com.wxn.reader.util.translation.BilingualAudioMode.TRANSLATED_ONLY -> cached.translatedParagraphs
+                com.wxn.reader.util.translation.BilingualAudioMode.BOTH -> {
+                    val maxLen = maxOf(cached.originalParagraphs.size, cached.translatedParagraphs.size)
+                    buildList {
+                        for (i in 0 until maxLen) {
+                            cached.originalParagraphs.getOrNull(i)?.trim()?.takeIf { it.isNotEmpty() }?.let { add(it) }
+                            cached.translatedParagraphs.getOrNull(i)?.trim()?.takeIf { it.isNotEmpty() }?.let { add(it) }
+                        }
+                    }
+                }
+            }
+            if (rawParagraphs.isEmpty()) {
+                _ttsPlayStatus.value = TtsPlaybackStatus.IDLE
+                setTtsPanelStatus(TtsPlayerPanelStatus.PanelClose)
+                _chapterTranslationState.update { it.copy(isPlayingTranslatedAudio = false) }
+                return@launch
+            }
+
             val lines = ArrayList<TextLine>(rawParagraphs.size)
             val readerTexts = ArrayList<ReaderText>(rawParagraphs.size)
             rawParagraphs.forEachIndexed { idx, p ->

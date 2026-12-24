@@ -69,7 +69,7 @@ object UiLabPreferences {
         if (prefs != null) return
         val sp = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
         prefs = sp
-        if (!BuildConfig.DEBUG) {
+        if (!BuildConfig.ENABLE_UI_LAB) {
             _state.value = UiLabState()
             return
         }
@@ -95,55 +95,55 @@ object UiLabPreferences {
     }
 
     fun recordColdStartMs(ms: Long) {
-        if (BuildConfig.DEBUG && ms > 0L) {
+        if (BuildConfig.ENABLE_UI_LAB && ms > 0L) {
             _coldStartMs.value = ms
         }
     }
 
     fun recordBookOpenMs(ms: Long) {
-        if (BuildConfig.DEBUG && ms >= 0L) {
+        if (BuildConfig.ENABLE_UI_LAB && ms >= 0L) {
             _bookOpenMs.value = ms
         }
     }
 
     fun unlock() {
-        if (!BuildConfig.DEBUG) return
+        if (!BuildConfig.ENABLE_UI_LAB) return
         update { it.copy(unlocked = true) }
         prefs?.edit()?.putBoolean(KEY_UNLOCKED, true)?.apply()
     }
 
     fun setPlayerStyle(value: PlayerStylePref) {
-        if (!BuildConfig.DEBUG) return
+        if (!BuildConfig.ENABLE_UI_LAB) return
         update { it.copy(playerStyle = value) }
         prefs?.edit()?.putString(KEY_PLAYER_STYLE, value.name)?.apply()
     }
 
     fun setEnginePlacement(value: EnginePlacementPref) {
-        if (!BuildConfig.DEBUG) return
+        if (!BuildConfig.ENABLE_UI_LAB) return
         update { it.copy(enginePlacement = value) }
         prefs?.edit()?.putString(KEY_ENGINE_PLACEMENT, value.name)?.apply()
     }
 
     fun setPlayerHeight(value: PlayerHeightPref) {
-        if (!BuildConfig.DEBUG) return
+        if (!BuildConfig.ENABLE_UI_LAB) return
         update { it.copy(playerHeight = value) }
         prefs?.edit()?.putString(KEY_PLAYER_HEIGHT, value.name)?.apply()
     }
 
     fun setScrollPhysics(value: ScrollPhysicsPref) {
-        if (!BuildConfig.DEBUG) return
+        if (!BuildConfig.ENABLE_UI_LAB) return
         update { it.copy(scrollPhysics = value) }
         prefs?.edit()?.putString(KEY_SCROLL_PHYSICS, value.name)?.apply()
     }
 
     fun setCoverSeedMode(value: CoverSeedModePref) {
-        if (!BuildConfig.DEBUG) return
+        if (!BuildConfig.ENABLE_UI_LAB) return
         update { it.copy(coverSeedMode = value) }
         prefs?.edit()?.putString(KEY_COVER_SEED_MODE, value.name)?.apply()
     }
 
     fun setDebugTimingHud(enabled: Boolean) {
-        if (!BuildConfig.DEBUG) return
+        if (!BuildConfig.ENABLE_UI_LAB) return
         update { it.copy(debugTimingHud = enabled) }
         prefs?.edit()?.putBoolean(KEY_DEBUG_TIMING_HUD, enabled)?.apply()
     }

@@ -169,6 +169,18 @@ object BookTranslationManager {
         prefs(context).edit().putString(KEY_BILINGUAL_AUDIO_MODE, mode.name).apply()
     }
 
+    fun getSavedBookDisplayMode(context: Context, bookId: Long): TranslationDisplayMode {
+        if (bookId <= 0L) return TranslationDisplayMode.ORIGINAL
+        val raw = prefs(context).getString("book_display_mode_$bookId", null)
+        return runCatching { raw?.let { TranslationDisplayMode.valueOf(it) } }
+            .getOrNull() ?: TranslationDisplayMode.ORIGINAL
+    }
+
+    fun saveBookDisplayMode(context: Context, bookId: Long, mode: TranslationDisplayMode) {
+        if (bookId <= 0L) return
+        prefs(context).edit().putString("book_display_mode_$bookId", mode.name).apply()
+    }
+
     fun cacheFile(context: Context, bookId: Long, chapterOrPageIndex: Int, targetLang: String): File {
         val safeLang = targetLang.lowercase().replace(Regex("[^a-z0-9_-]"), "")
         val dir = File(context.applicationContext.filesDir, "translations/$bookId")
@@ -254,11 +266,21 @@ object BookTranslationManager {
                     },
                     onFailure = { error ->
                         val mapped = ErrorReportManager.mapError(error)
-                        if (mapped.isNetworkOrTimeout) {
+                        if (mapped.isTransientRateOrBusy || mapped.isNetworkOrTimeout) {
                             effectiveEngine = TranslationEngine.OFFLINE
-                            val offlineMsg = "Weak or no internet — translated offline"
+                            val offlineMsg = if (mapped.isTransientRateOrBusy) {
+                                "Smart AI busy — translated offline"
+                            } else {
+                                "Weak or no internet — translated offline"
+                            }
                             fallbackNotice = offlineMsg
-                            onStatus?.invoke("Weak or no internet. Using Offline mode...")
+                            onStatus?.invoke(
+                                if (mapped.isTransientRateOrBusy) {
+                                    "Smart AI busy — switching to Offline mode..."
+                                } else {
+                                    "Weak or no internet. Using Offline mode..."
+                                }
+                            )
                             translateWithMlKit(
                                 paragraphs = cleanedInput,
                                 sourceLangCode = sourceLang,
@@ -552,7 +574,7 @@ object BookTranslationManager {
         if (clean.size == expected) return clean
         if (clean.isEmpty()) return original
         val result = MutableList(expected) { idx ->
-            if (idx < clean.size) clean[idx] else ""
+            if (idx < clean.size) clean[idx] else original.getOrElse(idx) { "" }
         }
         if (clean.size > expected) {
             result[expected - 1] = clean.drop(expected - 1).joinToString(" ")

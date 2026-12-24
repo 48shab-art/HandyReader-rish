@@ -58,7 +58,7 @@ android {
         val taskNamesLower = gradle.startParameter.taskNames.map { it.lowercase() }
         val isDebugOnlyBuild = taskNamesLower.any { it.contains("debug") } &&
             taskNamesLower.none { it.contains("release") || it.contains("bundle") }
-        versionName = if (isDebugOnlyBuild) "Pass 5.4a" else "1.24.260917"
+        versionName = if (isDebugOnlyBuild) "Pass 5.4b" else "1.24.260917"
         multiDexEnabled = true
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
@@ -67,8 +67,9 @@ android {
         }
 
         buildConfigField("String", "RELEASE_DATE", "\"${SimpleDateFormat("yyyy-MM-dd HH:mm:ss").format(Date())}\"")
-        buildConfigField("String", "PASS_TAG", "\"Pass5.4a\"")
-        buildConfigField("String", "PASS_LABEL", "\"Pass 5.4a\"")
+        buildConfigField("String", "PASS_TAG", "\"Pass5.4b\"")
+        buildConfigField("String", "PASS_LABEL", "\"Pass 5.4b\"")
+        buildConfigField("boolean", "ENABLE_UI_LAB", "false")
         buildConfigField("String", "FEEDBACK_API_URL", "\"https://handyreader.top\"")
         buildConfigField("String", "API_KEY", "\"${apikeyProperties.getProperty("apiKey", "")}\"")
         buildConfigField("String", "EDGE_TTS_KEY", "\"${apikeyProperties.getProperty("EDGE_TTS_API_KEY", "")}\"")
@@ -113,6 +114,7 @@ android {
     buildTypes {
         release {
             buildConfigField("String", "RELEASE_DATE", "\"${SimpleDateFormat("yyyy-MM-dd HH:mm:ss").format(Date())}\"")
+            buildConfigField("boolean", "ENABLE_UI_LAB", "false")
 
             isMinifyEnabled = true
             isShrinkResources = true
@@ -162,12 +164,14 @@ android {
             )
             buildConfigField("String", "PASS_TAG", "\"Reltest\"")
             buildConfigField("String", "PASS_LABEL", "\"R8 Test\"")
+            buildConfigField("boolean", "ENABLE_UI_LAB", "true")
         }
         debug {
             // 添加后缀，使 debug 包的应用ID变成 com.your.app.debug
             applicationIdSuffix = ".debug"
             signingConfig = signingConfigs.getByName("debug")
             buildConfigField("String", "RELEASE_DATE", "\"${SimpleDateFormat("yyyy-MM-dd HH:mm:ss").format(Date())}\"")
+            buildConfigField("boolean", "ENABLE_UI_LAB", "true")
 
             isMinifyEnabled = false
             isShrinkResources = false
