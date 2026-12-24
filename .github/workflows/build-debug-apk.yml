@@ -7,8 +7,8 @@ on:
   workflow_dispatch:
 
 env:
-  PASS_TAG: Pass5.3b
-  PASS_LABEL: Pass 5.3b
+  PASS_TAG: Pass5.4a
+  PASS_LABEL: Pass 5.4a
 
 jobs:
   build:
@@ -175,6 +175,7 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: HandyReader-Debug-APK
+          retention-days: 5
           path: |
             app/build/outputs/apk/debug/*.apk
             gradle_build.log

@@ -21,6 +21,21 @@ class OfflineTtsDownloadManager @Inject constructor(
 ) {
     private val workManager: WorkManager by lazy { WorkManager.getInstance(context) }
 
+    private data class QueuedDownloadItem(
+        val bookId: Long,
+        val chapterIndex: Int,
+        val mode: OfflineTtsMode,
+        val priority: Int,
+        val targetFolderName: String,
+    )
+
+    private val enqueuedLock = Any()
+    private val enqueuedItems = LinkedHashMap<String, QueuedDownloadItem>()
+
+    init {
+        TtsDownloadPriorityCoordinator.activeDownloadManager = this
+    }
+
     fun downloadChapter(
         bookId: Long,
         chapterIndex: Int,
@@ -29,6 +44,11 @@ class OfflineTtsDownloadManager @Inject constructor(
         targetFolderName: String = "default",
     ) {
         if (bookId <= 0L || chapterIndex < 0) return
+        val workKey = "${bookId}_${chapterIndex}_${mode.name}"
+        synchronized(enqueuedLock) {
+            enqueuedItems[workKey] = QueuedDownloadItem(bookId, chapterIndex, mode, priority, targetFolderName)
+        }
+        priorityCoordinator.onWorkEnqueued(workKey)
         repository.updateState(bookId, chapterIndex, OfflineChapterDownloadState.Queued, targetFolderName)
         val request = OfflineTtsDownloadWorker.buildRequest(bookId, chapterIndex, mode, priority)
         workManager.enqueueUniqueWork(
@@ -45,25 +65,83 @@ class OfflineTtsDownloadManager @Inject constructor(
         firstPriority: Int = TtsDownloadPriorityCoordinator.PRIORITY_1_NEXT_CHAPTER_UP,
     ) {
         val distinct = chapterIndices.distinct()
+        // Pre-register all chapters in coordinator before enqueuing so multi-chapter queued
+        // counts and session totals stay accurate across sequential chapter downloads.
+        distinct.forEachIndexed { idx, chapterIndex ->
+            if (bookId > 0L && chapterIndex >= 0) {
+                val tier = if (idx == 0) firstPriority else TtsDownloadPriorityCoordinator.PRIORITY_2_QUEUED_CHAPTERS
+                val workKey = "${bookId}_${chapterIndex}_${mode.name}"
+                synchronized(enqueuedLock) {
+                    enqueuedItems[workKey] = QueuedDownloadItem(bookId, chapterIndex, mode, tier, "default")
+                }
+                priorityCoordinator.onWorkEnqueued(workKey)
+            }
+        }
         distinct.forEachIndexed { idx, chapterIndex ->
             val tier = if (idx == 0) firstPriority else TtsDownloadPriorityCoordinator.PRIORITY_2_QUEUED_CHAPTERS
             downloadChapter(bookId, chapterIndex, mode, priority = tier)
         }
     }
 
+    fun pauseAllDownloads() {
+        val pendingSnapshot = synchronized(enqueuedLock) {
+            enqueuedItems.values.filter { item ->
+                !repository.isChapterDownloaded(item.bookId, item.chapterIndex)
+            }
+        }
+        priorityCoordinator.setPausedState(paused = true, pausedQueueCount = pendingSnapshot.size)
+        workManager.cancelAllWorkByTag(OfflineTtsDownloadWorker.TAG_ALL_OFFLINE_TTS)
+    }
+
+    fun resumeAllDownloads() {
+        val toResume = synchronized(enqueuedLock) {
+            enqueuedItems.values.filter { item ->
+                !repository.isChapterDownloaded(item.bookId, item.chapterIndex)
+            }
+        }
+        if (toResume.isEmpty()) {
+            priorityCoordinator.clearAllSessionState()
+            return
+        }
+        priorityCoordinator.setPausedState(paused = false)
+        toResume.forEach { item ->
+            priorityCoordinator.onWorkEnqueued("${item.bookId}_${item.chapterIndex}_${item.mode.name}")
+        }
+        toResume.forEach { item ->
+            downloadChapter(
+                bookId = item.bookId,
+                chapterIndex = item.chapterIndex,
+                mode = item.mode,
+                priority = item.priority,
+                targetFolderName = item.targetFolderName,
+            )
+        }
+    }
+
     fun cancelChapterDownload(bookId: Long, chapterIndex: Int) {
         workManager.cancelUniqueWork(OfflineTtsDownloadWorker.uniqueWorkName(bookId, chapterIndex))
         OfflineTtsMode.entries.forEach { mode ->
+            val workKey = "${bookId}_${chapterIndex}_${mode.name}"
+            synchronized(enqueuedLock) { enqueuedItems.remove(workKey) }
+            priorityCoordinator.onWorkRemovedFromQueue(workKey)
             workManager.cancelUniqueWork(OfflineTtsDownloadWorker.uniqueWorkName(bookId, chapterIndex, mode))
         }
         repository.updateState(bookId, chapterIndex, OfflineChapterDownloadState.NotDownloaded)
     }
 
     fun cancelBookDownloads(bookId: Long) {
+        synchronized(enqueuedLock) {
+            val keys = enqueuedItems.filterValues { it.bookId == bookId }.keys.toList()
+            keys.forEach {
+                enqueuedItems.remove(it)
+                priorityCoordinator.onWorkRemovedFromQueue(it)
+            }
+        }
         workManager.cancelAllWorkByTag(OfflineTtsDownloadWorker.bookTag(bookId))
     }
 
     fun cancelAllDownloads() {
+        synchronized(enqueuedLock) { enqueuedItems.clear() }
         workManager.cancelAllWorkByTag(OfflineTtsDownloadWorker.TAG_ALL_OFFLINE_TTS)
         priorityCoordinator.clearAllSessionState()
     }

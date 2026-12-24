@@ -421,6 +421,7 @@ class CloudTtsAudioEngine(
         pendingResumeOffsetMs = currentChunkPositionMs
         persistResumeState()
         isPlayingFlag = false
+        pauseAndFlushTrackWithFade()
         val prevJob = playJob
         playJob = null
         prevJob?.cancel()
@@ -428,7 +429,6 @@ class CloudTtsAudioEngine(
             playbackMutex.withLock {
                 if (playbackGenerationId.get() == genId) {
                     runCatching { prevJob?.cancelAndJoin() }
-                    pauseAndFlushTrackWithFade()
                 }
             }
         }
@@ -438,6 +438,7 @@ class CloudTtsAudioEngine(
         val genId = playbackGenerationId.incrementAndGet()
         persistResumeState()
         isPlayingFlag = false
+        pauseAndFlushTrackWithFade()
         val prevJob = playJob
         playJob = null
         prevJob?.cancel()
@@ -452,9 +453,9 @@ class CloudTtsAudioEngine(
         edgeFallbackChunksRemaining = 0
         scope.launch(exceptionHandler) {
             playbackMutex.withLock {
+                runCatching { prevJob?.cancelAndJoin() }
+                clearPrefetchCache()
                 if (playbackGenerationId.get() == genId) {
-                    runCatching { prevJob?.cancelAndJoin() }
-                    clearPrefetchCache()
                     releaseTrackWithFade()
                 }
             }
@@ -758,6 +759,9 @@ class CloudTtsAudioEngine(
         if (targetChunkIndex !in list.indices) return
         val genId = playbackGenerationId.incrementAndGet()
         val wasPlaying = isPlayingFlag
+        if (wasPlaying) {
+            pauseAndFlushTrackWithFade()
+        }
         val prevJob = playJob
         playJob = null
         prevJob?.cancel()
@@ -780,15 +784,13 @@ class CloudTtsAudioEngine(
             isPlayingFlag = true
             scope.launch(exceptionHandler) {
                 playbackMutex.withLock {
-                    if (playbackGenerationId.get() != genId || !isPlayingFlag || !scope.isActive) {
-                        return@withLock
-                    }
                     runCatching { prevJob?.cancelAndJoin() }
                     clearPrefetchCache()
-                    releaseTrackWithFade()
                     if (playbackGenerationId.get() != genId || !isPlayingFlag || !scope.isActive) {
+                        pauseAndFlushTrackWithFade()
                         return@withLock
                     }
+                    releaseTrackWithFade()
                     playJob = scope.launch(exceptionHandler) {
                         try {
                             runPlaybackLoop(genId)
@@ -809,8 +811,8 @@ class CloudTtsAudioEngine(
         } else {
             scope.launch(exceptionHandler) {
                 playbackMutex.withLock {
+                    runCatching { prevJob?.cancelAndJoin() }
                     if (playbackGenerationId.get() == genId) {
-                        runCatching { prevJob?.cancelAndJoin() }
                         releaseTrackWithFade()
                     }
                 }

@@ -236,12 +236,49 @@ object HinglishDialogueRouter {
         val targetChannels = segments.first().channelCount.coerceIn(1, 2)
         val normalized = segments.map { seg ->
             normalizePcm(seg, targetRate, targetChannels)
+        }.filter { it.isNotEmpty() }
+        if (normalized.isEmpty()) {
+            return PcmAudio(ByteArray(0), targetRate, targetChannels)
         }
         val totalSize = normalized.sumOf { it.size }
         val out = ByteArray(totalSize)
+        val outBuf = ByteBuffer.wrap(out).order(ByteOrder.LITTLE_ENDIAN)
+        val bytesPerFrame = 2 * targetChannels
+        val fadeFrames = ((targetRate * 12) / 1000).coerceAtLeast(1)
+
         var offset = 0
-        for (bytes in normalized) {
+        for ((idx, bytes) in normalized.withIndex()) {
             bytes.copyInto(out, destinationOffset = offset)
+            val segFrames = bytes.size / bytesPerFrame
+            if (segFrames > 1) {
+                val applyFadeIn = idx > 0
+                val applyFadeOut = idx < normalized.lastIndex
+                val actualFade = minOf(fadeFrames, segFrames / 2)
+                if (actualFade > 0) {
+                    if (applyFadeIn) {
+                        for (f in 0 until actualFade) {
+                            val gain = f.toFloat() / actualFade.toFloat()
+                            for (ch in 0 until targetChannels) {
+                                val bytePos = offset + (f * targetChannels + ch) * 2
+                                val sample = outBuf.getShort(bytePos).toInt()
+                                outBuf.putShort(bytePos, (sample * gain).toInt().toShort())
+                            }
+                        }
+                    }
+                    if (applyFadeOut) {
+                        val fadeStartFrame = segFrames - actualFade
+                        for (f in 0 until actualFade) {
+                            val gain = (actualFade - 1 - f).toFloat() / actualFade.toFloat()
+                            val frameIdx = fadeStartFrame + f
+                            for (ch in 0 until targetChannels) {
+                                val bytePos = offset + (frameIdx * targetChannels + ch) * 2
+                                val sample = outBuf.getShort(bytePos).toInt()
+                                outBuf.putShort(bytePos, (sample * gain).toInt().toShort())
+                            }
+                        }
+                    }
+                }
+            }
             offset += bytes.size
         }
         return PcmAudio(

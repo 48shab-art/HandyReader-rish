@@ -204,7 +204,11 @@ class OfflineTtsDownloadWorker @AssistedInject constructor(
                 ?: TtsPreferences.DEFAULT_GEMINI_STYLE_PROMPT
             val edgeVoice = ttsPrefs?.edgeVoice ?: TtsPreferences.DEFAULT_EDGE_VOICE
             val edgeVoiceOpt = TtsVoiceCatalog.findEdgeVoice(edgeVoice)
-            val dualVoiceEnabled = ttsPrefs?.dualVoiceHindiDialogue ?: false
+            val dualVoiceEnabled = if (mode == OfflineTtsMode.HIGH_QUALITY_GEMINI) {
+                false
+            } else {
+                ttsPrefs?.dualVoiceHindiDialogue ?: false
+            }
             val hindiDialogueVoice = ttsPrefs?.hindiDialogueVoice ?: TtsPreferences.DEFAULT_HINDI_VOICE
             val devanagariHinglish = ttsPrefs?.devanagariHinglishAudio ?: true
             val customPronunciationsJson = ttsPrefs?.customPronunciationsJson.orEmpty()

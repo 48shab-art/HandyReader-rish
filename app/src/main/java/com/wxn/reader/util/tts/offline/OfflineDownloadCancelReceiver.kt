@@ -6,17 +6,36 @@ import android.content.Intent
 import androidx.work.WorkManager
 
 /**
- * Cancels active/queued offline TTS chapter downloads when the user taps Cancel
- * on the Chrome-style download notification.
+ * Handles Cancel, Pause, and Resume actions from the Chrome-style offline TTS download notification.
  */
 class OfflineDownloadCancelReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent?) {
-        if (intent?.action == ACTION_CANCEL_ALL_DOWNLOADS) {
-            WorkManager.getInstance(context).cancelAllWorkByTag(OfflineTtsDownloadWorker.TAG_ALL_OFFLINE_TTS)
+        when (intent?.action) {
+            ACTION_CANCEL_ALL_DOWNLOADS -> {
+                val manager = TtsDownloadPriorityCoordinator.activeDownloadManager
+                if (manager != null) {
+                    manager.cancelAllDownloads()
+                } else {
+                    WorkManager.getInstance(context).cancelAllWorkByTag(OfflineTtsDownloadWorker.TAG_ALL_OFFLINE_TTS)
+                }
+            }
+            ACTION_PAUSE_DOWNLOADS -> {
+                val manager = TtsDownloadPriorityCoordinator.activeDownloadManager
+                if (manager != null) {
+                    manager.pauseAllDownloads()
+                } else {
+                    WorkManager.getInstance(context).cancelAllWorkByTag(OfflineTtsDownloadWorker.TAG_ALL_OFFLINE_TTS)
+                }
+            }
+            ACTION_RESUME_DOWNLOADS -> {
+                TtsDownloadPriorityCoordinator.activeDownloadManager?.resumeAllDownloads()
+            }
         }
     }
 
     companion object {
         const val ACTION_CANCEL_ALL_DOWNLOADS = "com.wxn.reader.action.CANCEL_ALL_OFFLINE_TTS_DOWNLOADS"
+        const val ACTION_PAUSE_DOWNLOADS = "com.wxn.reader.action.PAUSE_OFFLINE_TTS_DOWNLOADS"
+        const val ACTION_RESUME_DOWNLOADS = "com.wxn.reader.action.RESUME_OFFLINE_TTS_DOWNLOADS"
     }
 }

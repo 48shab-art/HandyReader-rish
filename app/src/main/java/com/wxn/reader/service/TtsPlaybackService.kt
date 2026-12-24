@@ -5,8 +5,10 @@ import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
+import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
 import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
 import android.graphics.Bitmap
@@ -264,6 +266,25 @@ class TtsPlaybackService : MediaSessionService() {
     private var audioFocusRequest: AudioFocusRequest? = null
     private var audioFocusChangeListener: AudioManager.OnAudioFocusChangeListener? = null
 
+    @Volatile
+    private var hasAudioFocus = false
+
+    @Volatile
+    private var isNoisyReceiverRegistered = false
+
+    private val becomingNoisyReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context?, intent: Intent?) {
+            if (intent?.action == AudioManager.ACTION_AUDIO_BECOMING_NOISY) {
+                val st = ttsStateHolder.state.value
+                if (st.isPlaying || st.ttsPlayerStatus == TtsPlaybackStatus.PENDING_PLAYING || st.isBuffering) {
+                    Logger.i("TtsPlaybackService: ACTION_AUDIO_BECOMING_NOISY -> pausing TTS")
+                    pausedByFocusLoss = false
+                    pauseTts()
+                }
+            }
+        }
+    }
+
     // True when the current pause was triggered by a transient audio-focus loss
     // (e.g. an incoming call). Lets us auto-resume on focus gain without resuming
     // a pause the user requested manually.
@@ -442,23 +463,13 @@ class TtsPlaybackService : MediaSessionService() {
             }
         }
 
-        if (state.isPlaying || state.ttsPlayerStatus == TtsPlaybackStatus.PENDING_PLAYING || state.isBuffering) {
+        val activePlayback = state.isPlaying || state.ttsPlayerStatus == TtsPlaybackStatus.PENDING_PLAYING || state.isBuffering
+        if (activePlayback) {
             acquireWakeLock()
+            registerNoisyReceiver()
         } else {
             releaseWakeLock()
-        }
-
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            audioFocusRequest?.let { request ->
-                val audioManager = getSystemService(Context.AUDIO_SERVICE) as AudioManager
-                if (state.isPlaying) {
-                    audioManager.requestAudioFocus(request)
-                }
-                // Do NOT abandon focus while merely paused: a transient loss (e.g. an
-                // incoming call) requires us to keep the request so the framework
-                // delivers AUDIOFOCUS_GAIN when the call ends and we can auto-resume.
-                // Focus is released for good in stopTts()/releaseAudioFocus().
-            }
+            unregisterNoisyReceiver()
         }
     }
 
@@ -474,53 +485,100 @@ class TtsPlaybackService : MediaSessionService() {
         return START_STICKY
     }
 
+    private fun registerNoisyReceiver() {
+        if (isNoisyReceiverRegistered) return
+        runCatching {
+            val filter = IntentFilter(AudioManager.ACTION_AUDIO_BECOMING_NOISY)
+            ContextCompat.registerReceiver(
+                this,
+                becomingNoisyReceiver,
+                filter,
+                ContextCompat.RECEIVER_NOT_EXPORTED,
+            )
+            isNoisyReceiverRegistered = true
+        }.onFailure {
+            Logger.w("TtsPlaybackService: registerNoisyReceiver failed: ${it.message}")
+        }
+    }
+
+    private fun unregisterNoisyReceiver() {
+        if (!isNoisyReceiverRegistered) return
+        runCatching {
+            unregisterReceiver(becomingNoisyReceiver)
+        }
+        isNoisyReceiverRegistered = false
+    }
+
     // Explicitly acquire audio focus when playback (re)starts. This must NOT rely on
     // the TtsState.isPlaying snapshot: at the point playback is kicked off the status is
     // still PENDING_PLAYING (PLAYING is only set later from sentence-progress callbacks),
     // so requesting focus off isPlaying would silently never happen and we would never
     // receive focus-loss callbacks for incoming calls.
     private fun acquireAudioFocus() {
+        if (hasAudioFocus) return
+        val audioManager = getSystemService(Context.AUDIO_SERVICE) as AudioManager
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            if (audioFocusRequest == null) {
+                initAudioFocus()
+            }
             audioFocusRequest?.let { request ->
-                val audioManager = getSystemService(Context.AUDIO_SERVICE) as AudioManager
-                audioManager.requestAudioFocus(request)
+                val result = audioManager.requestAudioFocus(request)
+                hasAudioFocus = (result == AudioManager.AUDIOFOCUS_REQUEST_GRANTED)
+                Logger.i("Audio focus request result (API >= O): $result, hasAudioFocus=$hasAudioFocus")
+            }
+        } else {
+            if (audioFocusChangeListener == null) {
+                initAudioFocus()
+            }
+            audioFocusChangeListener?.let { listener ->
+                @Suppress("DEPRECATION")
+                val result = audioManager.requestAudioFocus(
+                    listener,
+                    AudioManager.STREAM_MUSIC,
+                    AudioManager.AUDIOFOCUS_GAIN,
+                )
+                hasAudioFocus = (result == AudioManager.AUDIOFOCUS_REQUEST_GRANTED)
             }
         }
     }
 
     private fun initAudioFocus() {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            val listener = AudioManager.OnAudioFocusChangeListener { focusChange ->
-                when (focusChange) {
-                    // Permanent loss (another app took focus for good): pause and do
-                    // not arm auto-resume — no AUDIOFOCUS_GAIN will follow.
-                    AudioManager.AUDIOFOCUS_LOSS -> {
-                        pausedByFocusLoss = false
+        val listener = AudioManager.OnAudioFocusChangeListener { focusChange ->
+            when (focusChange) {
+                // Permanent loss (another app took focus for good): pause and do
+                // not arm auto-resume — no AUDIOFOCUS_GAIN will follow.
+                AudioManager.AUDIOFOCUS_LOSS -> {
+                    hasAudioFocus = false
+                    pausedByFocusLoss = false
+                    pauseTts()
+                }
+                // Transient loss such as an incoming call. We also treat the
+                // "can duck" case as a full pause: spoken content is useless at a
+                // ducked volume, and setWillPauseWhenDucked(true) normally turns
+                // ducking into a plain transient loss anyway. Arm auto-resume
+                // if playing, pending, or buffering so calls during buffering
+                // are never talked over.
+                AudioManager.AUDIOFOCUS_LOSS_TRANSIENT,
+                AudioManager.AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK -> {
+                    val st = ttsStateHolder.state.value
+                    if (st.isPlaying || st.ttsPlayerStatus == TtsPlaybackStatus.PENDING_PLAYING || st.isBuffering) {
+                        pausedByFocusLoss = true
                         pauseTts()
                     }
-                    // Transient loss such as an incoming call. We also treat the
-                    // "can duck" case as a full pause: spoken content is useless at a
-                    // ducked volume, and setWillPauseWhenDucked(true) normally turns
-                    // ducking into a plain transient loss anyway. Only arm auto-resume
-                    // if we were actually playing, so a user pause is left untouched.
-                    AudioManager.AUDIOFOCUS_LOSS_TRANSIENT,
-                    AudioManager.AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK -> {
-                        if (ttsStateHolder.state.value.isPlaying) {
-                            pausedByFocusLoss = true
-                            pauseTts()
-                        }
-                    }
-                    // Focus regained (e.g. the call ended): resume only if we are the
-                    // ones who paused because of the focus loss.
-                    AudioManager.AUDIOFOCUS_GAIN -> {
-                        if (pausedByFocusLoss) {
-                            pausedByFocusLoss = false
-                            resumeTts()
-                        }
+                }
+                // Focus regained (e.g. the call ended): resume only if we are the
+                // ones who paused because of the focus loss.
+                AudioManager.AUDIOFOCUS_GAIN -> {
+                    hasAudioFocus = true
+                    if (pausedByFocusLoss) {
+                        pausedByFocusLoss = false
+                        resumeTts()
                     }
                 }
             }
-            audioFocusChangeListener = listener
+        }
+        audioFocusChangeListener = listener
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             audioFocusRequest =
                 AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN)
                     .setAudioAttributes(
@@ -567,6 +625,7 @@ class TtsPlaybackService : MediaSessionService() {
 
     fun pauseTts() {
         Logger.i("TtsPlaybackService: pauseTts")
+        unregisterNoisyReceiver()
         scope.launchMain {
             ttsStateHolder.pauseTimerSession()
             ttsNavigator?.pause()
@@ -581,6 +640,7 @@ class TtsPlaybackService : MediaSessionService() {
         // Once playback resumes there is no pending focus-loss pause to recover from.
         pausedByFocusLoss = false
         acquireAudioFocus()
+        registerNoisyReceiver()
         scope.launchMain {
             ttsStateHolder.startPlaying()
             ttsStateHolder.startTimerSession()
@@ -598,6 +658,7 @@ class TtsPlaybackService : MediaSessionService() {
     fun stopTts() {
         Logger.i("TtsPlaybackService: stopTts")
         pausedByFocusLoss = false
+        unregisterNoisyReceiver()
         ttsStateHolder.stopPlaying()
         ttsNavigator?.stop()
         mediaSession?.player?.stop()
@@ -608,6 +669,7 @@ class TtsPlaybackService : MediaSessionService() {
             @Suppress("DEPRECATION")
             stopForeground(true)
         }
+        isForegroundStarted = false
         //--------------------
         notificationManager?.cancel(NOTIFICATION_ID)
         scope.cancel()
@@ -1239,6 +1301,7 @@ class TtsPlaybackService : MediaSessionService() {
 
     override fun onDestroy() {
         Logger.i("TtsPlaybackService: 销毁")
+        unregisterNoisyReceiver()
 
         notificationManager?.cancel(NOTIFICATION_ID)
 
@@ -1259,6 +1322,27 @@ class TtsPlaybackService : MediaSessionService() {
         releaseWakeLock()
         releaseAudioFocus()
         super.onDestroy()
+    }
+
+    override fun onTimeout(startId: Int, fgsType: Int) {
+        Logger.w("TtsPlaybackService: onTimeout startId=$startId fgsType=$fgsType")
+        pausedByFocusLoss = false
+        unregisterNoisyReceiver()
+        ttsStateHolder.pauseTimerSession()
+        ttsNavigator?.pause()
+        mediaSession?.player?.pause()
+        ttsStateHolder.pausedPlay()
+        releaseWakeLock()
+        releaseAudioFocus()
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+            stopForeground(STOP_FOREGROUND_REMOVE)
+        } else {
+            @Suppress("DEPRECATION")
+            stopForeground(true)
+        }
+        isForegroundStarted = false
+        stopSelf()
+        super.onTimeout(startId, fgsType)
     }
 
     // Add helper method for self-stopping
@@ -1340,18 +1424,18 @@ class TtsPlaybackService : MediaSessionService() {
     }
 
     private fun releaseAudioFocus() {
+        hasAudioFocus = false
         val audioManager = getSystemService(Context.AUDIO_SERVICE) as AudioManager
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             audioFocusRequest?.let { request ->
                 val result = audioManager.abandonAudioFocusRequest(request)
                 Logger.i("Audio focus abandon result (API >= O): $result")
-                audioFocusRequest = null
             }
         } else {
             audioFocusChangeListener?.let { listener ->
+                @Suppress("DEPRECATION")
                 val result = audioManager.abandonAudioFocus(listener)
                 Logger.i("Audio focus abandon result (API < O): $result")
-                audioFocusChangeListener = null
             }
         }
     }
