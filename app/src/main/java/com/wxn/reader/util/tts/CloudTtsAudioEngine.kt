@@ -1,15 +1,23 @@
 package com.wxn.reader.util.tts
 
-import android.media.AudioAttributes
-import android.media.AudioFormat
-import android.media.AudioTrack
-import android.media.PlaybackParams
+import android.net.Uri
+import android.os.Handler
+import android.os.Looper
+import androidx.media3.common.AudioAttributes as Media3AudioAttributes
+import androidx.media3.common.C
+import androidx.media3.common.MediaItem
+import androidx.media3.common.PlaybackException
+import androidx.media3.common.PlaybackParameters
+import androidx.media3.common.Player
+import androidx.media3.exoplayer.ExoPlayer
 import com.wxn.base.bean.Locator
 import com.wxn.base.bean.SpeakSentence
 import com.wxn.base.bean.TTSEngineType
 import com.wxn.base.bean.TtsFallbackPolicy
 import com.wxn.base.util.Logger
 import com.wxn.bookread.data.model.preference.TtsPreferences
+import com.wxn.reader.data.source.local.PerfColorTelemetry
+import com.wxn.reader.util.ErrorReportManager
 import com.wxn.reader.util.tts.offline.OfflineTtsRepository
 import com.wxn.reader.util.tts.offline.TtsDownloadPriorityCoordinator
 import kotlinx.coroutines.CancellationException
@@ -28,11 +36,12 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
+import java.io.File
 import java.security.MessageDigest
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicLong
 import kotlin.math.abs
-import kotlin.math.roundToInt
 
 /**
  * Unified cloud & offline-cached TTS playback engine for Gemini 3.8 TTS and Microsoft Edge TTS.
@@ -43,8 +52,9 @@ import kotlin.math.roundToInt
  * - Priority 0 synthesis lease preempts background chapter downloads immediately.
  * - Decouples `currentSentenceIndex` / `currentLocator` highlight tracking from whole-chapter
  *   duration math (`totalChapterMs = cachedExactDurationMs + uncachedEstimatedDurationMs`).
- * - Applies fast 24 kHz Kotlin PCM polish once before caching Gemini chunks, bypasses AudioTrack
- *   PlaybackParams speed-resampling at 1.0x, and applies ~30 ms micro volume fade ramps.
+ * - Applies fast 24 kHz Kotlin PCM polish once before caching Gemini chunks and plays staged
+ *   WAV chunks through Media3 ExoPlayer strictly on the Main Looper (handleAudioFocus = false
+ *   so TtsPlaybackService remains the sole AudioFocus owner).
  */
 class CloudTtsAudioEngine(
     private val chunkCache: TtsChunkCache? = null,
@@ -122,7 +132,6 @@ class CloudTtsAudioEngine(
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO + exceptionHandler)
     private val prefetchCache = ConcurrentHashMap<Int, Deferred<Result<SynthesizedChunk>>>()
     private val observedChunkDurationsMs = ConcurrentHashMap<Int, Long>()
-    private val trackLock = Any()
     private val playbackMutex = Mutex()
     private val playbackGenerationId = AtomicLong(0L)
 
@@ -153,20 +162,22 @@ class CloudTtsAudioEngine(
     @Volatile
     private var isPlayingFlag: Boolean = false
 
-    @Volatile
-    private var audioTrack: AudioTrack? = null
+    private val mainHandler = Handler(Looper.getMainLooper())
 
     @Volatile
-    private var trackSampleRate: Int = 0
+    private var exoPlayer: ExoPlayer? = null
 
     @Volatile
-    private var trackChannelCount: Int = 0
+    private var activeChunkDone: CompletableDeferred<Boolean>? = null
 
     @Volatile
-    private var playbackParamsEngaged: Boolean = false
+    private var activeChunkError: PlaybackException? = null
 
     @Volatile
-    private var totalFramesWritten: Long = 0L
+    private var activeChunkGenId: Long = -1L
+
+    @Volatile
+    private var playbackFrozenByError: Boolean = false
 
     // Fallback & adaptive cooldown state
     @Volatile
@@ -195,9 +206,6 @@ class CloudTtsAudioEngine(
     private var waitingChapterDeferred: CompletableDeferred<Boolean>? = null
     @Volatile
     private var highlightSyncOffsetMs: Long = 0L
-
-    @Volatile
-    private var pendingTrackShutdown: java.util.concurrent.Future<*>? = null
 
     fun setHighlightSyncOffsetMs(offsetMs: Long) {
         highlightSyncOffsetMs = offsetMs.coerceIn(-2000L, 2000L)
@@ -385,6 +393,7 @@ class CloudTtsAudioEngine(
         }
 
         listener?.onDailyLimitReached(false)
+        playbackFrozenByError = false
         val genId = playbackGenerationId.incrementAndGet()
         isPlayingFlag = true
         val prevJob = playJob
@@ -915,7 +924,7 @@ class CloudTtsAudioEngine(
                 .coerceAtLeast(1L)
             observedChunkDurationsMs[idx] = chunkDurationMs
 
-            val timings = if (synthesized.usedEngine == TTSEngineType.OFFLINE_NEURAL_AI) {
+            val rawTimings = if (synthesized.usedEngine == TTSEngineType.OFFLINE_NEURAL_AI) {
                 val firstSeg = chunk.segments.firstOrNull()
                 listOf(
                     SegmentTiming(
@@ -932,6 +941,15 @@ class CloudTtsAudioEngine(
                     totalDurationMs = chunkDurationMs,
                     boundaries = synthesized.boundaries,
                 )
+            }
+            val timings = if (synthesized.usedEngine == TTSEngineType.GEMINI &&
+                synthesized.boundaries.isEmpty() &&
+                rawTimings.size > 1
+            ) {
+                val pauses = GeminiPcmPolish.detectPauseBoundariesMs(synthesized.audio, minSilenceMs = 180)
+                GeminiPcmPolish.snapTimingsToPauses(rawTimings, pauses)
+            } else {
+                rawTimings
             }
 
             // Save ~6-8s real-book preview clip into protected filesDir/voice_previews/ if not yet captured
@@ -1018,39 +1036,50 @@ class CloudTtsAudioEngine(
         timings: List<SegmentTiming>,
     ): Boolean {
         if (playbackGenerationId.get() != genId) return false
-        val speed = currentConfig?.speed ?: 1.0f
-        val track = ensureAudioTrack(audio.sampleRate, audio.channelCount, speed) ?: run {
+        val appCtx = chunkCache?.context ?: run {
+            PerfColorTelemetry.recordAudioEvent("CloudExo missing context", isError = true)
             listener?.onError("Unable to initialize audio output.", false, false)
             return false
         }
 
-        val bytesPerFrame = 2 * audio.channelCount.coerceIn(1, 2)
-        val totalFrames = (audio.pcmBytes.size / bytesPerFrame).toLong()
-        if (totalFrames <= 0L) return true
-
-        val startFrame = ((startOffsetMs * audio.sampleRate) / 1000L).coerceIn(0L, (totalFrames - 1L).coerceAtLeast(0L))
-        val startByteOffset = (startFrame * bytesPerFrame).toInt().coerceIn(0, audio.pcmBytes.size)
-        val remainingFrames = totalFrames - startFrame
-        if (remainingFrames <= 0L) return true
-
-        val currentHead = synchronized(trackLock) {
-            val h = try {
-                if (track.state == AudioTrack.STATE_INITIALIZED) {
-                    track.playbackHeadPosition.toLong() and 0xFFFFFFFFL
-                } else {
-                    totalFramesWritten
-                }
-            } catch (_: Throwable) {
-                totalFramesWritten
-            }
-            if (totalFramesWritten < h) totalFramesWritten = h
-            totalFramesWritten
+        // Save-Before-Play: stage valid 16-bit PCM WAV file on disk BEFORE ExoPlayer loads it
+        val wavFile = stageChunkWavFile(appCtx, chunk, audio) ?: run {
+            PerfColorTelemetry.recordAudioEvent("CloudExo failed staging WAV ch=${chunk.locator.chapterIndex} chunk=${chunk.chunkIndex}", isError = true)
+            listener?.onError("Unable to prepare audio clip for playback.", false, false)
+            return false
         }
-        val clipStartFrame = currentHead
-        val clipEndFrame = clipStartFrame + remainingFrames
 
-        // ~30 ms micro fade-in volume ramp on start/resume/switch
-        fadeInTrack(track)
+        val speed = currentConfig?.speed ?: 1.0f
+        val doneDeferred = CompletableDeferred<Boolean>()
+        activeChunkError = null
+        activeChunkGenId = genId
+        activeChunkDone = doneDeferred
+
+        val startOk = try {
+            withContext(Dispatchers.Main.immediate) {
+                if (playbackGenerationId.get() != genId || !isPlayingFlag) return@withContext false
+                val player = ensureExoPlayerOnMain(appCtx)
+                player.stop()
+                player.clearMediaItems()
+                val item = MediaItem.fromUri(Uri.fromFile(wavFile))
+                player.setMediaItem(item, startOffsetMs.coerceAtLeast(0L))
+                applySpeedOnMain(player, speed)
+                player.prepare()
+                player.playWhenReady = true
+                player.play()
+                true
+            }
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (t: Throwable) {
+            PerfColorTelemetry.recordAudioEvent("CloudExo start threw: ${t.message}", isError = true)
+            triggerPlaybackErrorFreeze("Unable to start audio playback: ${t.message ?: "unknown error"}")
+            return false
+        }
+        if (!startOk) {
+            if (activeChunkDone === doneDeferred) activeChunkDone = null
+            return false
+        }
 
         var lastEmittedSentenceIdx = -1
         var lastEmittedParagraphIdx = -1
@@ -1058,26 +1087,14 @@ class CloudTtsAudioEngine(
         var lastEmittedEndOffset = -1
         var lastProgressEmitMs = 0L
 
-        fun updateLiveProgress(forceEmit: Boolean) {
+        fun updateLiveProgress(playedMsRaw: Long, forceEmit: Boolean) {
             if (playbackGenerationId.get() != genId) return
-            val head = try {
-                synchronized(trackLock) {
-                    if (audioTrack === track && track.state == AudioTrack.STATE_INITIALIZED) {
-                        track.playbackHeadPosition.toLong() and 0xFFFFFFFFL
-                    } else {
-                        clipStartFrame
-                    }
-                }
-            } catch (_: Throwable) {
-                clipStartFrame
-            }
-            val framesPlayedInThisSlice = (head - clipStartFrame).coerceIn(0L, remainingFrames)
-            val totalPlayedFrames = startFrame + framesPlayedInThisSlice
-            val playedMs = ((totalPlayedFrames * 1000L) / audio.sampleRate).coerceIn(0L, chunkDurationMs)
+            val playedMs = playedMsRaw.coerceIn(0L, chunkDurationMs)
             currentChunkPositionMs = playedMs
 
-            // Lazy 1-chunk prefetch only after the active chunk passes ~65-70% playback
-            if (chunkDurationMs > 0L &&
+            // Lazy 1-chunk prefetch only after active chunk passes ~65% and playback is healthy
+            if (!playbackFrozenByError &&
+                chunkDurationMs > 0L &&
                 playedMs >= (chunkDurationMs * LAZY_PREFETCH_THRESHOLD).toLong() &&
                 lazyPrefetchedForChunk != chunk.chunkIndex
             ) {
@@ -1111,61 +1128,89 @@ class CloudTtsAudioEngine(
             }
         }
 
-        // Emit initial locator immediately for the resume/start offset
-        updateLiveProgress(forceEmit = true)
+        updateLiveProgress(startOffsetMs, forceEmit = true)
 
-        var offset = startByteOffset
-        val writeSliceBytes = 4096
-        while (offset < audio.pcmBytes.size && scope.isActive && isPlayingFlag && playbackGenerationId.get() == genId) {
-            val toWrite = minOf(writeSliceBytes, audio.pcmBytes.size - offset)
-            val written = try {
-                track.write(audio.pcmBytes, offset, toWrite, AudioTrack.WRITE_BLOCKING)
-            } catch (t: Throwable) {
-                Logger.w("CloudTtsAudioEngine: AudioTrack write threw ${t.message}")
-                return false
-            }
-            if (playbackGenerationId.get() != genId) return false
-            if (written < 0) {
-                Logger.w("CloudTtsAudioEngine: AudioTrack write returned $written")
-                return false
-            }
-            if (written > 0) {
-                synchronized(trackLock) {
-                    totalFramesWritten += (written / bytesPerFrame)
+        try {
+            while (scope.isActive && isPlayingFlag && playbackGenerationId.get() == genId && !doneDeferred.isCompleted) {
+                val posMs = withContext(Dispatchers.Main.immediate) {
+                    exoPlayer?.currentPosition ?: startOffsetMs
                 }
-                offset += written
+                updateLiveProgress(posMs, forceEmit = false)
+                delay(40L)
             }
-            updateLiveProgress(forceEmit = false)
+        } finally {
+            if (activeChunkDone === doneDeferred) {
+                activeChunkDone = null
+            }
         }
 
         if (!scope.isActive || !isPlayingFlag || playbackGenerationId.get() != genId) return false
-
-        // Drain wait loop with 30ms lead margin for gapless transition to the prefetched next chunk
-        val leadMarginFrames = (audio.sampleRate * 0.03f).roundToInt().toLong()
-        val targetHead = (clipEndFrame - leadMarginFrames).coerceAtLeast(clipStartFrame)
-        val estimatedRemainingMs = ((remainingFrames * 1000.0) / audio.sampleRate / speed.coerceAtLeast(0.25f)).toLong()
-        val deadlineMs = System.currentTimeMillis() + estimatedRemainingMs + 3000L
-        while (scope.isActive && isPlayingFlag && playbackGenerationId.get() == genId && System.currentTimeMillis() < deadlineMs) {
-            val head = try {
-                synchronized(trackLock) {
-                    if (audioTrack === track && track.state == AudioTrack.STATE_INITIALIZED) {
-                        track.playbackHeadPosition.toLong() and 0xFFFFFFFFL
-                    } else {
-                        targetHead
-                    }
-                }
-            } catch (_: Throwable) {
-                break
+        val completedCleanly = if (doneDeferred.isCompleted) doneDeferred.await() else false
+        if (!completedCleanly) {
+            val err = activeChunkError
+            activeChunkError = null
+            if (err != null) {
+                val detail = "ExoPlayer ${err.errorCodeName}: ${err.message ?: "playback failed"}"
+                triggerPlaybackErrorFreeze(detail)
             }
-            updateLiveProgress(forceEmit = false)
-            if (head >= targetHead) break
-            delay(25L)
+            return false
         }
-        return scope.isActive && isPlayingFlag && playbackGenerationId.get() == genId
+        updateLiveProgress(chunkDurationMs, forceEmit = false)
+        return true
+    }
+
+    private fun stageChunkWavFile(context: android.content.Context, chunk: SpeakChunk, audio: PcmAudio): File? {
+        return try {
+            val dir = File(context.cacheDir, "exo_active_chunks").apply { mkdirs() }
+            val tag = if (chunk.isProbeChunk) "probe" else "c${chunk.chunkIndex}"
+            val file = File(dir, "${tag}_${chunk.contentHash}.wav")
+            val tmp = File(dir, "${file.name}.tmp")
+            TtsChunkCache.writeWavFile(tmp, audio)
+            if (file.exists()) file.delete()
+            if (!tmp.renameTo(file)) {
+                tmp.copyTo(file, overwrite = true)
+                tmp.delete()
+            }
+            // Keep only the 3 most recent staging WAV files so cache stays tiny
+            val existing = dir.listFiles().orEmpty()
+                .filter { it.isFile && it.name.endsWith(".wav") }
+                .sortedByDescending { it.lastModified() }
+            if (existing.size > 3) {
+                existing.drop(3).forEach { runCatching { it.delete() } }
+            }
+            file
+        } catch (t: Throwable) {
+            Logger.w("CloudTtsAudioEngine: stageChunkWavFile failed: ${t.message}")
+            null
+        }
+    }
+
+    private fun triggerPlaybackErrorFreeze(detail: String) {
+        playbackFrozenByError = true
+        isPlayingFlag = false
+        playbackGenerationId.incrementAndGet()
+        clearPrefetchCache()
+        runCatching { TtsDownloadPriorityCoordinator.activeDownloadManager?.pauseAllDownloads() }
+        PerfColorTelemetry.recordAudioEvent("FREEZE $detail", isError = true)
+        chunkCache?.context?.let { ctx ->
+            ErrorReportManager.recordRaw(
+                context = ctx,
+                bookFormat = "TTS",
+                modelCalled = currentConfig?.engineType?.name ?: "CLOUD_TTS",
+                httpCode = null,
+                rawError = "CloudTtsAudioEngine FREEZE: $detail",
+            )
+        }
+        Logger.e("CloudTtsAudioEngine: Playback-Error Freeze triggered -> $detail")
+        pendingResumeOffsetMs = currentChunkPositionMs
+        persistResumeState()
+        pauseAndFlushTrackWithFade()
+        listener?.onError(detail, false, false)
     }
 
     private fun triggerLazyNextChunkPrefetch(currentIdx: Int) {
         val cfg = currentConfig ?: return
+        if (playbackFrozenByError) return
         if (cfg.fallbackPolicy == TtsFallbackPolicy.OFFLINE_SYSTEM_ONLY) return
         val inCooldown = cfg.engineType == TTSEngineType.GEMINI && geminiCooldownUntilMs > System.currentTimeMillis()
         if (inCooldown) return
@@ -1854,170 +1899,105 @@ class CloudTtsAudioEngine(
         )
     }
 
-    private fun awaitPendingTrackShutdown() {
-        val pending = pendingTrackShutdown ?: return
-        pendingTrackShutdown = null
-        runCatching { pending.get(200L, java.util.concurrent.TimeUnit.MILLISECONDS) }
+    private fun runOnMain(block: () -> Unit) {
+        if (Looper.myLooper() == Looper.getMainLooper()) {
+            block()
+        } else {
+            mainHandler.post(block)
+        }
     }
 
-    private fun ensureAudioTrack(sampleRate: Int, channelCount: Int, speed: Float): AudioTrack? {
-        awaitPendingTrackShutdown()
-        synchronized(trackLock) {
-            try {
-                val safeRate = sampleRate.coerceIn(8000, 192000)
-                val safeChannels = channelCount.coerceIn(1, 2)
-                val isUnitySpeed = abs(speed.coerceIn(0.25f, 3.0f) - 1.0f) < 0.01f
-                val existing = audioTrack
-
-                // If returning to 1.0x after PlaybackParams was engaged, rebuild a clean AudioTrack
-                // so Android's Sonic/MediaPlayer speed-resampling is completely bypassed at 1.0x.
-                val canReuseExisting = existing != null &&
-                    existing.state == AudioTrack.STATE_INITIALIZED &&
-                    trackSampleRate == safeRate &&
-                    trackChannelCount == safeChannels &&
-                    (!isUnitySpeed || !playbackParamsEngaged)
-
-                if (canReuseExisting && existing != null) {
-                    applySpeedInternal(existing, speed)
-                    if (existing.playState != AudioTrack.PLAYSTATE_PLAYING) {
-                        existing.play()
-                    }
-                    return existing
+    /**
+     * Must only be called on the Android Main Looper.
+     * Constructs a single reusable Media3 ExoPlayer with handleAudioFocus = false so
+     * TtsPlaybackService remains the sole AudioFocus owner (no self-pausing).
+     */
+    private fun ensureExoPlayerOnMain(context: android.content.Context): ExoPlayer {
+        exoPlayer?.let { return it }
+        val attrs = Media3AudioAttributes.Builder()
+            .setUsage(C.USAGE_MEDIA)
+            .setContentType(C.AUDIO_CONTENT_TYPE_SPEECH)
+            .build()
+        val player = ExoPlayer.Builder(context.applicationContext)
+            .setAudioAttributes(attrs, /* handleAudioFocus = */ false)
+            .setHandleAudioBecomingNoisy(true)
+            .build()
+        player.addListener(object : Player.Listener {
+            override fun onPlaybackStateChanged(playbackState: Int) {
+                if (playbackState == Player.STATE_ENDED && activeChunkGenId == playbackGenerationId.get()) {
+                    activeChunkDone?.complete(true)
                 }
-
-                releaseTrackInternal(fadeOut = true)
-
-                val channelMask = if (safeChannels == 2) {
-                    AudioFormat.CHANNEL_OUT_STEREO
-                } else {
-                    AudioFormat.CHANNEL_OUT_MONO
-                }
-                val minBuf = AudioTrack.getMinBufferSize(
-                    safeRate,
-                    channelMask,
-                    AudioFormat.ENCODING_PCM_16BIT,
-                ).coerceAtLeast(8192)
-
-                val track = AudioTrack.Builder()
-                    .setAudioAttributes(
-                        AudioAttributes.Builder()
-                            .setUsage(AudioAttributes.USAGE_MEDIA)
-                            .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
-                            .build(),
-                    )
-                    .setAudioFormat(
-                        AudioFormat.Builder()
-                            .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
-                            .setSampleRate(safeRate)
-                            .setChannelMask(channelMask)
-                            .build(),
-                    )
-                    .setTransferMode(AudioTrack.MODE_STREAM)
-                    .setBufferSizeInBytes(minBuf * 2)
-                    .build()
-
-                if (track.state != AudioTrack.STATE_INITIALIZED) {
-                    runCatching { track.release() }
-                    return null
-                }
-
-                playbackParamsEngaged = false
-                applySpeedInternal(track, speed)
-                runCatching { track.setVolume(0f) }
-                track.play()
-                audioTrack = track
-                trackSampleRate = safeRate
-                trackChannelCount = safeChannels
-                totalFramesWritten = 0L
-                return track
-            } catch (t: Throwable) {
-                Logger.e("CloudTtsAudioEngine: ensureAudioTrack failed: ${t.message}", t)
-                releaseTrackInternal(fadeOut = false)
-                return null
             }
-        }
+
+            override fun onPlayerError(error: PlaybackException) {
+                val detail = "CloudExo error ${error.errorCodeName}: ${error.message ?: "unknown"}"
+                Logger.e("CloudTtsAudioEngine: $detail", error)
+                PerfColorTelemetry.recordAudioEvent(detail, isError = true)
+                ErrorReportManager.recordRaw(
+                    context = context.applicationContext,
+                    bookFormat = "TTS",
+                    modelCalled = currentConfig?.engineType?.name ?: "CLOUD_TTS",
+                    httpCode = null,
+                    rawError = detail,
+                )
+                if (activeChunkGenId == playbackGenerationId.get()) {
+                    activeChunkError = error
+                    activeChunkDone?.complete(false)
+                }
+            }
+        })
+        exoPlayer = player
+        return player
     }
 
     private fun applySpeedToTrack(speed: Float) {
-        synchronized(trackLock) {
-            val track = audioTrack ?: return
-            if (track.state == AudioTrack.STATE_INITIALIZED) {
-                applySpeedInternal(track, speed)
-            }
+        runOnMain {
+            exoPlayer?.let { applySpeedOnMain(it, speed) }
         }
     }
 
-    private fun applySpeedInternal(track: AudioTrack, speed: Float) {
+    private fun applySpeedOnMain(player: ExoPlayer, speed: Float) {
         try {
             val clampedSpeed = speed.coerceIn(0.25f, 3.0f)
-            if (abs(clampedSpeed - 1.0f) < 0.01f && !playbackParamsEngaged) {
-                // Bypass AudioTrack PlaybackParams speed-resampling completely at 1.0x
-                return
+            val params = if (abs(clampedSpeed - 1.0f) < 0.01f) {
+                PlaybackParameters.DEFAULT
+            } else {
+                PlaybackParameters(clampedSpeed)
             }
-            val params = PlaybackParams().setSpeed(clampedSpeed)
-            track.playbackParams = params
-            playbackParamsEngaged = true
+            if (player.playbackParameters.speed != params.speed || player.playbackParameters.pitch != params.pitch) {
+                player.playbackParameters = params
+            }
         } catch (t: Throwable) {
-            Logger.w("CloudTtsAudioEngine: PlaybackParams speed failed (${t.message})")
-        }
-    }
-
-    private fun fadeInTrack(track: AudioTrack) {
-        runCatching {
-            if (track.state != AudioTrack.STATE_INITIALIZED) return
-            track.setVolume(0f)
-            val steps = 10
-            for (i in 1..steps) {
-                track.setVolume(i.toFloat() / steps.toFloat())
-                Thread.sleep(3L)
-            }
+            Logger.w("CloudTtsAudioEngine: ExoPlayer PlaybackParameters failed (${t.message})")
         }
     }
 
     private fun pauseAndFlushTrackWithFade() {
-        val track = synchronized(trackLock) { audioTrack } ?: return
-        pendingTrackShutdown = AudioSoftShutdown.shutdownTrack(track, release = false) { finished ->
-            synchronized(trackLock) {
-                if (audioTrack === finished && finished.state == AudioTrack.STATE_INITIALIZED) {
-                    totalFramesWritten = runCatching {
-                        finished.playbackHeadPosition.toLong() and 0xFFFFFFFFL
-                    }.getOrDefault(totalFramesWritten)
-                }
+        runOnMain {
+            val player = exoPlayer ?: return@runOnMain
+            runCatching {
+                player.playWhenReady = false
+                player.pause()
             }
+            activeChunkDone?.complete(false)
         }
     }
 
     private fun releaseTrackWithFade() {
-        val track = synchronized(trackLock) {
-            val t = audioTrack
-            audioTrack = null
-            trackSampleRate = 0
-            trackChannelCount = 0
-            playbackParamsEngaged = false
-            totalFramesWritten = 0L
-            t
-        } ?: return
-        pendingTrackShutdown = AudioSoftShutdown.shutdownTrack(track, release = true)
-    }
-
-    private fun releaseTrackInternal(fadeOut: Boolean) {
-        val track = audioTrack ?: return
-        audioTrack = null
-        trackSampleRate = 0
-        trackChannelCount = 0
-        playbackParamsEngaged = false
-        totalFramesWritten = 0L
-        if (fadeOut) {
-            pendingTrackShutdown = AudioSoftShutdown.shutdownTrack(track, release = true)
-        } else {
-            runCatching {
-                if (track.state == AudioTrack.STATE_INITIALIZED) {
-                    track.pause()
-                    track.flush()
-                    track.stop()
+        runOnMain {
+            val player = exoPlayer
+            exoPlayer = null
+            activeChunkDone?.complete(false)
+            activeChunkDone = null
+            activeChunkError = null
+            if (player != null) {
+                runCatching {
+                    player.playWhenReady = false
+                    player.stop()
+                    player.clearMediaItems()
                 }
+                runCatching { player.release() }
             }
-            runCatching { track.release() }
         }
     }
 

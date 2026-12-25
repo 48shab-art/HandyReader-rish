@@ -11,7 +11,10 @@ import android.content.pm.PackageManager
 import android.os.Build
 import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
+import com.wxn.base.util.Logger
+import com.wxn.reader.MainActivity
 import com.wxn.reader.R
+import com.wxn.reader.data.source.local.PerfColorTelemetry
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -79,6 +82,18 @@ class TtsDownloadPriorityCoordinator @Inject constructor(
 
     private val notificationManager: NotificationManager by lazy {
         context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+    }
+
+    private fun createOpenAppPendingIntent(requestCode: Int): PendingIntent {
+        val intent = Intent(context, MainActivity::class.java).apply {
+            flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+        }
+        return PendingIntent.getActivity(
+            context,
+            requestCode,
+            intent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+        )
     }
 
     fun beginLiveSynthesis() {
@@ -226,7 +241,11 @@ class TtsDownloadPriorityCoordinator @Inject constructor(
     fun setPausedState(paused: Boolean, pausedQueueCount: Int = 0) {
         isDownloadsPaused = paused
         if (paused) {
-            if (!canPostNotifications()) return
+            if (!canPostNotifications()) {
+                PerfColorTelemetry.recordDownloadNotifEvent("paused skipped: POST_NOTIFICATIONS denied", failed = true)
+                return
+            }
+            ensureDownloadChannel()
             val title = lastActiveChapterTitle.ifBlank { context.getString(R.string.tts_download_notif_title) }
             val safeTotal = lastActiveTotalChunks.coerceAtLeast(1)
             val pct = ((lastActiveCompletedChunks.toFloat() / safeTotal.toFloat()) * 100f).toInt().coerceIn(0, 100)
@@ -258,8 +277,10 @@ class TtsDownloadPriorityCoordinator @Inject constructor(
                 .setSmallIcon(R.drawable.ic_tts_notification)
                 .setContentTitle("${context.getString(R.string.tts_download_notif_title)} · $title")
                 .setContentText(contentText)
+                .setContentIntent(createOpenAppPendingIntent(DOWNLOAD_ACTIVE_NOTIFICATION_ID + 10))
                 .setOngoing(false)
                 .setOnlyAlertOnce(true)
+                .setSilent(true)
                 .setProgress(100, pct, false)
                 .addAction(
                     R.drawable.ic_media_play,
@@ -272,7 +293,13 @@ class TtsDownloadPriorityCoordinator @Inject constructor(
                     cancelPendingIntent,
                 )
                 .build()
-            runCatching { notificationManager.notify(DOWNLOAD_ACTIVE_NOTIFICATION_ID, notif) }
+            try {
+                notificationManager.notify(DOWNLOAD_ACTIVE_NOTIFICATION_ID, notif)
+                PerfColorTelemetry.recordDownloadNotifEvent("paused posted pct=$pct", failed = false)
+            } catch (t: Throwable) {
+                Logger.w("TtsDownloadPriorityCoordinator: paused notify failed: ${t.message}")
+                PerfColorTelemetry.recordDownloadNotifEvent("paused notify failed: ${t.message}", failed = true)
+            }
         }
     }
 
@@ -328,8 +355,10 @@ class TtsDownloadPriorityCoordinator @Inject constructor(
             .setSmallIcon(R.drawable.ic_tts_notification)
             .setContentTitle("${context.getString(R.string.tts_download_notif_title)} · $chapterTitle")
             .setContentText(progressText)
+            .setContentIntent(createOpenAppPendingIntent(DOWNLOAD_ACTIVE_NOTIFICATION_ID + 11))
             .setOngoing(true)
             .setOnlyAlertOnce(true)
+            .setSilent(true)
             .setProgress(100, pct, indeterminate)
             .addAction(
                 R.drawable.ic_media_pause,
@@ -351,12 +380,21 @@ class TtsDownloadPriorityCoordinator @Inject constructor(
         indeterminate: Boolean,
         etaSeconds: Long? = null,
     ) {
-        if (isDownloadsPaused || !canPostNotifications()) return
-        runCatching {
+        if (isDownloadsPaused) return
+        if (!canPostNotifications()) {
+            PerfColorTelemetry.recordDownloadNotifEvent("active skipped: POST_NOTIFICATIONS denied", failed = true)
+            return
+        }
+        ensureDownloadChannel()
+        try {
             notificationManager.notify(
                 DOWNLOAD_ACTIVE_NOTIFICATION_ID,
                 buildActiveProgressNotification(chapterTitle, completedChunks, totalChunks, indeterminate, etaSeconds),
             )
+            PerfColorTelemetry.recordDownloadNotifEvent("active posted $completedChunks/$totalChunks", failed = false)
+        } catch (t: Throwable) {
+            Logger.w("TtsDownloadPriorityCoordinator: active notify failed: ${t.message}")
+            PerfColorTelemetry.recordDownloadNotifEvent("active notify failed: ${t.message}", failed = true)
         }
     }
 
@@ -367,7 +405,10 @@ class TtsDownloadPriorityCoordinator @Inject constructor(
         remainingQueued: Int,
         errorMsg: String?,
     ) {
-        if (!canPostNotifications()) return
+        if (!canPostNotifications()) {
+            PerfColorTelemetry.recordDownloadNotifEvent("summary skipped: POST_NOTIFICATIONS denied", failed = true)
+            return
+        }
         ensureDownloadChannel()
         val kb = totalBytes / 1024.0
         val sizeStr = if (kb >= 1024.0) {
@@ -393,14 +434,23 @@ class TtsDownloadPriorityCoordinator @Inject constructor(
             .setSmallIcon(R.drawable.ic_tts_notification)
             .setContentTitle(title)
             .setContentText(text)
+            .setContentIntent(createOpenAppPendingIntent(DOWNLOAD_SUMMARY_NOTIFICATION_ID + 10))
             .setAutoCancel(true)
             .setOnlyAlertOnce(true)
+            .setSilent(true)
             .setOngoing(false)
         if (!errorMsg.isNullOrBlank()) {
             builder.setStyle(NotificationCompat.BigTextStyle().bigText(errorMsg))
         }
-        runCatching {
+        try {
             notificationManager.notify(DOWNLOAD_SUMMARY_NOTIFICATION_ID, builder.build())
+            PerfColorTelemetry.recordDownloadNotifEvent(
+                if (errorMsg.isNullOrBlank()) "summary posted done=$doneCount" else "summary posted fail",
+                failed = !errorMsg.isNullOrBlank(),
+            )
+        } catch (t: Throwable) {
+            Logger.w("TtsDownloadPriorityCoordinator: summary notify failed: ${t.message}")
+            PerfColorTelemetry.recordDownloadNotifEvent("summary notify failed: ${t.message}", failed = true)
         }
     }
 
@@ -424,8 +474,12 @@ class TtsDownloadPriorityCoordinator @Inject constructor(
             val channel = NotificationChannel(
                 DOWNLOAD_CHANNEL_ID,
                 context.getString(R.string.tts_download_notif_channel_name),
-                NotificationManager.IMPORTANCE_LOW,
-            )
+                NotificationManager.IMPORTANCE_DEFAULT,
+            ).apply {
+                setSound(null, null)
+                enableVibration(false)
+                setShowBadge(false)
+            }
             notificationManager.createNotificationChannel(channel)
         }
     }
@@ -444,7 +498,7 @@ class TtsDownloadPriorityCoordinator @Inject constructor(
         const val PRIORITY_2_QUEUED_CHAPTERS = 2
         const val PRIORITY_3_BACKGROUND_PRECACHE = 3
 
-        const val DOWNLOAD_CHANNEL_ID = "tts_offline_download_channel"
+        const val DOWNLOAD_CHANNEL_ID = "tts_offline_download_channel_v2"
         const val DOWNLOAD_ACTIVE_NOTIFICATION_ID = 22001
         const val DOWNLOAD_SUMMARY_NOTIFICATION_ID = 22002
 

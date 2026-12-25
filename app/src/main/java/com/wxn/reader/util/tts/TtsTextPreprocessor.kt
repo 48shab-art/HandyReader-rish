@@ -305,27 +305,66 @@ object TtsTextPreprocessor {
             }
         }
 
-        val apiKey = apiKeys.firstOrNull { it.isNotBlank() }?.trim() ?: return null
-        return try {
-            val rawResponse = withContext(Dispatchers.IO) {
-                callGeminiDialogueTagging(trimmed, normGender, apiKey)
+        val cleanedKeys = apiKeys.map { it.trim() }.filter { it.isNotEmpty() }.distinct()
+        if (cleanedKeys.isEmpty()) return null
+        val models = listOf("gemini-3.5-flash-lite", "gemini-3.5-flash")
+        for (model in models) {
+            for ((idx, key) in cleanedKeys.withIndex()) {
+                try {
+                    val (httpCode, rawResponse) = withContext(Dispatchers.IO) {
+                        callGeminiDialogueTagging(trimmed, normGender, key, model)
+                    }
+                    if (httpCode !in 200..299) {
+                        com.wxn.reader.data.source.local.PerfColorTelemetry.recordGeminiCall(
+                            model = model,
+                            keySlot = idx + 1,
+                            httpCode = httpCode,
+                            twoVoiceState = "prepass_err",
+                        )
+                        continue
+                    }
+                    val parsed = parseTaggedTurnsJson(rawResponse)
+                    if (parsed != null) {
+                        val hasBoth = parsed.any { it.useOppositeVoice } && parsed.any { !it.useOppositeVoice }
+                        com.wxn.reader.data.source.local.PerfColorTelemetry.recordGeminiCall(
+                            model = model,
+                            keySlot = idx + 1,
+                            httpCode = httpCode,
+                            twoVoiceState = if (hasBoth) "prepass_2v" else "prepass_1v",
+                        )
+                        runCatching { cacheFile.writeText(rawResponse, Charsets.UTF_8) }
+                        return parsed
+                    }
+                    com.wxn.reader.data.source.local.PerfColorTelemetry.recordGeminiCall(
+                        model = model,
+                        keySlot = idx + 1,
+                        httpCode = httpCode,
+                        twoVoiceState = "prepass_bad_json",
+                    )
+                } catch (ce: CancellationException) {
+                    throw ce
+                } catch (t: Throwable) {
+                    val code = Regex("HTTP\\s+(\\d{3})").find(t.message.orEmpty())
+                        ?.groupValues?.getOrNull(1)?.toIntOrNull() ?: 0
+                    com.wxn.reader.data.source.local.PerfColorTelemetry.recordGeminiCall(
+                        model = model,
+                        keySlot = idx + 1,
+                        httpCode = code,
+                        twoVoiceState = "prepass_miss",
+                    )
+                    Logger.w("TtsTextPreprocessor: dialogue pre-pass $model key#${idx + 1} failed (${t.message})")
+                }
             }
-            val parsed = parseTaggedTurnsJson(rawResponse) ?: return null
-            runCatching { cacheFile.writeText(rawResponse, Charsets.UTF_8) }
-            parsed
-        } catch (ce: CancellationException) {
-            throw ce
-        } catch (t: Throwable) {
-            Logger.w("TtsTextPreprocessor: dialogue gender pre-pass skipped (${t.message})")
-            null
         }
+        return null
     }
 
     private suspend fun callGeminiDialogueTagging(
         text: String,
         primaryGender: String,
         apiKey: String,
-    ): String {
+        model: String,
+    ): Pair<Int, String> {
         val oppositeGender = if (primaryGender == "Female") "Male" else "Female"
         val prompt = """
             Split the following book text into sequential turns for 2-voice narration.
@@ -363,13 +402,13 @@ object TtsTextPreprocessor {
         }
 
         val request = Request.Builder()
-            .url("https://generativelanguage.googleapis.com/v1beta/models/gemini-3.5-flash-lite:generateContent")
+            .url("https://generativelanguage.googleapis.com/v1beta/models/$model:generateContent")
             .header("x-goog-api-key", apiKey)
             .header("Content-Type", "application/json")
             .post(payload.toString().toRequestBody(jsonMediaType))
             .build()
 
-        val bodyStr = suspendCancellableCoroutine<String> { cont ->
+        val (httpCode, bodyStr) = suspendCancellableCoroutine<Pair<Int, String>> { cont ->
             val call = httpClient.newCall(request)
             cont.invokeOnCancellation { call.cancel() }
             call.enqueue(object : Callback {
@@ -380,27 +419,26 @@ object TtsTextPreprocessor {
                 override fun onResponse(call: Call, response: Response) {
                     response.use { res ->
                         val body = res.body?.string().orEmpty()
-                        if (!res.isSuccessful) {
-                            if (cont.isActive) cont.resumeWithException(IOException("HTTP ${res.code}"))
-                        } else if (cont.isActive) {
-                            cont.resume(body)
+                        if (cont.isActive) {
+                            cont.resume(res.code to body)
                         }
                     }
                 }
             })
         }
 
+        if (httpCode !in 200..299) return httpCode to ""
         val root = JSONObject(bodyStr)
         val parts = root.optJSONArray("candidates")
             ?.optJSONObject(0)
             ?.optJSONObject("content")
             ?.optJSONArray("parts")
-            ?: return ""
+            ?: return httpCode to ""
         val out = StringBuilder()
         for (i in 0 until parts.length()) {
             out.append(parts.optJSONObject(i)?.optString("text").orEmpty())
         }
-        return out.toString()
+        return httpCode to out.toString()
             .trim()
             .removePrefix("```json")
             .removePrefix("```")

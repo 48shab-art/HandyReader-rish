@@ -16,8 +16,10 @@ import com.wxn.base.util.ToastUtil
 import com.wxn.base.util.launchIO
 import com.wxn.base.util.withMain
 import com.wxn.bookread.data.source.local.TtsPreferencesUtil
+import com.wxn.reader.data.source.local.PerfColorTelemetry
 import com.wxn.reader.service.TtsEngineStatus
 import com.wxn.reader.ui.theme.stringResource
+import com.wxn.reader.util.ErrorReportManager
 import com.wxn.reader.util.LanguageUtil
 import com.wxn.reader.util.tts.offline.OfflineTtsRepository
 import com.wxn.reader.util.tts.offline.TtsDownloadPriorityCoordinator
@@ -605,7 +607,10 @@ class TtsNavigator(
             Logger.i("TtsNavigator:play:into io coroutine and then wait for init")
             if (playbackGenerationId.get() != genId) return@launchIO
             if (!ensureEngineInitialized()) {
-                Logger.e("TtsNavigator:play: engine initialization failed")
+                val reason = "TtsNavigator STATUS_ERROR(-1): engine initialization failed"
+                Logger.e(reason)
+                PerfColorTelemetry.recordAudioEvent(reason, isError = true)
+                ErrorReportManager.recordRaw(context = context, bookFormat = "TTS", modelCalled = "TTS_NAV", httpCode = null, rawError = reason)
                 if (playbackGenerationId.get() == genId) callback?.onFinished(STATUS_ERROR)
                 return@launchIO
             }
@@ -614,17 +619,24 @@ class TtsNavigator(
             Logger.i("TtsNavigator:play: engine init is success, then continue")
 
             val (canPlay, sentences, startIndex) = withState {
-                if (curSentences.isEmpty() || playSentenceIndex < 0 || playSentenceIndex >= curSentences.size) {
+                if (curSentences.isEmpty()) {
                     Triple(false, emptyList<SpeakSentence>(), 0)
                 } else {
+                    if (playSentenceIndex < 0 || playSentenceIndex >= curSentences.size) {
+                        Logger.w("TtsNavigator:play: clamping stale playSentenceIndex=$playSentenceIndex for size=${curSentences.size}")
+                        playSentenceIndex = 0
+                    }
                     Triple(true, curSentences, playSentenceIndex)
                 }
             }
             Logger.d("TtsNavigator::canPlay=$canPlay,sentences.size=${sentences.size},startIndex=$startIndex")
 
             if (!canPlay) {
+                val reason = "TtsNavigator STATUS_ERROR(-1): sentences empty (idx=$playSentenceIndex, size=${curSentences.size})"
+                Logger.e(reason)
+                PerfColorTelemetry.recordAudioEvent(reason, isError = true)
+                ErrorReportManager.recordRaw(context = context, bookFormat = "TTS", modelCalled = "TTS_NAV", httpCode = null, rawError = reason)
                 if (playbackGenerationId.get() == genId) callback?.onFinished(STATUS_ERROR)
-                Logger.d("TtsNavigator:play:sentences is empty or playSentenceIndex overflow[$playSentenceIndex][${curSentences.size}]")
                 return@launchIO
             }
 
@@ -684,6 +696,10 @@ class TtsNavigator(
                     }
                     else -> {
                         // 播放出错
+                        val reason = "TtsNavigator STATUS_ERROR(-1): innerPlay returned $result (engine=${speech?.engineType})"
+                        Logger.e(reason)
+                        PerfColorTelemetry.recordAudioEvent(reason, isError = true)
+                        ErrorReportManager.recordRaw(context = context, bookFormat = "TTS", modelCalled = "TTS_NAV", httpCode = null, rawError = reason)
                         callback?.onFinished(STATUS_ERROR)
                         break
                     }

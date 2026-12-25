@@ -58,6 +58,19 @@ object PerfColorTelemetry {
     private var paletteMeta: String = "Not captured yet"
     private var paletteRoles: String = ""
 
+    // Audio / Quota / Download diagnostics counters
+    private var geminiCallCount: Int = 0
+    private var geminiOkCount: Int = 0
+    private var gemini429Count: Int = 0
+    private var gemini400Count: Int = 0
+    private var geminiOtherErrCount: Int = 0
+    private val twoVoiceCounts = LinkedHashMap<String, Int>()
+    private var exoPlayerErrorCount: Int = 0
+    private var lastAudioError: String = "none"
+    private var downloadNotifPostedCount: Int = 0
+    private var downloadNotifFailedCount: Int = 0
+    private var lastDownloadNotifEvent: String = "none"
+
     private fun stamp(): String =
         SimpleDateFormat("HH:mm:ss.SSS", Locale.US).format(Date())
 
@@ -298,6 +311,62 @@ object PerfColorTelemetry {
         }
     }
 
+    fun recordAudioEvent(event: String, isError: Boolean = false) {
+        if (!BuildConfig.ENABLE_UI_LAB) return
+        val clean = event.trim().take(180)
+        synchronized(lock) {
+            if (isError) {
+                exoPlayerErrorCount++
+                lastAudioError = clean
+                addEventLocked("AUDIO_ERR: $clean")
+            } else {
+                addEventLocked("AUDIO: $clean")
+            }
+        }
+    }
+
+    fun recordGeminiCall(
+        model: String,
+        keySlot: Int,
+        httpCode: Int,
+        twoVoiceState: String = "single",
+    ) {
+        if (!BuildConfig.ENABLE_UI_LAB) return
+        val shortModel = when {
+            model.contains("flash-lite-tts", ignoreCase = true) -> "3.8-lite-tts"
+            model.contains("flash-tts", ignoreCase = true) -> "3.8-flash-tts"
+            model.contains("3.5-flash-lite", ignoreCase = true) -> "3.5-lite"
+            model.contains("3.5-flash", ignoreCase = true) -> "3.5-flash"
+            else -> model.take(20)
+        }
+        val safeState = twoVoiceState.trim().ifBlank { "single" }
+        synchronized(lock) {
+            geminiCallCount++
+            when (httpCode) {
+                in 200..299 -> geminiOkCount++
+                429 -> gemini429Count++
+                400 -> gemini400Count++
+                else -> geminiOtherErrCount++
+            }
+            twoVoiceCounts[safeState] = (twoVoiceCounts[safeState] ?: 0) + 1
+            addEventLocked("GEMINI: $shortModel key#$keySlot http=$httpCode 2v=$safeState")
+        }
+    }
+
+    fun recordDownloadNotifEvent(event: String, failed: Boolean = false) {
+        if (!BuildConfig.ENABLE_UI_LAB) return
+        val clean = event.trim().take(180)
+        synchronized(lock) {
+            if (failed) {
+                downloadNotifFailedCount++
+            } else {
+                downloadNotifPostedCount++
+            }
+            lastDownloadNotifEvent = clean
+            addEventLocked(if (failed) "DL_NOTIF_FAIL: $clean" else "DL_NOTIF: $clean")
+        }
+    }
+
     fun resetSession(context: Context) {
         synchronized(lock) {
             events.clear()
@@ -306,6 +375,17 @@ object PerfColorTelemetry {
             jankFrames = 0L
             frozenFrames = 0L
             maxFrameMs = 0.0
+            geminiCallCount = 0
+            geminiOkCount = 0
+            gemini429Count = 0
+            gemini400Count = 0
+            geminiOtherErrCount = 0
+            twoVoiceCounts.clear()
+            exoPlayerErrorCount = 0
+            lastAudioError = "none"
+            downloadNotifPostedCount = 0
+            downloadNotifFailedCount = 0
+            lastDownloadNotifEvent = "none"
             addEventLocked("SESSION_RESET (coldStart=${coldStartMs}ms preserved)")
         }
         Toast.makeText(context.applicationContext, "Speed log session cleared", Toast.LENGTH_SHORT).show()
@@ -323,8 +403,13 @@ object PerfColorTelemetry {
         return synchronized(lock) {
             val slowPct = if (totalFrames > 0L) (slowFrames * 100.0 / totalFrames) else 0.0
             val jankPct = if (totalFrames > 0L) (jankFrames * 100.0 / totalFrames) else 0.0
+            val twoVoiceSummary = if (twoVoiceCounts.isEmpty()) {
+                "none"
+            } else {
+                twoVoiceCounts.entries.joinToString(", ") { "${it.key}=${it.value}" }
+            }
             buildString {
-                appendLine("=== HANDYREADER STAGE-0 SPEED & COLOR LOG ===")
+                appendLine("=== HANDYREADER STAGE-1.5 SPEED & COLOR LOG ===")
                 appendLine("Build: $buildKind | Tag=${BuildConfig.PASS_LABEL} | Ver=${BuildConfig.VERSION_NAME} | Pkg=${BuildConfig.APPLICATION_ID}")
                 appendLine("Device: ${Build.MANUFACTURER} ${Build.MODEL} | Android ${Build.VERSION.RELEASE} (SDK ${Build.VERSION.SDK_INT}) | RAM=${availMb}MB/${totalMb}MB free")
                 appendLine("UI Lab: unlocked=${lab.unlocked}, style=${lab.playerStyle.name}, height=${lab.playerHeight.name}, scroll=${lab.scrollPhysics.name}, coverSeed=${lab.coverSeedMode.name}, hud=${lab.debugTimingHud}")
@@ -336,6 +421,12 @@ object PerfColorTelemetry {
                         totalFrames, slowFrames, slowPct, jankFrames, jankPct, frozenFrames, maxFrameMs,
                     )
                 )
+                appendLine()
+                appendLine("--- AUDIO / QUOTA / DOWNLOAD DIAGNOSTICS ---")
+                appendLine("Gemini calls: total=$geminiCallCount (ok=$geminiOkCount, 429=$gemini429Count, 400=$gemini400Count, other=$geminiOtherErrCount)")
+                appendLine("2-Voice states: $twoVoiceSummary")
+                appendLine("ExoPlayer errors: $exoPlayerErrorCount | last=$lastAudioError")
+                appendLine("Download notif: posted=$downloadNotifPostedCount, failed=$downloadNotifFailedCount | last=$lastDownloadNotifEvent")
                 appendLine()
                 appendLine("--- LIVE COLOR PALETTE ---")
                 appendLine(paletteMeta)

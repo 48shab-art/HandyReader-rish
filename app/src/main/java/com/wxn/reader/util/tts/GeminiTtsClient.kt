@@ -66,6 +66,7 @@ object GeminiTtsClient {
     private val lastBucketRequestAtMs = ConcurrentHashMap<Pair<String, String>, Long>()
     private val bucketCooldownUntilMs = ConcurrentHashMap<Pair<String, String>, Long>()
     private val bucketDailyCapWindow = ConcurrentHashMap<Pair<String, String>, String>()
+    private val multiSpeakerRejectedModels = ConcurrentHashMap.newKeySet<String>()
 
     const val MODEL_FLASH = "gemini-3.8-flash-tts"
     const val MODEL_FLASH_LITE = "gemini-3.8-flash-lite-tts"
@@ -85,6 +86,7 @@ object GeminiTtsClient {
         lastBucketRequestAtMs.clear()
         bucketCooldownUntilMs.clear()
         bucketDailyCapWindow.clear()
+        multiSpeakerRejectedModels.clear()
     }
 
     data class StructuredSpeechTurn(
@@ -355,6 +357,12 @@ object GeminiTtsClient {
                 delay(waitMs)
             }
 
+            val keySlot = (cleanedKeys.indexOf(candidateKey) + 1).coerceAtLeast(1)
+            val useMultiForModel = !speakerVoices.isNullOrEmpty() &&
+                !turns.isNullOrEmpty() &&
+                !multiSpeakerRejectedModels.contains(candidateModel)
+            val twoVoiceTag = if (useMultiForModel) "multi" else if (!speakerVoices.isNullOrEmpty()) "multi_locked_1v" else "single"
+
             lastBucketRequestAtMs[bucket] = System.currentTimeMillis()
             quotaListener?.onKeyCalled(candidateKey, candidateModel)
             try {
@@ -364,11 +372,17 @@ object GeminiTtsClient {
                     model = candidateModel,
                     voice = voice,
                     stylePrompt = stylePrompt,
-                    speakerVoices = speakerVoices,
-                    turns = turns,
+                    speakerVoices = if (useMultiForModel) speakerVoices else null,
+                    turns = if (useMultiForModel) turns else null,
                 )
                 bucketCooldownUntilMs.remove(bucket)
                 quotaListener?.onKeySuccess(candidateKey, candidateModel)
+                com.wxn.reader.data.source.local.PerfColorTelemetry.recordGeminiCall(
+                    model = candidateModel,
+                    keySlot = keySlot,
+                    httpCode = 200,
+                    twoVoiceState = if (useMultiForModel) "multi_ok" else twoVoiceTag,
+                )
                 return GeminiSynthesisResult(
                     audio = audio,
                     modelUsed = candidateModel,
@@ -377,9 +391,15 @@ object GeminiTtsClient {
             } catch (ce: CancellationException) {
                 throw ce
             } catch (e: TtsSynthesisException) {
-                val hasMultiSpeaker = !speakerVoices.isNullOrEmpty() && !turns.isNullOrEmpty()
-                if (hasMultiSpeaker && e.httpStatusCode == 400) {
-                    Logger.w("GeminiTtsClient: $candidateModel rejected multi-speaker (HTTP 400); retrying single-speaker")
+                if (useMultiForModel && e.httpStatusCode == 400) {
+                    multiSpeakerRejectedModels.add(candidateModel)
+                    com.wxn.reader.data.source.local.PerfColorTelemetry.recordGeminiCall(
+                        model = candidateModel,
+                        keySlot = keySlot,
+                        httpCode = 400,
+                        twoVoiceState = "multi_400_locked",
+                    )
+                    Logger.w("GeminiTtsClient: $candidateModel rejected multi-speaker (HTTP 400); locked to single-speaker for session")
                     onStatus?.invoke("Switching to steady single voice…")
                     val fallbackAudio = synthesize(
                         text = text,
@@ -392,12 +412,24 @@ object GeminiTtsClient {
                     )
                     bucketCooldownUntilMs.remove(bucket)
                     quotaListener?.onKeySuccess(candidateKey, candidateModel)
+                    com.wxn.reader.data.source.local.PerfColorTelemetry.recordGeminiCall(
+                        model = candidateModel,
+                        keySlot = keySlot,
+                        httpCode = 200,
+                        twoVoiceState = "fallback_1v_ok",
+                    )
                     return GeminiSynthesisResult(
                         audio = fallbackAudio,
                         modelUsed = candidateModel,
                         apiKeyUsed = candidateKey,
                     )
                 }
+                com.wxn.reader.data.source.local.PerfColorTelemetry.recordGeminiCall(
+                    model = candidateModel,
+                    keySlot = keySlot,
+                    httpCode = e.httpStatusCode ?: 0,
+                    twoVoiceState = twoVoiceTag,
+                )
                 lastError = e
                 val is429 = e.httpStatusCode == 429
                 val canRotate = is429 || (e.isApiKeyIssue && cleanedKeys.size > 1)

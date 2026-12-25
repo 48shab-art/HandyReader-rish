@@ -213,7 +213,7 @@ object BookTranslationManager {
         val safeLang = targetLang.lowercase().replace(Regex("[^a-z0-9_-]"), "")
         val dir = File(context.applicationContext.filesDir, "translations/$bookId")
         val suffix = if (safeLang == "hi") {
-            if (hindiStyle == HindiTranslationStyle.PURE_HINDI) "_pure" else "_mixed"
+            if (hindiStyle == HindiTranslationStyle.PURE_HINDI) "_pure" else "_mixed_v2"
         } else {
             ""
         }
@@ -390,14 +390,16 @@ object BookTranslationManager {
             val isHindi = targetLanguage.code.equals("hi", ignoreCase = true)
             val prompt = buildString {
                 if (isHindi && hindiStyle == HindiTranslationStyle.NATURAL_MIXED) {
-                    appendLine("Translate the following book paragraphs into natural contemporary Devanagari Hindi (like polished anime subtitles / modern conversational Hindi fiction).")
+                    appendLine("Translate the following book paragraphs into natural, casual, spoken contemporary Devanagari Hindi (like polished anime subtitles / modern conversational Hindi fiction).")
                     appendLine("Rules:")
-                    appendLine("1. Translate narration, feelings, actions, and grammar into smooth, idiomatic Devanagari Hindi.")
-                    appendLine("2. Preserve in-world series terms, character names, place names, attack/skill/technique/rank names, titles, and natural English technical/commerce/modern loanwords untouched in English.")
-                    appendLine("3. Naturally repair any OCR/scan typos and clarify archaic English without losing literary flow.")
-                    appendLine("4. Keep every paragraph separated by the exact token [[[PARA]]]. Do NOT add numbering, headings, or commentary.")
-                    appendLine("5. Keep the placeholder [Symbol / Table skipped] unchanged if present.")
-                    appendLine("6. Preserve exact paragraph count (${chunk.size} paragraphs).")
+                    appendLine("1. Use everyday spoken Hindi grammar and natural phrasing that sounds like a real person telling a story.")
+                    appendLine("2. PRONOUNS: Strictly use casual singular pronouns (वो / उसने / उसे / उसका / उसकी) for an individual character. NEVER use stiff textbook honorific pronouns (वे / उन्होंने / उन्हें / उनका / उनकी) for a single character unless genuinely plural or when addressing an elder/royalty directly in dialogue.")
+                    appendLine("3. AVOID HEAVY SANSKRIT/NCERT WORDS: Never use stiff bookish words like समानांतर, मोमबत्तीनुमा, आध्यात्मिक सामग्रियां, धारणा, खलल, or कृपा प्राप्त. Use natural everyday Hindi/Hinglish equivalents instead (e.g., के साथ-साथ, मोमबत्तियां, सोच, डिस्टर्ब, आशीर्वाद / मदद).")
+                    appendLine("4. Preserve in-world series terms, character names, place names, attack/skill/technique/rank names, titles, and natural English technical/commerce/modern loanwords untouched in English.")
+                    appendLine("5. Naturally repair any OCR/scan typos and clarify archaic English without losing storytelling flow.")
+                    appendLine("6. Keep every paragraph separated by the exact token [[[PARA]]]. Do NOT add numbering, headings, or commentary.")
+                    appendLine("7. Keep the placeholder [Symbol / Table skipped] unchanged if present.")
+                    appendLine("8. Preserve exact paragraph count (${chunk.size} paragraphs).")
                 } else if (isHindi && hindiStyle == HindiTranslationStyle.PURE_HINDI) {
                     appendLine("Translate the following book paragraphs into faithful, literary Devanagari Hindi (Shuddh Hindi).")
                     appendLine("Rules:")

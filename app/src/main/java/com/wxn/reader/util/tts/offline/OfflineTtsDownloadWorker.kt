@@ -36,6 +36,7 @@ import com.wxn.bookread.data.model.preference.TtsPreferences
 import com.wxn.bookread.data.source.local.TtsPreferencesUtil
 import com.wxn.reader.R
 import com.wxn.reader.data.source.local.AppPreferencesUtil
+import com.wxn.reader.data.source.local.PerfColorTelemetry
 import com.wxn.reader.domain.model.TTSModelData
 import com.wxn.reader.domain.repository.BooksRepository
 import com.wxn.reader.domain.repository.ChaptersRepository
@@ -131,6 +132,20 @@ class OfflineTtsDownloadWorker @AssistedInject constructor(
         var failureMsg: String? = null
 
         try {
+            // Post immediately so Android 15 / Vivo Funtouch OS 15 displays the active download notification right away
+            promoteToForegroundIfPermitted(
+                chapterTitle = displayChapterTitle,
+                completed = 0,
+                total = 1,
+                indeterminate = true,
+            )
+            priorityCoordinator.postActiveProgress(
+                chapterTitle = displayChapterTitle,
+                completedChunks = 0,
+                totalChunks = 1,
+                indeterminate = true,
+            )
+
             val book = booksRepository.getBookById(bookId)
                 ?: return failWith(bookId, chapterIndex, folderName, displayChapterTitle, "Book not found.", clearTmp = false, tmpDir = poolDir)
                     .also { failureMsg = "Book not found." }
@@ -957,7 +972,13 @@ class OfflineTtsDownloadWorker @AssistedInject constructor(
         } else {
             ForegroundInfo(TtsDownloadPriorityCoordinator.DOWNLOAD_ACTIVE_NOTIFICATION_ID, notif)
         }
-        runCatching { setForeground(info) }
+        try {
+            setForeground(info)
+            PerfColorTelemetry.recordDownloadNotifEvent("setForeground ok ($completed/$total)", failed = false)
+        } catch (t: Throwable) {
+            Logger.w("OfflineTtsDownloadWorker: setForeground failed (${t::class.java.simpleName}: ${t.message})")
+            PerfColorTelemetry.recordDownloadNotifEvent("setForeground failed: ${t::class.java.simpleName}: ${t.message}", failed = true)
+        }
     }
 
     private fun sha256Short(raw: String): String {

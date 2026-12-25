@@ -5602,7 +5602,7 @@ class MainReadViewModel @Inject constructor(
                 baseConfig.copy(
                     language = langOpt.ttsLocaleTag,
                     edgeVoice = langOpt.preferredEdgeVoice,
-                    overrideVoiceKey = if (baseConfig.engineType == 3) {
+                    overrideVoiceKey = if (baseConfig.engineType == TTSEngineType.GEMINI.engineCode) {
                         "${baseConfig.geminiVoice}_lang_${langOpt.code}"
                     } else {
                         langOpt.preferredEdgeVoice

@@ -287,4 +287,103 @@ object GeminiPcmPolish {
         }
         return audio.copy(pcmBytes = out)
     }
+
+    /**
+     * Fast on-device waveform pause detector for decoded 16-bit PCM (e.g. Gemini 24 kHz).
+     * Returns sorted midpoint timestamps (ms) of real spoken silence gaps >= [minSilenceMs]
+     * so sentence highlight boundaries snap to audible pauses instead of raw char ratios.
+     */
+    fun detectPauseBoundariesMs(
+        audio: PcmAudio,
+        minSilenceMs: Int = 180,
+        silenceThreshold: Float = 0.008f,
+    ): List<Long> {
+        val channels = audio.channelCount.coerceIn(1, 2)
+        val sampleRate = audio.sampleRate.coerceAtLeast(8000)
+        val bytesPerFrame = 2 * channels
+        val totalFrames = audio.pcmBytes.size / bytesPerFrame
+        if (totalFrames <= 0) return emptyList()
+
+        val windowFrames = ((sampleRate * 15) / 1000).coerceAtLeast(1) // 15 ms RMS window
+        val minSilentWindows = ((minSilenceMs + 14) / 15).coerceAtLeast(2)
+        val buf = ByteBuffer.wrap(audio.pcmBytes).order(ByteOrder.LITTLE_ENDIAN)
+
+        val pauses = ArrayList<Long>()
+        var silentRunStartWin = -1
+        var silentRunCount = 0
+        var sawSpeech = false
+        val totalWindows = (totalFrames + windowFrames - 1) / windowFrames
+
+        for (w in 0 until totalWindows) {
+            val startFrame = w * windowFrames
+            val endFrame = minOf(startFrame + windowFrames, totalFrames)
+            var sumSq = 0.0
+            var count = 0
+            for (f in startFrame until endFrame) {
+                val base = f * channels
+                for (ch in 0 until channels) {
+                    val v = buf.getShort((base + ch) * 2).toDouble() / 32768.0
+                    sumSq += v * v
+                    count++
+                }
+            }
+            val rms = if (count > 0) sqrt(sumSq / count).toFloat() else 0f
+            if (rms >= silenceThreshold) {
+                if (sawSpeech && silentRunCount >= minSilentWindows) {
+                    val gapStartMs = (silentRunStartWin.toLong() * windowFrames * 1000L) / sampleRate
+                    val gapEndMs = (startFrame.toLong() * 1000L) / sampleRate
+                    pauses.add((gapStartMs + gapEndMs) / 2L)
+                }
+                sawSpeech = true
+                silentRunStartWin = -1
+                silentRunCount = 0
+            } else if (sawSpeech) {
+                if (silentRunStartWin < 0) silentRunStartWin = w
+                silentRunCount++
+            }
+        }
+        return pauses
+    }
+
+    /**
+     * Snaps estimated segment boundaries to the closest real silence gap within [maxSnapWindowMs],
+     * preserving strictly monotonic start/end ordering.
+     */
+    fun snapTimingsToPauses(
+        timings: List<SegmentTiming>,
+        pausesMs: List<Long>,
+        maxSnapWindowMs: Long = 1200L,
+    ): List<SegmentTiming> {
+        if (timings.size <= 1 || pausesMs.isEmpty()) return timings
+        val mutable = timings.toMutableList()
+        var lastUsedPauseIdx = -1
+        for (i in 0 until mutable.lastIndex) {
+            val current = mutable[i]
+            val next = mutable[i + 1]
+            val estBoundary = current.endMs
+            val minAllowed = current.startMs + 150L
+            val maxAllowed = next.endMs - 150L
+            if (maxAllowed <= minAllowed) continue
+
+            var bestIdx = -1
+            var bestDist = maxSnapWindowMs + 1L
+            for (pIdx in (lastUsedPauseIdx + 1) until pausesMs.size) {
+                val p = pausesMs[pIdx]
+                if (p < minAllowed) continue
+                if (p > estBoundary + maxSnapWindowMs || p > maxAllowed) break
+                val dist = abs(p - estBoundary)
+                if (dist < bestDist) {
+                    bestDist = dist
+                    bestIdx = pIdx
+                }
+            }
+            if (bestIdx >= 0) {
+                val snapped = pausesMs[bestIdx].coerceIn(minAllowed, maxAllowed)
+                mutable[i] = current.copy(endMs = snapped)
+                mutable[i + 1] = next.copy(startMs = snapped)
+                lastUsedPauseIdx = bestIdx
+            }
+        }
+        return mutable
+    }
 }

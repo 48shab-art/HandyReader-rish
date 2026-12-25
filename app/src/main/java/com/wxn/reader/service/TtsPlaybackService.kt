@@ -53,6 +53,8 @@ import com.wxn.bookread.data.source.local.TtsPreferencesUtil
 import com.wxn.reader.MainActivity
 import com.wxn.reader.R
 import com.wxn.reader.data.source.local.AppPreferencesUtil
+import com.wxn.reader.data.source.local.PerfColorTelemetry
+import com.wxn.reader.util.ErrorReportManager
 import com.wxn.reader.domain.repository.BooksRepository
 import com.wxn.reader.domain.repository.ChaptersRepository
 import com.wxn.reader.domain.use_case.chapters.BookHelper
@@ -981,6 +983,16 @@ class TtsPlaybackService : MediaSessionService() {
                 }
 
                 else -> {
+                    val reason = "TtsPlaybackService play_error status=$status"
+                    Logger.e(reason)
+                    PerfColorTelemetry.recordAudioEvent(reason, isError = true)
+                    ErrorReportManager.recordRaw(
+                        context = applicationContext,
+                        bookFormat = "TTS",
+                        modelCalled = "TTS_SERVICE",
+                        httpCode = null,
+                        rawError = reason,
+                    )
                     serviceCallback.onPlaybackComplete(
                         false,
                         stringResource(R.string.play_error, status)

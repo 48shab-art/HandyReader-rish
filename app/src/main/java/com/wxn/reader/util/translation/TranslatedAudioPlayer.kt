@@ -1,27 +1,28 @@
 package com.wxn.reader.util.translation
 
-import android.content.BroadcastReceiver
 import android.content.Context
-import android.content.Intent
-import android.content.IntentFilter
-import android.media.AudioAttributes
-import android.media.AudioFocusRequest
-import android.media.AudioManager
-import android.media.MediaPlayer
-import android.os.Build
+import android.net.Uri
 import android.os.Handler
 import android.os.Looper
 import android.speech.tts.TextToSpeech
 import android.speech.tts.UtteranceProgressListener
-import androidx.core.content.ContextCompat
+import androidx.media3.common.AudioAttributes as Media3AudioAttributes
+import androidx.media3.common.C
+import androidx.media3.common.MediaItem
+import androidx.media3.common.PlaybackException
+import androidx.media3.common.PlaybackParameters
+import androidx.media3.common.Player
+import androidx.media3.exoplayer.ExoPlayer
 import com.wxn.base.util.Logger
 import com.wxn.bookparser.parser.pdf.PdfTextCleaner
-import com.wxn.reader.util.tts.AudioSoftShutdown
+import com.wxn.reader.data.source.local.PerfColorTelemetry
+import com.wxn.reader.util.ErrorReportManager
 import com.wxn.reader.util.tts.EdgeTtsClient
 import com.wxn.reader.util.tts.GeminiPcmPolish
 import com.wxn.reader.util.tts.GeminiTtsClient
 import com.wxn.reader.util.tts.TtsTextPreprocessor
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.File
@@ -30,12 +31,16 @@ import java.security.MessageDigest
 import java.util.Locale
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
+import kotlin.math.abs
 
 /**
  * Self-contained audio player for reading translated paragraphs directly via:
  * 1. Gemini TTS (when Gemini engine is selected and API keys exist)
  * 2. Edge Neural TTS via EdgeTtsClient (with proper SSML escaping & <lang> tags)
  * 3. Android system TextToSpeech fallback with target locale.
+ *
+ * Uses Media3 ExoPlayer strictly on the Android Main Looper with native AudioFocus
+ * (handleAudioFocus = true) and setHandleAudioBecomingNoisy(true).
  */
 object TranslatedAudioPlayer {
 
@@ -44,7 +49,13 @@ object TranslatedAudioPlayer {
     private const val SPEECH_CHUNK_MAX_CHARS = 380
 
     @Volatile
-    private var mediaPlayer: MediaPlayer? = null
+    private var exoPlayer: ExoPlayer? = null
+
+    @Volatile
+    private var activeChunkDone: CompletableDeferred<Boolean>? = null
+
+    @Volatile
+    private var activeChunkError: PlaybackException? = null
 
     @Volatile
     private var systemTts: TextToSpeech? = null
@@ -52,140 +63,84 @@ object TranslatedAudioPlayer {
     @Volatile
     private var isPlayingFlag: Boolean = false
 
-    @Volatile
-    private var pausedByFocusLoss: Boolean = false
-
-    @Volatile
-    private var audioManagerRef: AudioManager? = null
-
-    @Volatile
-    private var appContextRef: Context? = null
-
-    @Volatile
-    private var audioFocusRequest: AudioFocusRequest? = null
-
-    @Volatile
-    private var isNoisyReceiverRegistered: Boolean = false
-
     private val mainHandler by lazy { Handler(Looper.getMainLooper()) }
 
-    private val becomingNoisyReceiver = object : BroadcastReceiver() {
-        override fun onReceive(context: Context?, intent: Intent?) {
-            if (intent?.action == AudioManager.ACTION_AUDIO_BECOMING_NOISY && isPlayingFlag) {
-                Logger.i("TranslatedAudioPlayer: ACTION_AUDIO_BECOMING_NOISY -> soft stop")
-                pausedByFocusLoss = false
-                stop()
-            }
+    private fun runOnMain(block: () -> Unit) {
+        if (Looper.myLooper() == Looper.getMainLooper()) {
+            block()
+        } else {
+            mainHandler.post(block)
         }
     }
 
-    private fun registerNoisyReceiver(context: Context) {
-        if (isNoisyReceiverRegistered) return
+    /**
+     * Must only be called on the Android Main Looper.
+     * Standalone ExoPlayer owns AudioFocus (handleAudioFocus = true) and noisy-disconnect handling.
+     */
+    private fun ensureExoPlayerOnMain(context: Context): ExoPlayer {
+        exoPlayer?.let { return it }
         val appCtx = context.applicationContext
-        appContextRef = appCtx
-        runCatching {
-            val filter = IntentFilter(AudioManager.ACTION_AUDIO_BECOMING_NOISY)
-            ContextCompat.registerReceiver(
-                appCtx,
-                becomingNoisyReceiver,
-                filter,
-                ContextCompat.RECEIVER_NOT_EXPORTED,
-            )
-            isNoisyReceiverRegistered = true
-        }.onFailure {
-            Logger.w("TranslatedAudioPlayer: registerNoisyReceiver failed: ${it.message}")
-        }
-    }
-
-    private fun unregisterNoisyReceiver() {
-        if (!isNoisyReceiverRegistered) return
-        appContextRef?.let { appCtx ->
-            runCatching { appCtx.unregisterReceiver(becomingNoisyReceiver) }
-        }
-        isNoisyReceiverRegistered = false
-    }
-
-    private val audioFocusListener = AudioManager.OnAudioFocusChangeListener { focusChange ->
-        when (focusChange) {
-            AudioManager.AUDIOFOCUS_LOSS -> {
-                pausedByFocusLoss = false
-                if (isPlayingFlag) {
-                    stop()
+        val attrs = Media3AudioAttributes.Builder()
+            .setUsage(C.USAGE_MEDIA)
+            .setContentType(C.AUDIO_CONTENT_TYPE_SPEECH)
+            .build()
+        val player = ExoPlayer.Builder(appCtx)
+            .setAudioAttributes(attrs, /* handleAudioFocus = */ true)
+            .setHandleAudioBecomingNoisy(true)
+            .build()
+        player.addListener(object : Player.Listener {
+            override fun onPlaybackStateChanged(playbackState: Int) {
+                if (playbackState == Player.STATE_ENDED) {
+                    activeChunkDone?.complete(true)
                 }
             }
-            AudioManager.AUDIOFOCUS_LOSS_TRANSIENT,
-            AudioManager.AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK -> {
-                if (isPlayingFlag && !pausedByFocusLoss) {
-                    pausedByFocusLoss = true
-                    AudioSoftShutdown.pauseMediaPlayer(mediaPlayer)
-                    runCatching { systemTts?.stop() }
-                }
-            }
-            AudioManager.AUDIOFOCUS_GAIN -> {
-                if (pausedByFocusLoss && isPlayingFlag) {
-                    pausedByFocusLoss = false
-                    AudioSoftShutdown.fadeInMediaPlayer(mediaPlayer)
-                }
-            }
-        }
-    }
 
-    private fun requestAudioFocus(context: Context) {
-        val am = (context.applicationContext.getSystemService(Context.AUDIO_SERVICE) as? AudioManager) ?: return
-        audioManagerRef = am
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            val req = audioFocusRequest ?: AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK)
-                .setAudioAttributes(
-                    AudioAttributes.Builder()
-                        .setUsage(AudioAttributes.USAGE_MEDIA)
-                        .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
-                        .build()
+            override fun onPlayerError(error: PlaybackException) {
+                val detail = "TranslatedExo error ${error.errorCodeName}: ${error.message ?: "unknown"}"
+                Logger.e("TranslatedAudioPlayer: $detail", error)
+                PerfColorTelemetry.recordAudioEvent(detail, isError = true)
+                ErrorReportManager.recordRaw(
+                    context = appCtx,
+                    bookFormat = "TRANSLATED_TTS",
+                    modelCalled = "EXOPLAYER",
+                    httpCode = null,
+                    rawError = detail,
                 )
-                .setWillPauseWhenDucked(true)
-                .setOnAudioFocusChangeListener(audioFocusListener, mainHandler)
-                .build()
-                .also { audioFocusRequest = it }
-            am.requestAudioFocus(req)
-        } else {
-            @Suppress("DEPRECATION")
-            am.requestAudioFocus(
-                audioFocusListener,
-                AudioManager.STREAM_MUSIC,
-                AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK,
-            )
-        }
+                activeChunkError = error
+                activeChunkDone?.complete(false)
+            }
+        })
+        exoPlayer = player
+        return player
     }
 
-    private fun abandonAudioFocus() {
-        val am = audioManagerRef ?: return
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            audioFocusRequest?.let { runCatching { am.abandonAudioFocusRequest(it) } }
-        } else {
-            @Suppress("DEPRECATION")
-            runCatching { am.abandonAudioFocus(audioFocusListener) }
+    private fun releaseExoPlayer() {
+        runOnMain {
+            val player = exoPlayer
+            exoPlayer = null
+            activeChunkDone?.complete(false)
+            activeChunkDone = null
+            activeChunkError = null
+            if (player != null) {
+                runCatching {
+                    player.playWhenReady = false
+                    player.stop()
+                    player.clearMediaItems()
+                }
+                runCatching { player.release() }
+            }
         }
-    }
-
-    private fun fadeOutAndReleaseMediaPlayer(mp: MediaPlayer) {
-        AudioSoftShutdown.releaseMediaPlayer(mp)
     }
 
     fun isPlaying(): Boolean = isPlayingFlag
 
     fun stop() {
         isPlayingFlag = false
-        pausedByFocusLoss = false
-        unregisterNoisyReceiver()
-        val mp = mediaPlayer
-        mediaPlayer = null
-        if (mp != null) {
-            fadeOutAndReleaseMediaPlayer(mp)
-        }
+        releaseExoPlayer()
         try {
             systemTts?.stop()
         } catch (_: Exception) {
         }
-        abandonAudioFocus()
     }
 
     /**
@@ -245,9 +200,6 @@ object TranslatedAudioPlayer {
         val resolvedEdgeVoice = preferredEdgeVoiceFor(targetLang, edgeVoice)
         val chunks = chunkForSpeech(combinedText, maxChars = SPEECH_CHUNK_MAX_CHARS)
         isPlayingFlag = true
-        pausedByFocusLoss = false
-        requestAudioFocus(context)
-        registerNoisyReceiver(context)
 
         try {
             withContext(Dispatchers.Main) {
@@ -290,7 +242,16 @@ object TranslatedAudioPlayer {
 
                 if (audioFile != null && audioFile.exists() && audioFile.length() > 0L && isPlayingFlag) {
                     playedAny = true
-                    playAudioFileBlocking(audioFile, speed)
+                    val ok = playAudioFileBlocking(context, audioFile, speed)
+                    if (!ok && activeChunkError != null) {
+                        val errMsg = "ExoPlayer ${activeChunkError?.errorCodeName}: ${activeChunkError?.message ?: "playback failed"}"
+                        activeChunkError = null
+                        isPlayingFlag = false
+                        withContext(Dispatchers.Main) {
+                            onStateChanged(false, "Playback failed: $errMsg")
+                        }
+                        return@withContext
+                    }
                 } else if (isPlayingFlag) {
                     // 3. Fallback to Android system TTS for this chunk
                     playedAny = true
@@ -312,14 +273,13 @@ object TranslatedAudioPlayer {
             throw ce
         } catch (e: Exception) {
             Logger.e("TranslatedAudioPlayer error: ${e.message}")
+            PerfColorTelemetry.recordAudioEvent("TranslatedAudioPlayer err: ${e.message}", isError = true)
             withContext(Dispatchers.Main) {
                 onStateChanged(false, "Playback failed: ${e.message ?: "unknown error"}")
             }
         } finally {
             isPlayingFlag = false
-            pausedByFocusLoss = false
-            unregisterNoisyReceiver()
-            abandonAudioFocus()
+            releaseExoPlayer()
         }
     }
 
@@ -365,9 +325,6 @@ object TranslatedAudioPlayer {
 
         val targetLangOption = BookTranslationManager.findLanguage(targetLang)
         isPlayingFlag = true
-        pausedByFocusLoss = false
-        requestAudioFocus(context)
-        registerNoisyReceiver(context)
         try {
             withContext(Dispatchers.Main) {
                 val engineLabel = if (useGemini && geminiApiKeys.isNotEmpty()) {
@@ -408,7 +365,16 @@ object TranslatedAudioPlayer {
                     }
                     if (audioFile != null && audioFile.exists() && audioFile.length() > 0L && isPlayingFlag) {
                         playedAny = true
-                        playAudioFileBlocking(audioFile, speed)
+                        val ok = playAudioFileBlocking(context, audioFile, speed)
+                        if (!ok && activeChunkError != null) {
+                            val errMsg = "ExoPlayer ${activeChunkError?.errorCodeName}: ${activeChunkError?.message ?: "playback failed"}"
+                            activeChunkError = null
+                            isPlayingFlag = false
+                            withContext(Dispatchers.Main) {
+                                onStateChanged(false, "Playback failed: $errMsg")
+                            }
+                            return@withContext
+                        }
                     } else if (isPlayingFlag) {
                         playedAny = true
                         speakWithSystemTtsBlocking(
@@ -429,14 +395,13 @@ object TranslatedAudioPlayer {
             throw ce
         } catch (e: Exception) {
             Logger.e("TranslatedAudioPlayer bilingual error: ${e.message}")
+            PerfColorTelemetry.recordAudioEvent("TranslatedAudioPlayer bilingual err: ${e.message}", isError = true)
             withContext(Dispatchers.Main) {
                 onStateChanged(false, "Playback failed: ${e.message ?: "unknown error"}")
             }
         } finally {
             isPlayingFlag = false
-            pausedByFocusLoss = false
-            unregisterNoisyReceiver()
-            abandonAudioFocus()
+            releaseExoPlayer()
         }
     }
 
@@ -557,39 +522,49 @@ object TranslatedAudioPlayer {
         }
     }
 
-    private fun playAudioFileBlocking(file: File, speed: Float) {
-        val latch = CountDownLatch(1)
-        val mp = MediaPlayer()
-        mediaPlayer = mp
-        try {
-            mp.setAudioAttributes(
-                AudioAttributes.Builder()
-                    .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
-                    .setUsage(AudioAttributes.USAGE_MEDIA)
-                    .build()
-            )
-            mp.setDataSource(file.absolutePath)
-            mp.setOnCompletionListener { latch.countDown() }
-            mp.setOnErrorListener { _, _, _ ->
-                latch.countDown()
+    private suspend fun playAudioFileBlocking(context: Context, file: File, speed: Float): Boolean {
+        val doneDeferred = CompletableDeferred<Boolean>()
+        activeChunkError = null
+        activeChunkDone = doneDeferred
+        val startOk = try {
+            withContext(Dispatchers.Main.immediate) {
+                if (!isPlayingFlag) return@withContext false
+                val player = ensureExoPlayerOnMain(context)
+                player.stop()
+                player.clearMediaItems()
+                player.setMediaItem(MediaItem.fromUri(Uri.fromFile(file)))
+                val clampedSpeed = speed.coerceIn(0.6f, 2.0f)
+                val params = if (abs(clampedSpeed - 1.0f) < 0.01f) {
+                    PlaybackParameters.DEFAULT
+                } else {
+                    PlaybackParameters(clampedSpeed)
+                }
+                if (player.playbackParameters.speed != params.speed || player.playbackParameters.pitch != params.pitch) {
+                    player.playbackParameters = params
+                }
+                player.prepare()
+                player.playWhenReady = true
+                player.play()
                 true
             }
-            mp.prepare()
-            if (kotlin.math.abs(speed.coerceIn(0.6f, 2.0f) - 1.0f) >= 0.01f) {
-                try {
-                    mp.playbackParams = mp.playbackParams.setSpeed(speed.coerceIn(0.6f, 2.0f))
-                } catch (_: Exception) {
-                }
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (t: Throwable) {
+            PerfColorTelemetry.recordAudioEvent("TranslatedExo start threw: ${t.message}", isError = true)
+            Logger.e("TranslatedAudioPlayer: ExoPlayer start failed: ${t.message}", t)
+            false
+        }
+        if (!startOk) {
+            if (activeChunkDone === doneDeferred) activeChunkDone = null
+            return false
+        }
+        return try {
+            while (isPlayingFlag && !doneDeferred.isCompleted) {
+                kotlinx.coroutines.delay(50L)
             }
-            if (isPlayingFlag) {
-                mp.start()
-                while (isPlayingFlag && latch.count > 0) {
-                    latch.await(200, TimeUnit.MILLISECONDS)
-                }
-            }
+            if (doneDeferred.isCompleted) doneDeferred.await() else false
         } finally {
-            if (mediaPlayer === mp) mediaPlayer = null
-            fadeOutAndReleaseMediaPlayer(mp)
+            if (activeChunkDone === doneDeferred) activeChunkDone = null
         }
     }
 
