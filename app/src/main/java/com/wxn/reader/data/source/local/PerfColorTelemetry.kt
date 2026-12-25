@@ -184,8 +184,8 @@ object PerfColorTelemetry {
             val srcPart = activeBookSource.ifBlank { "Direct" }
             val chClean = chapterName.take(28)
             addEventLocked(
-                "BOOK_OPEN [$cacheTag] "$safeTitle" ($safeFmt, $chaptersCount ch, from=$srcPart) | " +
-                    "total=${totalMs}ms (${navPart}parse_load=${parseMs}ms) | ch=$chapterIndex "$chClean""
+                "BOOK_OPEN [$cacheTag] \"$safeTitle\" ($safeFmt, $chaptersCount ch, from=$srcPart) | " +
+                    "total=${totalMs}ms (${navPart}parse_load=${parseMs}ms) | ch=$chapterIndex \"$chClean\""
             )
             activeBookId = bookId
             activeBookTitle = safeTitle
@@ -218,8 +218,8 @@ object PerfColorTelemetry {
             ) {
                 val delta = now - activeLoadedMs
                 addEventLocked(
-                    "TELEPORT "$activeBookTitle": ch $activeLoadedChapter ("$activeLoadedChapterName") -> " +
-                        "ch $chapterIndex ("${chapterName.take(28)}") @ +${delta}ms after load"
+                    "TELEPORT \"$activeBookTitle\": ch $activeLoadedChapter (\"$activeLoadedChapterName\") -> " +
+                        "ch $chapterIndex (\"${chapterName.take(28)}\") @ +${delta}ms after load"
                 )
                 activeLoadedChapter = chapterIndex
                 activeLoadedChapterName = chapterName.take(28)
@@ -234,7 +234,7 @@ object PerfColorTelemetry {
             if (wasStillLoading || !activeOpenFinished) {
                 val waitedMs = if (activeTapMs > 0L) (now - activeTapMs).coerceAtLeast(0L) else 0L
                 addEventLocked(
-                    "BOOK_ABORTED_STUCK "$activeBookTitle" ($activeBookFormat, from=$activeBookSource) | " +
+                    "BOOK_ABORTED_STUCK \"$activeBookTitle\" ($activeBookFormat, from=$activeBookSource) | " +
                         "waited=${waitedMs}ms while still loading"
                 )
                 activeOpenFinished = true
@@ -258,20 +258,13 @@ object PerfColorTelemetry {
         val meta = "Mode=$appThemeMode (isDark=$isDark, amoled=$isAmoled) | Scheme=$schemeOption | " +
             "PaletteStyle=$paletteStyle | CoverSeedLab=$coverSeedLabMode (active=$coverSeedEffective, seed=$seedHex)"
         val roles = buildString {
-            append("  primary=${scheme.primary.toHex()}  onPrimary=${scheme.onPrimary.toHex()}
-")
-            append("  primaryContainer=${scheme.primaryContainer.toHex()}  onPrimaryContainer=${scheme.onPrimaryContainer.toHex()}
-")
-            append("  secondary=${scheme.secondary.toHex()}  secondaryContainer=${scheme.secondaryContainer.toHex()}
-")
-            append("  tertiary=${scheme.tertiary.toHex()}  onTertiary=${scheme.onTertiary.toHex()}
-")
-            append("  tertiaryContainer=${scheme.tertiaryContainer.toHex()}  onTertiaryContainer=${scheme.onTertiaryContainer.toHex()}
-")
-            append("  background=${scheme.background.toHex()}  surface=${scheme.surface.toHex()}
-")
-            append("  surfaceContainerLow=${scheme.surfaceContainerLow.toHex()}  surfaceContainer=${scheme.surfaceContainer.toHex()}  surfaceContainerHigh=${scheme.surfaceContainerHigh.toHex()}
-")
+            appendLine("  primary=${scheme.primary.toHex()}  onPrimary=${scheme.onPrimary.toHex()}")
+            appendLine("  primaryContainer=${scheme.primaryContainer.toHex()}  onPrimaryContainer=${scheme.onPrimaryContainer.toHex()}")
+            appendLine("  secondary=${scheme.secondary.toHex()}  secondaryContainer=${scheme.secondaryContainer.toHex()}")
+            appendLine("  tertiary=${scheme.tertiary.toHex()}  onTertiary=${scheme.onTertiary.toHex()}")
+            appendLine("  tertiaryContainer=${scheme.tertiaryContainer.toHex()}  onTertiaryContainer=${scheme.onTertiaryContainer.toHex()}")
+            appendLine("  background=${scheme.background.toHex()}  surface=${scheme.surface.toHex()}")
+            appendLine("  surfaceContainerLow=${scheme.surfaceContainerLow.toHex()}  surfaceContainer=${scheme.surfaceContainer.toHex()}  surfaceContainerHigh=${scheme.surfaceContainerHigh.toHex()}")
             append("  outline=${scheme.outline.toHex()}  outlineVariant=${scheme.outlineVariant.toHex()}")
         }
         synchronized(lock) {
@@ -294,12 +287,15 @@ object PerfColorTelemetry {
                 if (totalMs > maxFrameMs) maxFrameMs = totalMs
             }
         }
-        return runCatching {
+        return try {
             window.addOnFrameMetricsAvailableListener(listener, Handler(Looper.getMainLooper()))
-            {
+            val detach: () -> Unit = {
                 runCatching { window.removeOnFrameMetricsAvailableListener(listener) }
             }
-        }.getOrElse { {} }
+            detach
+        } catch (_: Throwable) {
+            {}
+        }
     }
 
     fun resetSession(context: Context) {
