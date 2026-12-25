@@ -449,6 +449,10 @@ class TtsPlaybackService : MediaSessionService() {
 
     // 在 TtsPlaybackService 中状态变化时更新显示
     fun updateState(state: TtsState) {
+        if (android.os.Looper.myLooper() != android.os.Looper.getMainLooper()) {
+            android.os.Handler(android.os.Looper.getMainLooper()).post { updateState(state) }
+            return
+        }
         Logger.d("TtsPlaybackService: 收到状态更新")
         updatePlayerMetadata(state)
         updateNotification(state)
@@ -656,6 +660,10 @@ class TtsPlaybackService : MediaSessionService() {
      * 停止TTS服务, 停止通知栏通知
      */
     fun stopTts() {
+        if (android.os.Looper.myLooper() != android.os.Looper.getMainLooper()) {
+            android.os.Handler(android.os.Looper.getMainLooper()).post { stopTts() }
+            return
+        }
         Logger.i("TtsPlaybackService: stopTts")
         pausedByFocusLoss = false
         unregisterNoisyReceiver()
@@ -1250,6 +1258,10 @@ class TtsPlaybackService : MediaSessionService() {
     }
 
     private fun updatePlayerMetadata(state: TtsState) {
+        if (android.os.Looper.myLooper() != android.os.Looper.getMainLooper()) {
+            android.os.Handler(android.os.Looper.getMainLooper()).post { updatePlayerMetadata(state) }
+            return
+        }
         val player = mediaSession?.player ?: return
         val validDurationMs = resolveValidDurationMs(state)
         forwardingPlayer?.updatePlaybackTiming(
@@ -1325,6 +1337,10 @@ class TtsPlaybackService : MediaSessionService() {
     }
 
     override fun onTimeout(startId: Int, fgsType: Int) {
+        if (android.os.Looper.myLooper() != android.os.Looper.getMainLooper()) {
+            android.os.Handler(android.os.Looper.getMainLooper()).post { onTimeout(startId, fgsType) }
+            return
+        }
         Logger.w("TtsPlaybackService: onTimeout startId=$startId fgsType=$fgsType")
         pausedByFocusLoss = false
         unregisterNoisyReceiver()

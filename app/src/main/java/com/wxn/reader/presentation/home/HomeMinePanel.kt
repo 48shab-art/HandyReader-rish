@@ -616,7 +616,7 @@ fun HomeMinePanel(
                 }
             }
 
-            if (com.wxn.reader.BuildConfig.DEBUG) {
+            if (com.wxn.reader.BuildConfig.ENABLE_UI_LAB) {
                 item {
                     val uiLabState by com.wxn.reader.data.source.local.UiLabPreferences.state.collectAsStateWithLifecycle()
                     var tapCount by remember { mutableStateOf(0) }
