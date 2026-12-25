@@ -1683,6 +1683,7 @@ class MainReadViewModel @Inject constructor(
         ChapterProvider.init(context, readerTipPrefsUtil, readerPrefsUtil)
         resetCurrentDayStartTime()
 
+        com.wxn.reader.data.source.local.PerfColorTelemetry.markReaderInit(openedBookId ?: -1L)
         val warmEntry = openedBookId?.let { id ->
             BookOpenMemoryCache.get(
                 bookId = id,
@@ -1711,7 +1712,17 @@ class MainReadViewModel @Inject constructor(
             )
             _uiState.value = BookReaderUiState.LOAD_SUCCESS
             val openDurationMs = SystemClock.elapsedRealtime() - initElapsedMs
-            com.wxn.reader.data.source.local.UiLabPreferences.recordBookOpenMs(openDurationMs)
+            val warmTotalMs = com.wxn.reader.data.source.local.PerfColorTelemetry.markBookLoaded(
+                bookId = warmBook.id,
+                title = warmBook.title,
+                fileType = warmBook.fileType,
+                warmHit = true,
+                loadMs = openDurationMs,
+                chapterIndex = pageController.durChapterIndex,
+                chapterName = getChapterName(pageController.durChapterIndex),
+                chaptersCount = allChapters.size,
+            )
+            com.wxn.reader.data.source.local.UiLabPreferences.recordBookOpenMs(warmTotalMs)
             if (BuildConfig.DEBUG) {
                 android.util.Log.d(
                     "StartupPerf",
@@ -1946,6 +1957,17 @@ class MainReadViewModel @Inject constructor(
                         )
                     }
 
+                    val coldOpenMs = com.wxn.reader.data.source.local.PerfColorTelemetry.markBookLoaded(
+                        bookId = loadedBook.id,
+                        title = loadedBook.title,
+                        fileType = loadedBook.fileType,
+                        warmHit = false,
+                        loadMs = -1L,
+                        chapterIndex = pageController.durChapterIndex,
+                        chapterName = getChapterName(pageController.durChapterIndex),
+                        chaptersCount = allChapters.size,
+                    )
+                    com.wxn.reader.data.source.local.UiLabPreferences.recordBookOpenMs(coldOpenMs)
                     val isMdOrTxt = isMarkdownOrTextBook(loadedBook)
                     _readProgression.value = if (isMdOrTxt && loadedBook.progress <= 0f) {
                         computeMdTxtProgression(
@@ -2265,6 +2287,7 @@ class MainReadViewModel @Inject constructor(
     }
 
     fun onChapterClick(chapter: BookChapter) {
+        com.wxn.reader.data.source.local.PerfColorTelemetry.markManualChapterJump()
         pageController.changeChapter(chapter.chapterIndex)
     }
 
@@ -2709,6 +2732,11 @@ class MainReadViewModel @Inject constructor(
         }
         _readProgression.value = resolvedProgression
         _curChapterIndex.value = chapterIndex
+        com.wxn.reader.data.source.local.PerfColorTelemetry.onChapterDisplayed(
+            bookId = _book.value?.id ?: -1L,
+            chapterIndex = chapterIndex,
+            chapterName = chapterTitle ?: getChapterName(chapterIndex),
+        )
         if (chapterTitle != null) {
             _curChapterName.value = chapterTitle
         } else {

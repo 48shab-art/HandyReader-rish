@@ -325,6 +325,10 @@ fun MainReadScreen(viewModel: MainReadViewModel = hiltViewModel()) {
             onDismiss = { viewModel.closeQuickEdit() },
         )
 
+        val latestLoading by androidx.compose.runtime.rememberUpdatedState(isLoading)
+        androidx.compose.runtime.DisposableEffect(Unit) {
+            onDispose { com.wxn.reader.data.source.local.PerfColorTelemetry.markReaderClosed(latestLoading) }
+        }
         var showSlowLoadingCover by remember { mutableStateOf(false) }
         LaunchedEffect(isLoading) {
             if (isLoading) {

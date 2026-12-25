@@ -59,7 +59,7 @@ fun Modifier.sharedBookCoverBounds(bookId: Long): Modifier = composed {
 @Composable
 fun rememberConfiguredFlingBehavior(): FlingBehavior {
     val uiLabState by UiLabPreferences.state.collectAsStateWithLifecycle()
-    val useWeightedGlide = BuildConfig.DEBUG &&
+    val useWeightedGlide = BuildConfig.ENABLE_UI_LAB &&
         uiLabState.unlocked &&
         uiLabState.scrollPhysics == ScrollPhysicsPref.WEIGHTED_GLIDE
     val defaultFling = ScrollableDefaults.flingBehavior()

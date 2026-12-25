@@ -674,6 +674,24 @@ fun HomeMinePanel(
                                     checked = uiLabState.debugTimingHud,
                                     onCheckedChange = { com.wxn.reader.data.source.local.UiLabPreferences.setDebugTimingHud(it) },
                                 )
+                                MineCardDivider()
+                                MineCardRow(
+                                    title = "Share Speed & Color Log",
+                                    subtitle = "Copy perf timings, book opens & live color palette",
+                                    icon = Icons.Outlined.QueryStats,
+                                    onClick = {
+                                        com.wxn.reader.data.source.local.PerfColorTelemetry.copyAndShareReport(context)
+                                    },
+                                )
+                                MineCardDivider()
+                                MineCardRow(
+                                    title = "Reset Speed Log Session",
+                                    subtitle = "Clear events & frame counters for a fresh test",
+                                    icon = Icons.Outlined.History,
+                                    onClick = {
+                                        com.wxn.reader.data.source.local.PerfColorTelemetry.resetSession(context)
+                                    },
+                                )
                             }
                         }
 

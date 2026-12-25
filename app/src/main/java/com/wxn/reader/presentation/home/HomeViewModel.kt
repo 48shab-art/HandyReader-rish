@@ -1388,6 +1388,8 @@ class HomeViewModel
         if (route.isNotEmpty()) {
             val now = System.currentTimeMillis()
             com.wxn.reader.data.source.local.HomeSummaryCache.recordBookOpenedImmediate(context, openedBook)
+            com.wxn.reader.data.source.local.PerfColorTelemetry.beginBookOpen(openedBook.id, openedBook.title, openedBook.fileType, "Library")
+            com.wxn.reader.data.source.local.UiLabPreferences.resetBookOpenMs()
             viewModelScope.launch(Dispatchers.IO) {
                 runCatching {
                     val pref = appPreferencesUtil.appPrefsFlow.firstOrNull()

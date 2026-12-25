@@ -107,7 +107,7 @@ fun ReadTheme(
             AppTheme.DARK -> true
         }
         val isAmoledActive = darkTheme && prefs.amoledBlack
-        val coverSeedEnabledEffective = if (com.wxn.reader.BuildConfig.DEBUG && uiLabState.unlocked) {
+        val coverSeedEnabledEffective = if (com.wxn.reader.BuildConfig.ENABLE_UI_LAB && uiLabState.unlocked) {
             uiLabState.coverSeedMode == com.wxn.reader.data.source.local.CoverSeedModePref.WHOLE_APP
         } else {
             prefs.coverArtSeedEnabled
@@ -163,6 +163,23 @@ fun ReadTheme(
             }
         }
         val animatedScheme = lerpColorScheme(animFrom, targetScheme, progress.value)
+        LaunchedEffect(targetScheme, darkTheme, isAmoledActive, option, prefs.paletteStyle, coverSeedColor, uiLabState.coverSeedMode) {
+            com.wxn.reader.data.source.local.PerfColorTelemetry.updatePaletteSnapshot(
+                appThemeMode = prefs.appTheme.name,
+                isDark = darkTheme,
+                isAmoled = isAmoledActive,
+                schemeOption = option.name,
+                paletteStyle = prefs.paletteStyle.name,
+                coverSeedLabMode = uiLabState.coverSeedMode.name,
+                coverSeedEffective = coverSeedEnabledEffective,
+                coverSeedColor = coverSeedColor,
+                scheme = targetScheme,
+            )
+        }
+        androidx.compose.runtime.DisposableEffect(activity) {
+            val detach = com.wxn.reader.data.source.local.PerfColorTelemetry.attachFrameMetrics(activity)
+            onDispose { detach() }
+        }
 
         val isLightBars = !darkTheme
         if (!view.isInEditMode) {
@@ -208,7 +225,7 @@ fun ReadTheme(
                     modifier = androidx.compose.ui.Modifier.fillMaxSize(),
                 ) {
                     content()
-                    if (com.wxn.reader.BuildConfig.DEBUG && uiLabState.debugTimingHud) {
+                    if (com.wxn.reader.BuildConfig.ENABLE_UI_LAB && uiLabState.debugTimingHud) {
                         androidx.compose.material3.Surface(
                             shape = androidx.compose.foundation.shape.CircleShape,
                             color = androidx.compose.material3.MaterialTheme.colorScheme.inverseSurface.copy(alpha = 0.88f),

@@ -485,6 +485,14 @@ fun HomeScreen(
     }
 
     LaunchedEffect(selectedTabRow) {
+        if (selectedTabRow >= 0) {
+            val t0 = android.os.SystemClock.elapsedRealtime()
+            androidx.compose.runtime.withFrameNanos { }
+            com.wxn.reader.data.source.local.PerfColorTelemetry.recordTabSettled(
+                tabIndex = selectedTabRow,
+                frameMs = android.os.SystemClock.elapsedRealtime() - t0,
+            )
+        }
         if (selectedTabRow != 1 && searchMode) {
             searchMode = false
             viewModel.updateSearchQuery("")
@@ -644,6 +652,7 @@ fun HomeScreen(
                         FloatingPillNavigationBar(
                             selectedTabRow = selectedTabRow,
                             onTabSelected = { tabIndex ->
+                                com.wxn.reader.data.source.local.PerfColorTelemetry.recordTabTap(selectedTabRow, tabIndex)
                                 viewModel.updateCurrentTabRow(tabIndex)
                             },
                             onLibrarySwipeUp = {
@@ -781,6 +790,8 @@ fun HomeScreen(
                                         onOpenBook = { book ->
                                             if (!isBookOpen && viewModel.openBookWithAccessCheck(book)) {
                                                 isBookOpen = true
+                                                com.wxn.reader.data.source.local.PerfColorTelemetry.beginBookOpen(book.id, book.title, book.fileType, "Home")
+                                                com.wxn.reader.data.source.local.UiLabPreferences.resetBookOpenMs()
                                                 val route = buildReaderRoute(
                                                     book.id,
                                                     book.fileType,

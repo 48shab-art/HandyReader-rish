@@ -997,7 +997,7 @@ private fun ExpressiveListenCardContent(
     onDismissError: () -> Unit,
 ) {
     val uiLabState by UiLabPreferences.state.collectAsStateWithLifecycle()
-    val useLabOverrides = BuildConfig.DEBUG && uiLabState.unlocked
+    val useLabOverrides = BuildConfig.ENABLE_UI_LAB && uiLabState.unlocked
     val effectiveStyle = if (useLabOverrides) {
         if (uiLabState.playerStyle == PlayerStylePref.ASYMMETRIC) {
             PlayerButtonStyle.EXPRESSIVE_ASYMMETRIC
