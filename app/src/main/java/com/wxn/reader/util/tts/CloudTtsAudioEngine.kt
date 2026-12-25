@@ -72,6 +72,7 @@ class CloudTtsAudioEngine(
         val audioPoolMaxMb: Int = 500,
         val highlightSyncOffsetMs: Long = 0L,
         val overrideVoiceKey: String = "",
+        val studioVoicePolish: Boolean = true,
     ) {
         fun resolvedGeminiApiKeys(): List<String> {
             val pool = geminiApiKeys.map { it.trim() }.filter { it.isNotEmpty() }.distinct()
@@ -195,6 +196,9 @@ class CloudTtsAudioEngine(
     @Volatile
     private var highlightSyncOffsetMs: Long = 0L
 
+    @Volatile
+    private var pendingTrackShutdown: java.util.concurrent.Future<*>? = null
+
     fun setHighlightSyncOffsetMs(offsetMs: Long) {
         highlightSyncOffsetMs = offsetMs.coerceIn(-2000L, 2000L)
     }
@@ -215,7 +219,9 @@ class CloudTtsAudioEngine(
                     old.edgeVoice != config.edgeVoice ||
                     old.dualVoiceHindiDialogue != config.dualVoiceHindiDialogue ||
                     old.hindiDialogueVoice != config.hindiDialogueVoice ||
-                    old.overrideVoiceKey != config.overrideVoiceKey
+                    old.overrideVoiceKey != config.overrideVoiceKey ||
+                    old.studioVoicePolish != config.studioVoicePolish ||
+                    old.customPronunciationsJson != config.customPronunciationsJson
                 )
         ) {
             clearPrefetchCache()
@@ -984,6 +990,7 @@ class CloudTtsAudioEngine(
                     currentChunkPositionMs = 0L
                     pendingResumeOffsetMs = 0L
                     isPlayingFlag = false
+                    pauseAndFlushTrackWithFade()
                     listener?.onFinishedNormal()
                     return
                 }
@@ -994,6 +1001,7 @@ class CloudTtsAudioEngine(
                 }
                 if (!loaded) {
                     isPlayingFlag = false
+                    pauseAndFlushTrackWithFade()
                     listener?.onFinishedNormal()
                     return
                 }
@@ -1236,7 +1244,8 @@ class CloudTtsAudioEngine(
                         else -> TTSEngineType.EDGE_TTS
                     }
                     val finalAudio = if (resolvedEngine == TTSEngineType.GEMINI) {
-                        GeminiPcmPolish.ensurePolished(offlineAudio, manifest?.pcmPolished == true)
+                        val ver = manifest?.polishVersion ?: if (manifest?.pcmPolished == true) 1 else 0
+                        GeminiPcmPolish.ensurePolished(offlineAudio, ver, config.studioVoicePolish)
                     } else {
                         offlineAudio
                     }
@@ -1286,7 +1295,7 @@ class CloudTtsAudioEngine(
                         else -> config.edgeVoice
                     }
                     val finalAudio = if (config.engineType == TTSEngineType.GEMINI) {
-                        GeminiPcmPolish.ensurePolished(cached.audio, cached.pcmPolished)
+                        GeminiPcmPolish.ensurePolished(cached.audio, cached.polishVersion, config.studioVoicePolish)
                     } else {
                         cached.audio
                     }
@@ -1376,20 +1385,33 @@ class CloudTtsAudioEngine(
                 var speakerVoices: Map<String, String>? = null
                 var structuredTurns: List<GeminiTtsClient.StructuredSpeechTurn>? = null
                 if (config.dualVoiceHindiDialogue) {
-                    val dialogueTurns = HinglishDialogueRouter.splitNarratorCharacterTurns(payloadText)
-                    val hasBoth = dialogueTurns.any { !it.isCharacter } && dialogueTurns.any { it.isCharacter }
-                    if (hasBoth) {
+                    val ctx = chunkCache?.context
+                    val primaryGender = TtsVoiceCatalog.findGeminiVoice(primaryCoreVoice).gender
+                    val taggedTurns = if (ctx != null && keys.isNotEmpty()) {
+                        TtsTextPreprocessor.tagDialogueSpeakersCached(
+                            context = ctx,
+                            text = payloadText,
+                            primaryGender = primaryGender,
+                            apiKeys = keys,
+                        )
+                    } else {
+                        null
+                    }
+                    val hasBoth = taggedTurns != null &&
+                        taggedTurns.any { !it.useOppositeVoice } &&
+                        taggedTurns.any { it.useOppositeVoice }
+                    if (hasBoth && taggedTurns != null) {
                         val secondaryCoreVoice = TtsVoiceCatalog.resolveSecondaryGeminiVoice(
                             primaryVoiceId = primaryCoreVoice,
                             configuredSecondary = config.hindiDialogueVoice,
                         )
                         speakerVoices = mapOf(
-                            "Narrator" to primaryCoreVoice,
-                            "Character" to secondaryCoreVoice,
+                            "PRIMARY" to primaryCoreVoice,
+                            "OPPOSITE" to secondaryCoreVoice,
                         )
-                        structuredTurns = dialogueTurns.map { turn ->
+                        structuredTurns = taggedTurns.map { turn ->
                             GeminiTtsClient.StructuredSpeechTurn(
-                                speaker = if (turn.isCharacter) "Character" else "Narrator",
+                                speaker = if (turn.useOppositeVoice) "OPPOSITE" else "PRIMARY",
                                 text = turn.text,
                             )
                         }
@@ -1408,8 +1430,12 @@ class CloudTtsAudioEngine(
                     onStatus = { status -> listener?.onNonBlockingNotice(status) },
                 )
 
-                // Fast zero-quota Kotlin PCM polish once before alignment & disk save
-                val polishedAudio = GeminiPcmPolish.polish(synthResult.audio)
+                // Apply Studio Voice Polish only when enabled (raw + edge fades when OFF for live A/B).
+                val polishedAudio = if (config.studioVoicePolish) {
+                    GeminiPcmPolish.polish(synthResult.audio)
+                } else {
+                    GeminiPcmPolish.applyEdgeFades(synthResult.audio)
+                }
 
                 consecutive429Count = 0
                 geminiCooldownUntilMs = 0L
@@ -1437,7 +1463,8 @@ class CloudTtsAudioEngine(
                             chunk = chunk,
                             totalChunksInChapter = chunks.size,
                             maxUnpinnedBytes = maxBytes,
-                            pcmPolished = true,
+                            pcmPolished = config.studioVoicePolish,
+                            polishVersion = if (config.studioVoicePolish) GeminiPcmPolish.POLISH_VERSION else 0,
                         )
                     }
                 }
@@ -1658,12 +1685,17 @@ class CloudTtsAudioEngine(
                 primaryVoice = primaryVoice,
                 secondaryVoice = secondaryVoice,
             )
-            else -> TtsChunkCache.voiceKeyForDualVoice(
-                baseVoiceKey = primaryVoice,
-                dualVoiceEnabled = dualVoiceEnabled,
-                primaryVoice = primaryVoice,
-                secondaryVoice = secondaryVoice,
-            )
+            else -> {
+                val pronHash = config.customPronunciationsJson.trim().takeIf { it.isNotEmpty() }
+                    ?.let { "_pr_${sha256Short(it)}" }
+                    .orEmpty()
+                TtsChunkCache.voiceKeyForDualVoice(
+                    baseVoiceKey = "$primaryVoice$pronHash",
+                    dualVoiceEnabled = dualVoiceEnabled,
+                    primaryVoice = primaryVoice,
+                    secondaryVoice = secondaryVoice,
+                )
+            }
         }
         return TtsChunkCache.CacheKey(
             bookId = config.bookId,
@@ -1822,7 +1854,14 @@ class CloudTtsAudioEngine(
         )
     }
 
+    private fun awaitPendingTrackShutdown() {
+        val pending = pendingTrackShutdown ?: return
+        pendingTrackShutdown = null
+        runCatching { pending.get(200L, java.util.concurrent.TimeUnit.MILLISECONDS) }
+    }
+
     private fun ensureAudioTrack(sampleRate: Int, channelCount: Int, speed: Float): AudioTrack? {
+        awaitPendingTrackShutdown()
         synchronized(trackLock) {
             try {
                 val safeRate = sampleRate.coerceIn(8000, 192000)
@@ -1846,7 +1885,7 @@ class CloudTtsAudioEngine(
                     return existing
                 }
 
-                releaseTrackInternal()
+                releaseTrackInternal(fadeOut = true)
 
                 val channelMask = if (safeChannels == 2) {
                     AudioFormat.CHANNEL_OUT_STEREO
@@ -1893,7 +1932,7 @@ class CloudTtsAudioEngine(
                 return track
             } catch (t: Throwable) {
                 Logger.e("CloudTtsAudioEngine: ensureAudioTrack failed: ${t.message}", t)
-                releaseTrackInternal()
+                releaseTrackInternal(fadeOut = false)
                 return null
             }
         }
@@ -1935,60 +1974,50 @@ class CloudTtsAudioEngine(
         }
     }
 
-    private fun fadeOutTrackLocked(track: AudioTrack) {
-        runCatching {
-            if (track.state == AudioTrack.STATE_INITIALIZED && track.playState == AudioTrack.PLAYSTATE_PLAYING) {
-                val steps = 10
-                for (i in (steps - 1) downTo 0) {
-                    track.setVolume(i.toFloat() / steps.toFloat())
-                    Thread.sleep(3L)
-                }
-            }
-        }
-    }
-
     private fun pauseAndFlushTrackWithFade() {
-        synchronized(trackLock) {
-            val track = audioTrack ?: return
-            try {
-                if (track.state == AudioTrack.STATE_INITIALIZED) {
-                    fadeOutTrackLocked(track)
-                    track.pause()
-                    track.flush()
-                    runCatching { track.setVolume(1f) }
-                    totalFramesWritten = track.playbackHeadPosition.toLong() and 0xFFFFFFFFL
+        val track = synchronized(trackLock) { audioTrack } ?: return
+        pendingTrackShutdown = AudioSoftShutdown.shutdownTrack(track, release = false) { finished ->
+            synchronized(trackLock) {
+                if (audioTrack === finished && finished.state == AudioTrack.STATE_INITIALIZED) {
+                    totalFramesWritten = runCatching {
+                        finished.playbackHeadPosition.toLong() and 0xFFFFFFFFL
+                    }.getOrDefault(totalFramesWritten)
                 }
-            } catch (t: Throwable) {
-                Logger.w("CloudTtsAudioEngine: pauseAndFlushTrackWithFade error: ${t.message}")
             }
         }
     }
 
     private fun releaseTrackWithFade() {
-        synchronized(trackLock) {
-            audioTrack?.let { fadeOutTrackLocked(it) }
-            releaseTrackInternal()
-        }
+        val track = synchronized(trackLock) {
+            val t = audioTrack
+            audioTrack = null
+            trackSampleRate = 0
+            trackChannelCount = 0
+            playbackParamsEngaged = false
+            totalFramesWritten = 0L
+            t
+        } ?: return
+        pendingTrackShutdown = AudioSoftShutdown.shutdownTrack(track, release = true)
     }
 
-    private fun releaseTrackInternal() {
+    private fun releaseTrackInternal(fadeOut: Boolean) {
         val track = audioTrack ?: return
         audioTrack = null
         trackSampleRate = 0
         trackChannelCount = 0
         playbackParamsEngaged = false
         totalFramesWritten = 0L
-        try {
-            if (track.state == AudioTrack.STATE_INITIALIZED) {
-                track.pause()
-                track.flush()
-                track.stop()
+        if (fadeOut) {
+            pendingTrackShutdown = AudioSoftShutdown.shutdownTrack(track, release = true)
+        } else {
+            runCatching {
+                if (track.state == AudioTrack.STATE_INITIALIZED) {
+                    track.pause()
+                    track.flush()
+                    track.stop()
+                }
             }
-        } catch (_: Throwable) {
-        }
-        try {
-            track.release()
-        } catch (_: Throwable) {
+            runCatching { track.release() }
         }
     }
 

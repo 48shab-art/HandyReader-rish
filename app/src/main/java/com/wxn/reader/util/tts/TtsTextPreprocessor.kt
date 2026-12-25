@@ -28,6 +28,11 @@ data class PronunciationRule(
     val spokenSpelling: String,
 )
 
+data class TaggedDialogueTurn(
+    val text: String,
+    val useOppositeVoice: Boolean,
+)
+
 /**
  * Applies user Custom Pronunciation rules (before all TTS engines) and optional
  * Devanagari Hinglish Audio conversion (cached on disk, TTS payload only).
@@ -267,6 +272,162 @@ object TtsTextPreprocessor {
             out.append(partText)
         }
         return out.toString().trim().ifEmpty { text }
+    }
+
+    /**
+     * Lightweight disk-cached `gemini-3.5-flash-lite` text pre-pass that tags spans strictly
+     * as `PRIMARY` vs `OPPOSITE` for character-aware 2-Voice synthesis:
+     * - Primary Female speaks narration + all female dialogue; OPPOSITE (Male) speaks ONLY male dialogue.
+     * - Primary Male speaks narration + all male dialogue; OPPOSITE (Female) speaks ONLY female dialogue.
+     * Returns null when offline/failed/unparseable so callers fall back cleanly to single-voice.
+     */
+    suspend fun tagDialogueSpeakersCached(
+        context: Context,
+        text: String,
+        primaryGender: String,
+        apiKeys: List<String>,
+    ): List<TaggedDialogueTurn>? {
+        val trimmed = text.trim()
+        if (trimmed.isEmpty() || apiKeys.isEmpty()) return null
+        val normGender = when {
+            primaryGender.equals("Female", ignoreCase = true) -> "Female"
+            primaryGender.equals("Male", ignoreCase = true) -> "Male"
+            else -> return null
+        }
+
+        val cacheDir = File(context.filesDir, "dialogue_gender_cache").apply { mkdirs() }
+        val cacheKey = sha256Hex("v1:$normGender:$trimmed")
+        val cacheFile = File(cacheDir, "$cacheKey.json")
+        if (cacheFile.exists() && cacheFile.length() > 0L) {
+            val cachedJson = runCatching { cacheFile.readText(Charsets.UTF_8) }.getOrNull()
+            if (!cachedJson.isNullOrBlank()) {
+                parseTaggedTurnsJson(cachedJson)?.let { return it }
+            }
+        }
+
+        val apiKey = apiKeys.firstOrNull { it.isNotBlank() }?.trim() ?: return null
+        return try {
+            val rawResponse = withContext(Dispatchers.IO) {
+                callGeminiDialogueTagging(trimmed, normGender, apiKey)
+            }
+            val parsed = parseTaggedTurnsJson(rawResponse) ?: return null
+            runCatching { cacheFile.writeText(rawResponse, Charsets.UTF_8) }
+            parsed
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (t: Throwable) {
+            Logger.w("TtsTextPreprocessor: dialogue gender pre-pass skipped (${t.message})")
+            null
+        }
+    }
+
+    private suspend fun callGeminiDialogueTagging(
+        text: String,
+        primaryGender: String,
+        apiKey: String,
+    ): String {
+        val oppositeGender = if (primaryGender == "Female") "Male" else "Female"
+        val prompt = """
+            Split the following book text into sequential turns for 2-voice narration.
+            The PRIMARY voice is $primaryGender. The OPPOSITE voice is $oppositeGender.
+
+            Strict rules:
+            1. PRIMARY speaks ALL narration, thoughts, descriptions, AND ALL dialogue spoken by $primaryGender characters.
+            2. OPPOSITE speaks ONLY quoted/spoken dialogue clearly attributed to a $oppositeGender character.
+            3. If a line's speaker gender is unknown or ambiguous, tag it PRIMARY. Never guess-flip gender.
+            4. Preserve every word, script, punctuation mark, and spacing verbatim without omitting or rewriting anything.
+            5. Return ONLY a valid JSON array with no markdown fences or commentary, e.g.:
+            [{"speaker":"PRIMARY","text":"..."},{"speaker":"OPPOSITE","text":"..."}]
+
+            Text:
+            $text
+        """.trimIndent()
+
+        val payload = JSONObject().apply {
+            put(
+                "contents",
+                JSONArray().put(
+                    JSONObject().apply {
+                        put("role", "user")
+                        put("parts", JSONArray().put(JSONObject().put("text", prompt)))
+                    }
+                )
+            )
+            put(
+                "generationConfig",
+                JSONObject().apply {
+                    put("temperature", 0.0)
+                    put("responseMimeType", "application/json")
+                }
+            )
+        }
+
+        val request = Request.Builder()
+            .url("https://generativelanguage.googleapis.com/v1beta/models/gemini-3.5-flash-lite:generateContent")
+            .header("x-goog-api-key", apiKey)
+            .header("Content-Type", "application/json")
+            .post(payload.toString().toRequestBody(jsonMediaType))
+            .build()
+
+        val bodyStr = suspendCancellableCoroutine<String> { cont ->
+            val call = httpClient.newCall(request)
+            cont.invokeOnCancellation { call.cancel() }
+            call.enqueue(object : Callback {
+                override fun onFailure(call: Call, e: IOException) {
+                    if (cont.isActive) cont.resumeWithException(e)
+                }
+
+                override fun onResponse(call: Call, response: Response) {
+                    response.use { res ->
+                        val body = res.body?.string().orEmpty()
+                        if (!res.isSuccessful) {
+                            if (cont.isActive) cont.resumeWithException(IOException("HTTP ${res.code}"))
+                        } else if (cont.isActive) {
+                            cont.resume(body)
+                        }
+                    }
+                }
+            })
+        }
+
+        val root = JSONObject(bodyStr)
+        val parts = root.optJSONArray("candidates")
+            ?.optJSONObject(0)
+            ?.optJSONObject("content")
+            ?.optJSONArray("parts")
+            ?: return ""
+        val out = StringBuilder()
+        for (i in 0 until parts.length()) {
+            out.append(parts.optJSONObject(i)?.optString("text").orEmpty())
+        }
+        return out.toString()
+            .trim()
+            .removePrefix("```json")
+            .removePrefix("```")
+            .removeSuffix("```")
+            .trim()
+    }
+
+    internal fun parseTaggedTurnsJson(raw: String): List<TaggedDialogueTurn>? {
+        return runCatching {
+            val arr = JSONArray(raw.trim())
+            if (arr.length() == 0) return@runCatching null
+            val merged = ArrayList<TaggedDialogueTurn>(arr.length())
+            for (i in 0 until arr.length()) {
+                val obj = arr.optJSONObject(i) ?: continue
+                val text = obj.optString("text", "").trim()
+                if (text.isEmpty()) continue
+                val spk = obj.optString("speaker", "PRIMARY").trim().uppercase()
+                val isOpposite = spk == "OPPOSITE"
+                val prev = merged.lastOrNull()
+                if (prev != null && prev.useOppositeVoice == isOpposite) {
+                    merged[merged.lastIndex] = prev.copy(text = "${prev.text} $text".trim())
+                } else {
+                    merged.add(TaggedDialogueTurn(text = text, useOppositeVoice = isOpposite))
+                }
+            }
+            merged.takeIf { it.isNotEmpty() }
+        }.getOrNull()
     }
 
     private fun sha256Hex(raw: String): String {

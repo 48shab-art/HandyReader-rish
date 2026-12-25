@@ -795,7 +795,9 @@ class TtsNavigator(
                     lastEngineConfig?.language?.toLanguageTag(),
                     lastEngineConfig?.modelConfig?.engineModel,
                 )
-            if (!isEnglishSherpa) {
+            val isNonMultilingualEnglishEdge = activeEngineTypeCode == TTSEngineType.EDGE_TTS.engineCode &&
+                TtsVoiceCatalog.isNonMultilingualEnglishEdgeVoice(prefs.edgeVoice)
+            if (!isEnglishSherpa && !isNonMultilingualEnglishEdge) {
                 val keys = GeminiTtsCredentialStore(context).getApiKeys()
                 if (keys.isNotEmpty()) {
                     spokenText = TtsTextPreprocessor.convertHinglishToDevanagariCached(context, spokenText, keys)

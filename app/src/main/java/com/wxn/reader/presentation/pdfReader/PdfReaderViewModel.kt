@@ -82,16 +82,19 @@ import com.wxn.reader.util.PdfBitmapConverter
 import com.wxn.reader.util.TtsServiceController
 import com.wxn.reader.util.translation.BookTranslationManager
 import com.wxn.reader.util.translation.CachedTranslation
+import com.wxn.reader.util.translation.HindiTranslationStyle
 import com.wxn.reader.util.translation.TranslationDisplayMode
 import com.wxn.reader.util.translation.TranslationEngine
 import com.wxn.reader.util.tts.EdgeTtsClient
 import com.wxn.reader.util.tts.EdgeVoiceOption
 import com.wxn.reader.util.tts.GeminiModelCapacity
+import com.wxn.reader.util.tts.GeminiPcmPolish
 import com.wxn.reader.util.tts.GeminiTtsClient
 import com.wxn.reader.util.tts.GeminiTtsCredentialStore
 import com.wxn.reader.util.tts.GeminiVoiceOption
 import com.wxn.reader.util.tts.TtsChunkCache
 import com.wxn.reader.util.tts.TtsNavigator
+import com.wxn.reader.util.tts.TtsTextPreprocessor
 import com.wxn.reader.util.tts.TtsVoiceCatalog
 import com.wxn.reader.util.tts.TtsVoicePreviewPlayer
 import com.wxn.reader.util.tts.offline.AudiobookExporter
@@ -377,6 +380,9 @@ class PdfReaderViewModel @Inject constructor(
 
     private val _displayMode = MutableStateFlow(TranslationDisplayMode.ORIGINAL)
     val displayMode: StateFlow<TranslationDisplayMode> = _displayMode.asStateFlow()
+
+    private val _hindiStyle = MutableStateFlow(BookTranslationManager.getHindiTranslationStyle(context))
+    val hindiStyle: StateFlow<HindiTranslationStyle> = _hindiStyle.asStateFlow()
 
     private val _skipFootnotesInAudio = MutableStateFlow(BookTranslationManager.isSkipFootnotesInAudio(context))
     val skipFootnotesInAudio: StateFlow<Boolean> = _skipFootnotesInAudio.asStateFlow()
@@ -1237,6 +1243,15 @@ class PdfReaderViewModel @Inject constructor(
         BookTranslationManager.setSkipFootnotesInAudio(context, skip)
     }
 
+    fun setHindiStyle(style: HindiTranslationStyle) {
+        _hindiStyle.value = style
+        BookTranslationManager.saveHindiTranslationStyle(context, style)
+        _translateError.value = null
+        viewModelScope.launch {
+            refreshCachedTranslationForChapter(_activeChapterIndex.value)
+        }
+    }
+
     fun triggerTranslate(forceRefresh: Boolean) {
         if (_isTranslating.value) return
         val bid = _book.value?.id ?: _pdfId.value
@@ -1244,7 +1259,9 @@ class PdfReaderViewModel @Inject constructor(
         val existingCache = _cachedTranslation.value
         if (!forceRefresh && existingCache != null &&
             existingCache.targetLang.equals(_targetLang.value, ignoreCase = true) &&
-            existingCache.chapterOrPageIndex == chIdx
+            existingCache.chapterOrPageIndex == chIdx &&
+            (!_targetLang.value.equals("hi", ignoreCase = true) ||
+                existingCache.hindiStyle == _hindiStyle.value.name)
         ) {
             if (_displayMode.value == TranslationDisplayMode.ORIGINAL) {
                 _displayMode.value = TranslationDisplayMode.TRANSLATED
@@ -1279,6 +1296,7 @@ class PdfReaderViewModel @Inject constructor(
                 sourceLang = _book.value?.language ?: "en",
                 bookFormat = "PDF",
                 forceRefresh = forceRefresh,
+                hindiStyle = _hindiStyle.value,
                 onStatus = { status -> _translateStatus.value = status },
             )
             result.fold(
@@ -1436,6 +1454,7 @@ class PdfReaderViewModel @Inject constructor(
                         sourceLang = _book.value?.language ?: "en",
                         bookFormat = "PDF",
                         forceRefresh = false,
+                        hindiStyle = _hindiStyle.value,
                         onStatus = { status -> _translateStatus.value = status },
                     )
                     _isTranslating.value = false
@@ -2012,22 +2031,34 @@ class PdfReaderViewModel @Inject constructor(
             var succeeded = 0
             chunks.forEachIndexed { idx, chunkText ->
                 runCatching {
+                    val preparedChunkText = TtsTextPreprocessor.applyCustomPronunciations(
+                        chunkText,
+                        prefs?.customPronunciationsJson,
+                    )
                     if (useGemini && geminiKeys.isNotEmpty()) {
+                        val polishEnabled = prefs?.studioVoicePolish ?: true
                         val res = GeminiTtsClient.synthesizeWithRotationDetailed(
-                            text = chunkText,
+                            text = preparedChunkText,
                             apiKeys = geminiKeys,
                             model = modelName,
                             voice = GeminiTtsClient.sanitizeCoreVoiceName(prefs?.geminiVoice),
                             stylePrompt = "Speak naturally in ${langOpt.displayName}.",
                         )
+                        val processedAudio = if (polishEnabled) {
+                            GeminiPcmPolish.polish(res.audio)
+                        } else {
+                            GeminiPcmPolish.applyEdgeFades(res.audio)
+                        }
                         cache.put(
                             key = TtsChunkCache.CacheKey(bookId, chapterIndex, idx, engineName, modelName, voiceTag),
-                            audio = res.audio,
+                            audio = processedAudio,
                             totalChunksInChapter = chunks.size,
+                            pcmPolished = polishEnabled,
+                            polishVersion = if (polishEnabled) GeminiPcmPolish.POLISH_VERSION else 0,
                         )
                     } else {
                         val res = EdgeTtsClient.synthesizeWithBoundaries(
-                            text = chunkText,
+                            text = preparedChunkText,
                             voiceShortName = langOpt.preferredEdgeVoice,
                             locale = langOpt.ttsLocaleTag,
                         )
@@ -2321,6 +2352,7 @@ class PdfReaderViewModel @Inject constructor(
             customPronunciationsJson = ttsPref?.customPronunciationsJson.orEmpty(),
             audioPoolMaxMb = ttsPref?.audioPoolMaxMb ?: TtsPreferences.DEFAULT_AUDIO_POOL_MAX_MB,
             highlightSyncOffsetMs = round((ttsPref?.highlightSyncOffsetSec ?: 0.0f) * 1000f).toLong(),
+            studioVoicePolish = ttsPref?.studioVoicePolish ?: true,
         )
     }
 

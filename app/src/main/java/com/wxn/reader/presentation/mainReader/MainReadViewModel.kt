@@ -1044,6 +1044,7 @@ class MainReadViewModel @Inject constructor(
         val engine: com.wxn.reader.util.translation.TranslationEngine = com.wxn.reader.util.translation.TranslationEngine.SMART_AI,
         val displayMode: com.wxn.reader.util.translation.TranslationDisplayMode = com.wxn.reader.util.translation.TranslationDisplayMode.ORIGINAL,
         val bilingualAudioMode: com.wxn.reader.util.translation.BilingualAudioMode = com.wxn.reader.util.translation.BilingualAudioMode.TRANSLATED_ONLY,
+        val hindiStyle: com.wxn.reader.util.translation.HindiTranslationStyle = com.wxn.reader.util.translation.HindiTranslationStyle.NATURAL_MIXED,
         val skipFootnotesInAudio: Boolean = true,
         val isTranslating: Boolean = false,
         val statusMessage: String? = null,
@@ -1060,6 +1061,7 @@ class MainReadViewModel @Inject constructor(
                 hasGeminiKeys = geminiTtsCredentialStore.getApiKeys().isNotEmpty(),
             ),
             bilingualAudioMode = com.wxn.reader.util.translation.BookTranslationManager.getBilingualAudioMode(context),
+            hindiStyle = com.wxn.reader.util.translation.BookTranslationManager.getHindiTranslationStyle(context),
             skipFootnotesInAudio = com.wxn.reader.util.translation.BookTranslationManager.isSkipFootnotesInAudio(context),
         )
     )
@@ -5110,6 +5112,7 @@ class MainReadViewModel @Inject constructor(
             audioPoolMaxMb = ttsPref?.audioPoolMaxMb ?: TtsPreferences.DEFAULT_AUDIO_POOL_MAX_MB,
             highlightSyncOffsetMs = kotlin.math.round((ttsPref?.highlightSyncOffsetSec ?: 0.0f) * 1000f).toLong(),
             overrideVoiceKey = overrideSaved?.voice.orEmpty(),
+            studioVoicePolish = ttsPref?.studioVoicePolish ?: true,
         )
     }
 
@@ -5221,6 +5224,22 @@ class MainReadViewModel @Inject constructor(
         _chapterTranslationState.update { it.copy(bilingualAudioMode = mode) }
     }
 
+    fun setHindiTranslationStyle(style: com.wxn.reader.util.translation.HindiTranslationStyle) {
+        com.wxn.reader.util.translation.BookTranslationManager.saveHindiTranslationStyle(context, style)
+        val bookId = _book.value?.id ?: 0L
+        val chapterIdx = pageController.durChapterIndex.coerceAtLeast(0)
+        val cached = if (bookId > 0L) {
+            com.wxn.reader.util.translation.BookTranslationManager.loadCachedTranslation(
+                context = context,
+                bookId = bookId,
+                chapterOrPageIndex = chapterIdx,
+                targetLang = _chapterTranslationState.value.targetLang,
+                hindiStyle = style,
+            )
+        } else null
+        _chapterTranslationState.update { it.copy(hindiStyle = style, cachedTranslation = cached, errorMessage = null) }
+    }
+
     fun translateCurrentChapter(forceRefresh: Boolean = false) {
         val currentState = _chapterTranslationState.value
         if (currentState.isTranslating) return
@@ -5229,7 +5248,9 @@ class MainReadViewModel @Inject constructor(
 
         if (!forceRefresh && currentState.cachedTranslation != null &&
             currentState.cachedTranslation.targetLang.equals(currentState.targetLang, ignoreCase = true) &&
-            currentState.cachedTranslation.chapterOrPageIndex == chapterIdx
+            currentState.cachedTranslation.chapterOrPageIndex == chapterIdx &&
+            (!currentState.targetLang.equals("hi", ignoreCase = true) ||
+                currentState.cachedTranslation.hindiStyle == currentState.hindiStyle.name)
         ) {
             val nextMode = if (currentState.displayMode == com.wxn.reader.util.translation.TranslationDisplayMode.ORIGINAL) {
                 com.wxn.reader.util.translation.TranslationDisplayMode.TRANSLATED
@@ -5279,6 +5300,7 @@ class MainReadViewModel @Inject constructor(
                 sourceLang = _book.value?.language ?: "en",
                 bookFormat = detectedFormat,
                 forceRefresh = forceRefresh,
+                hindiStyle = currentState.hindiStyle,
                 onStatus = { status ->
                     _chapterTranslationState.update { it.copy(statusMessage = status) }
                 },
@@ -5456,6 +5478,7 @@ class MainReadViewModel @Inject constructor(
                     sourceLang = _book.value?.language ?: "en",
                     bookFormat = detectedFormat,
                     forceRefresh = false,
+                    hindiStyle = st.hindiStyle,
                     onStatus = { status ->
                         _chapterTranslationState.update { it.copy(statusMessage = status) }
                     },
@@ -5908,14 +5931,24 @@ class MainReadViewModel @Inject constructor(
             var succeeded = 0
             chunks.forEachIndexed { idx, chunkText ->
                 runCatching {
+                    val preparedChunkText = com.wxn.reader.util.tts.TtsTextPreprocessor.applyCustomPronunciations(
+                        chunkText,
+                        prefs?.customPronunciationsJson,
+                    )
                     if (useGemini && geminiKeys.isNotEmpty()) {
+                        val polishEnabled = prefs?.studioVoicePolish ?: true
                         val res = GeminiTtsClient.synthesizeWithRotationDetailed(
-                            text = chunkText,
+                            text = preparedChunkText,
                             apiKeys = geminiKeys,
                             model = modelName,
                             voice = GeminiTtsClient.sanitizeCoreVoiceName(prefs?.geminiVoice),
                             stylePrompt = "Speak naturally in ${langOpt.displayName}.",
                         )
+                        val processedAudio = if (polishEnabled) {
+                            com.wxn.reader.util.tts.GeminiPcmPolish.polish(res.audio)
+                        } else {
+                            com.wxn.reader.util.tts.GeminiPcmPolish.applyEdgeFades(res.audio)
+                        }
                         cache.put(
                             key = TtsChunkCache.CacheKey(
                                 bookId = bookId,
@@ -5925,12 +5958,14 @@ class MainReadViewModel @Inject constructor(
                                 model = modelName,
                                 voice = voiceTag,
                             ),
-                            audio = res.audio,
+                            audio = processedAudio,
                             totalChunksInChapter = chunks.size,
+                            pcmPolished = polishEnabled,
+                            polishVersion = if (polishEnabled) com.wxn.reader.util.tts.GeminiPcmPolish.POLISH_VERSION else 0,
                         )
                     } else {
                         val res = EdgeTtsClient.synthesizeWithBoundaries(
-                            text = chunkText,
+                            text = preparedChunkText,
                             voiceShortName = langOpt.preferredEdgeVoice,
                             locale = langOpt.ttsLocaleTag,
                         )

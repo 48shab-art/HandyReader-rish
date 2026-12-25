@@ -57,10 +57,11 @@ data class TtsConfig(
     val audioPoolMaxMb: Int = 500,
     val highlightSyncOffsetMs: Long = 0L,
     val overrideVoiceKey: String = "",
+    val studioVoicePolish: Boolean = true,
 ) : Parcelable {
     companion object {
         const val DEFAULT_GEMINI_STYLE_PROMPT =
-            "Warm, natural neutral urban Indian English narrator; smooth Hindi, steady register."
+            "Warm, natural urban Indian narrator; smooth Hindi, steady register."
     }
 }
 

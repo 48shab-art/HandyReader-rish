@@ -20,11 +20,13 @@ import kotlin.math.tanh
  */
 object GeminiPcmPolish {
 
+    const val POLISH_VERSION = 2
+
     private const val SILENCE_TRIM_THRESHOLD = 0.0025f // ~ -52 dBFS
     private const val ACTIVE_SPEECH_FLOOR = 0.01f     // ~ -40 dBFS
     private const val TARGET_ACTIVE_RMS = 0.1585f     // ~ -16 LUFS
     private const val MIN_GAIN = 0.55f
-    private const val MAX_GAIN = 1.75f
+    private const val MAX_GAIN = 1.25f
     private const val LIMITER_KNEE = 0.80f
     private const val LIMITER_HEADROOM = 0.18f
     private const val DEHARSH_FREQ_HZ = 6000.0
@@ -240,9 +242,23 @@ object GeminiPcmPolish {
         return if (x >= 0f) compressed else -compressed
     }
 
-    fun ensurePolished(audio: PcmAudio, alreadyPolished: Boolean): PcmAudio {
-        if (!alreadyPolished) return polish(audio)
+    fun ensurePolished(
+        audio: PcmAudio,
+        polishVersion: Int,
+        enabled: Boolean,
+    ): PcmAudio {
+        if (!enabled) {
+            return applyEdgeFades(audio, fadeMs = FADE_MS)
+        }
+        if (polishVersion < POLISH_VERSION) {
+            return polish(audio)
+        }
         return applyEdgeFades(audio, fadeMs = FADE_MS)
+    }
+
+    fun ensurePolished(audio: PcmAudio, alreadyPolished: Boolean): PcmAudio {
+        val version = if (alreadyPolished) 1 else 0
+        return ensurePolished(audio = audio, polishVersion = version, enabled = true)
     }
 
     /**

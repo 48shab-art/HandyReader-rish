@@ -90,6 +90,7 @@ object GeminiTtsClient {
     data class StructuredSpeechTurn(
         val speaker: String,
         val text: String,
+        val style: String? = null,
     )
 
     sealed class ResolvedVoice {
@@ -195,21 +196,25 @@ object GeminiTtsClient {
     }
 
     private fun lockSingleGenderStyle(baseStyle: String, rawVoice: String): String {
-        val trimmed = baseStyle.trim()
         val coreName = sanitizeCoreVoiceName(rawVoice)
         val gender = TtsVoiceCatalog.findGeminiVoice(coreName).gender
-        val lockDirective = when {
-            gender.equals("Female", ignoreCase = true) ->
-                "Keep one steady female narrator voice throughout; do not switch speaker gender."
-            gender.equals("Male", ignoreCase = true) ->
-                "Keep one steady male narrator voice throughout; do not switch speaker gender."
-            else ->
-                "Keep one consistent single narrator voice throughout; do not switch speaker gender."
+        val genderWord = when {
+            gender.equals("Female", ignoreCase = true) -> "female"
+            gender.equals("Male", ignoreCase = true) -> "male"
+            else -> "single"
         }
-        return when {
-            trimmed.isEmpty() -> lockDirective
-            trimmed.contains("do not switch speaker gender", ignoreCase = true) -> trimmed
-            else -> "$trimmed $lockDirective"
+        val trimmed = baseStyle.trim()
+        val isDefaultOrBlank = trimmed.isEmpty() ||
+            trimmed.equals(TtsPreferences.DEFAULT_GEMINI_STYLE_PROMPT, ignoreCase = true) ||
+            trimmed.equals("Warm, natural neutral urban Indian English narrator; smooth Hindi, steady register.", ignoreCase = true)
+        if (isDefaultOrBlank) {
+            return "Steady warm $genderWord narrator voice, consistent natural register."
+        }
+        val compact = trimmed.split(Regex("\\s+")).take(9).joinToString(" ")
+        return if (compact.contains(genderWord, ignoreCase = true)) {
+            compact
+        } else {
+            "Steady $genderWord narrator; $compact"
         }
     }
 
@@ -372,6 +377,27 @@ object GeminiTtsClient {
             } catch (ce: CancellationException) {
                 throw ce
             } catch (e: TtsSynthesisException) {
+                val hasMultiSpeaker = !speakerVoices.isNullOrEmpty() && !turns.isNullOrEmpty()
+                if (hasMultiSpeaker && e.httpStatusCode == 400) {
+                    Logger.w("GeminiTtsClient: $candidateModel rejected multi-speaker (HTTP 400); retrying single-speaker")
+                    onStatus?.invoke("Switching to steady single voice…")
+                    val fallbackAudio = synthesize(
+                        text = text,
+                        apiKey = candidateKey,
+                        model = candidateModel,
+                        voice = voice,
+                        stylePrompt = stylePrompt,
+                        speakerVoices = null,
+                        turns = null,
+                    )
+                    bucketCooldownUntilMs.remove(bucket)
+                    quotaListener?.onKeySuccess(candidateKey, candidateModel)
+                    return GeminiSynthesisResult(
+                        audio = fallbackAudio,
+                        modelUsed = candidateModel,
+                        apiKeyUsed = candidateKey,
+                    )
+                }
                 lastError = e
                 val is429 = e.httpStatusCode == 429
                 val canRotate = is429 || (e.isApiKeyIssue && cleanedKeys.size > 1)
@@ -604,8 +630,9 @@ object GeminiTtsClient {
                             "speech_metadata",
                             JSONObject().apply {
                                 put("speaker", turn.speaker)
-                                if (stylePrompt.isNotBlank()) {
-                                    put("style", stylePrompt)
+                                val turnStyle = turn.style?.trim().orEmpty()
+                                if (turnStyle.isNotEmpty()) {
+                                    put("style", turnStyle)
                                 }
                             },
                         )
@@ -834,14 +861,7 @@ object GeminiTtsClient {
         if (decodedParts.size == 1) {
             return decodedParts.first()
         }
-        val first = decodedParts.first()
-        val combined = ByteArrayOutputStream()
-        for (p in decodedParts) {
-            if (p.sampleRate == first.sampleRate && p.channelCount == first.channelCount) {
-                combined.write(p.pcmBytes)
-            }
-        }
-        return first.copy(pcmBytes = combined.toByteArray())
+        return HinglishDialogueRouter.concatenatePcm(decodedParts)
     }
 
     const val DAILY_LIMIT_NOTICE =

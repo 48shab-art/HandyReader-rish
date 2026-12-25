@@ -87,9 +87,16 @@ class TtsForwardingPlayer(
         ttsPositionMs = target
         onSeekToPositionMs(target)
         // Nudge underlying silent player to emit position discontinuity for MediaSession consumers
-        val superDur = super.getDuration()
-        if (superDur > 0L) {
-            super.seekTo(target.coerceIn(0L, superDur))
+        val nudge = Runnable {
+            val superDur = super.getDuration()
+            if (superDur > 0L) {
+                super.seekTo(target.coerceIn(0L, superDur))
+            }
+        }
+        if (android.os.Looper.myLooper() == android.os.Looper.getMainLooper()) {
+            nudge.run()
+        } else {
+            android.os.Handler(android.os.Looper.getMainLooper()).post(nudge)
         }
     }
 

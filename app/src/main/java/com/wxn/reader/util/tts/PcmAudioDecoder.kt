@@ -283,29 +283,54 @@ object PcmAudioDecoder {
 
     /**
      * Scans the tail of an indeterminate/unbounded stream for known trailing RIFF/C2PA/JUMBF
-     * metadata chunk signatures (`c2pa`, `jumb`, `JUMB`, `LIST`, `id3 `) so non-audio bytes
-     * are never decoded as PCM samples.
+     * metadata chunk signatures (`c2pa`, `jumb`, `JUMB`, `id3 `, `ID3`, `LIST`, `META`, `PAD `)
+     * so non-audio bytes are never decoded as PCM samples.
      */
     private fun findTrailingMetadataOffset(bytes: ByteArray, startOffset: Int): Int {
         val safeStart = startOffset.coerceIn(0, bytes.size)
         if (bytes.size - safeStart < 16) return bytes.size
-        // Check from end backwards within the last 64 KB for C2PA/JUMBF box or RIFF trailer tags
-        val scanStart = maxOf(safeStart, bytes.size - 65_536)
-        val markers = arrayOf("jumb", "JUMB", "c2pa", "ID3 ")
+        // Scan up to 512 KB from the tail for C2PA/JUMBF boxes or validated RIFF trailer chunks.
+        val scanStart = maxOf(safeStart, bytes.size - 524_288)
+        val buf = ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN)
+        val c2paMarkers = arrayOf("jumb", "JUMB", "c2pa")
+        val riffTrailerMarkers = arrayOf("id3 ", "LIST", "META", "PAD ", "fact")
+
         for (i in scanStart..(bytes.size - 8)) {
-            for (m in markers) {
-                if (bytes[i] == m[0].code.toByte() &&
-                    bytes[i + 1] == m[1].code.toByte() &&
-                    bytes[i + 2] == m[2].code.toByte() &&
-                    bytes[i + 3] == m[3].code.toByte()
-                ) {
-                    // JUMBF boxes typically prefix their 4-byte length immediately before "jumb"
+            // Check JUMBF / C2PA box markers
+            for (m in c2paMarkers) {
+                if (matchesAscii(bytes, i, m)) {
                     val boxStart = if ((m == "jumb" || m == "JUMB") && i >= safeStart + 4) i - 4 else i
                     return boxStart.coerceAtLeast(safeStart)
                 }
             }
+            // Check ID3v2 header signature ("ID3" + major version 2..4 + rev 0)
+            if (bytes[i] == 'I'.code.toByte() &&
+                bytes[i + 1] == 'D'.code.toByte() &&
+                bytes[i + 2] == '3'.code.toByte() &&
+                (bytes[i + 3].toInt() and 0xFF) in 2..4 &&
+                bytes[i + 4].toInt() == 0
+            ) {
+                return i.coerceAtLeast(safeStart)
+            }
+            // Check RIFF subchunk trailers only when their declared LE chunk size fits remaining bytes
+            for (m in riffTrailerMarkers) {
+                if (matchesAscii(bytes, i, m)) {
+                    val chunkSize = buf.getInt(i + 4).toLong() and 0xFFFFFFFFL
+                    val remaining = (bytes.size - (i + 8)).toLong()
+                    if (chunkSize in 1L..remaining && i + 8 + chunkSize.toInt() <= bytes.size) {
+                        return i.coerceAtLeast(safeStart)
+                    }
+                }
+            }
         }
         return bytes.size
+    }
+
+    private fun matchesAscii(bytes: ByteArray, offset: Int, tag: String): Boolean {
+        return bytes[offset] == tag[0].code.toByte() &&
+            bytes[offset + 1] == tag[1].code.toByte() &&
+            bytes[offset + 2] == tag[2].code.toByte() &&
+            bytes[offset + 3] == tag[3].code.toByte()
     }
 
     private fun findAudioTrackIndex(extractor: MediaExtractor): Int {

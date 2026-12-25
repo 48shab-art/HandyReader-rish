@@ -234,6 +234,10 @@ class AudioPlayerSettingsViewModel @Inject constructor(
         updatePrefs { it.copy(devanagariHinglishAudio = enabled) }
     }
 
+    fun updateStudioVoicePolish(enabled: Boolean) {
+        updatePrefs { it.copy(studioVoicePolish = enabled) }
+    }
+
     fun updateAutoScrollWithNarration(enabled: Boolean) {
         updatePrefs { it.copy(autoScrollWithNarration = enabled) }
     }

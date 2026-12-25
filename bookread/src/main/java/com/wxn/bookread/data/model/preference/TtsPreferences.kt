@@ -36,12 +36,13 @@ data class TtsPreferences constructor(
     val customPronunciationsJson: String = "",
     val autoScrollWithNarration: Boolean = true,
     val highlightSyncOffsetSec: Float = 0.0f,
+    val studioVoicePolish: Boolean = true,
 ) {
     companion object {
         const val DEFAULT_GEMINI_MODEL = "gemini-3.8-flash-lite-tts"
         const val DEFAULT_GEMINI_VOICE = "Kore"
         const val DEFAULT_GEMINI_STYLE_PROMPT =
-            "Warm, natural neutral urban Indian English narrator; smooth Hindi, steady register."
+            "Warm, natural urban Indian narrator; smooth Hindi, steady register."
         const val DEFAULT_EDGE_VOICE = "en-US-AvaMultilingualNeural"
         const val DEFAULT_HINDI_VOICE = "hi-IN-SwaraNeural"
         const val DEFAULT_AUDIO_POOL_MAX_MB = 500

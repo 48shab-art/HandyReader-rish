@@ -127,6 +127,7 @@ data class OfflineChapterManifest(
     val pinned: Boolean = true,
     val totalChunksInChapter: Int = chunks.size,
     val pcmPolished: Boolean = false,
+    val polishVersion: Int = if (pcmPolished) 1 else 0,
 ) {
     fun toJsonString(): String {
         val chunkArray = JSONArray()
@@ -217,6 +218,9 @@ data class OfflineChapterManifest(
             put("totalChunksInChapter", totalChunksInChapter)
             if (pcmPolished) {
                 put("pcmPolished", true)
+            }
+            if (polishVersion > 0) {
+                put("polishVersion", polishVersion)
             }
             put("chunks", chunkArray)
             put("paragraphMappings", paraArray)
@@ -315,6 +319,13 @@ data class OfflineChapterManifest(
                     pinned = root.optBoolean("pinned", true),
                     totalChunksInChapter = root.optInt("totalChunksInChapter", chunks.size),
                     pcmPolished = root.optBoolean("pcmPolished", false),
+                    polishVersion = if (root.has("polishVersion")) {
+                        root.optInt("polishVersion", 0)
+                    } else if (root.optBoolean("pcmPolished", false)) {
+                        1
+                    } else {
+                        0
+                    },
                 )
             }.getOrNull()
         }

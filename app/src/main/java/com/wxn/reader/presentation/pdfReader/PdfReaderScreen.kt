@@ -222,6 +222,7 @@ fun PdfReaderScreen(
     val targetLang by viewModel.targetLang.collectAsStateWithLifecycle()
     val engine by viewModel.engine.collectAsStateWithLifecycle()
     val displayMode by viewModel.displayMode.collectAsStateWithLifecycle()
+    val hindiStyle by viewModel.hindiStyle.collectAsStateWithLifecycle()
     val skipFootnotesInAudio by viewModel.skipFootnotesInAudio.collectAsStateWithLifecycle()
     val cachedTranslation by viewModel.cachedTranslation.collectAsStateWithLifecycle()
     val isTranslating by viewModel.isTranslating.collectAsStateWithLifecycle()
@@ -1188,6 +1189,7 @@ fun PdfReaderScreen(
                         displayMode = displayMode,
                         hasGeminiKeys = viewModel.hasGeminiKeysForTranslation,
                         skipFootnotesInAudio = skipFootnotesInAudio,
+                        hindiStyle = hindiStyle,
                         isTranslating = isTranslating,
                         isCached = cachedTranslation != null,
                         statusMessage = translateStatus,
@@ -1203,6 +1205,7 @@ fun PdfReaderScreen(
                                 viewModel.enterReadingTextMode()
                             }
                         },
+                        onHindiStyleSelected = { viewModel.setHindiStyle(it) },
                         onSkipFootnotesChanged = { viewModel.setSkipFootnotesInAudio(it) },
                         onTranslateClick = { forceRefresh -> viewModel.triggerTranslate(forceRefresh) },
                         onTranslateOfflineClick = { viewModel.translateOfflineInstead() },

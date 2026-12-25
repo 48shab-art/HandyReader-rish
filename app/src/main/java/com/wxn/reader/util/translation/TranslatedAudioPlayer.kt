@@ -1,45 +1,40 @@
 package com.wxn.reader.util.translation
 
+import android.content.BroadcastReceiver
 import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
 import android.media.AudioAttributes
 import android.media.AudioFocusRequest
 import android.media.AudioManager
 import android.media.MediaPlayer
 import android.os.Build
+import android.os.Handler
+import android.os.Looper
 import android.speech.tts.TextToSpeech
 import android.speech.tts.UtteranceProgressListener
-import android.util.Base64
+import androidx.core.content.ContextCompat
 import com.wxn.base.util.Logger
 import com.wxn.bookparser.parser.pdf.PdfTextCleaner
+import com.wxn.reader.util.tts.AudioSoftShutdown
+import com.wxn.reader.util.tts.EdgeTtsClient
 import com.wxn.reader.util.tts.GeminiPcmPolish
 import com.wxn.reader.util.tts.GeminiTtsClient
-import com.wxn.reader.util.tts.PcmAudioDecoder
+import com.wxn.reader.util.tts.TtsTextPreprocessor
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
-import okhttp3.MediaType.Companion.toMediaType
-import okhttp3.OkHttpClient
-import okhttp3.Request
-import okhttp3.RequestBody.Companion.toRequestBody
-import okhttp3.Response
-import okhttp3.WebSocket
-import okhttp3.WebSocketListener
-import okio.ByteString
-import org.json.JSONArray
-import org.json.JSONObject
-import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.FileOutputStream
 import java.security.MessageDigest
 import java.util.Locale
-import java.util.UUID
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 
 /**
  * Self-contained audio player for reading translated paragraphs directly via:
  * 1. Gemini TTS (when Gemini engine is selected and API keys exist)
- * 2. Edge Neural TTS (Swara/Madhur for Hindi, Dhwani/Niranjan for Gujarati, etc.)
+ * 2. Edge Neural TTS via EdgeTtsClient (with proper SSML escaping & <lang> tags)
  * 3. Android system TextToSpeech fallback with target locale.
  */
 object TranslatedAudioPlayer {
@@ -47,17 +42,6 @@ object TranslatedAudioPlayer {
     private const val TRANSLATED_AUDIO_CACHE_DIR = "translated_tts_cache"
     private const val MAX_AUDIO_CACHE_BYTES = 32L * 1024L * 1024L
     private const val SPEECH_CHUNK_MAX_CHARS = 380
-    private const val EDGE_TRUSTED_TOKEN = "6A5AA1D4EAFF4E9FB37E23D68491D6F4"
-    private const val EDGE_WSS_URL =
-        "wss://speech.platform.bing.com/consumer/speech/synthesize/readaloud/edge/v1?TrustedClientToken=$EDGE_TRUSTED_TOKEN"
-
-    private val httpClient: OkHttpClient by lazy {
-        OkHttpClient.Builder()
-            .connectTimeout(15, TimeUnit.SECONDS)
-            .readTimeout(45, TimeUnit.SECONDS)
-            .writeTimeout(20, TimeUnit.SECONDS)
-            .build()
-    }
 
     @Volatile
     private var mediaPlayer: MediaPlayer? = null
@@ -69,18 +53,78 @@ object TranslatedAudioPlayer {
     private var isPlayingFlag: Boolean = false
 
     @Volatile
+    private var pausedByFocusLoss: Boolean = false
+
+    @Volatile
     private var audioManagerRef: AudioManager? = null
+
+    @Volatile
+    private var appContextRef: Context? = null
 
     @Volatile
     private var audioFocusRequest: AudioFocusRequest? = null
 
+    @Volatile
+    private var isNoisyReceiverRegistered: Boolean = false
+
+    private val mainHandler by lazy { Handler(Looper.getMainLooper()) }
+
+    private val becomingNoisyReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context?, intent: Intent?) {
+            if (intent?.action == AudioManager.ACTION_AUDIO_BECOMING_NOISY && isPlayingFlag) {
+                Logger.i("TranslatedAudioPlayer: ACTION_AUDIO_BECOMING_NOISY -> soft stop")
+                pausedByFocusLoss = false
+                stop()
+            }
+        }
+    }
+
+    private fun registerNoisyReceiver(context: Context) {
+        if (isNoisyReceiverRegistered) return
+        val appCtx = context.applicationContext
+        appContextRef = appCtx
+        runCatching {
+            val filter = IntentFilter(AudioManager.ACTION_AUDIO_BECOMING_NOISY)
+            ContextCompat.registerReceiver(
+                appCtx,
+                becomingNoisyReceiver,
+                filter,
+                ContextCompat.RECEIVER_NOT_EXPORTED,
+            )
+            isNoisyReceiverRegistered = true
+        }.onFailure {
+            Logger.w("TranslatedAudioPlayer: registerNoisyReceiver failed: ${it.message}")
+        }
+    }
+
+    private fun unregisterNoisyReceiver() {
+        if (!isNoisyReceiverRegistered) return
+        appContextRef?.let { appCtx ->
+            runCatching { appCtx.unregisterReceiver(becomingNoisyReceiver) }
+        }
+        isNoisyReceiverRegistered = false
+    }
+
     private val audioFocusListener = AudioManager.OnAudioFocusChangeListener { focusChange ->
         when (focusChange) {
-            AudioManager.AUDIOFOCUS_LOSS,
-            AudioManager.AUDIOFOCUS_LOSS_TRANSIENT,
-            AudioManager.AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK -> {
+            AudioManager.AUDIOFOCUS_LOSS -> {
+                pausedByFocusLoss = false
                 if (isPlayingFlag) {
                     stop()
+                }
+            }
+            AudioManager.AUDIOFOCUS_LOSS_TRANSIENT,
+            AudioManager.AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK -> {
+                if (isPlayingFlag && !pausedByFocusLoss) {
+                    pausedByFocusLoss = true
+                    AudioSoftShutdown.pauseMediaPlayer(mediaPlayer)
+                    runCatching { systemTts?.stop() }
+                }
+            }
+            AudioManager.AUDIOFOCUS_GAIN -> {
+                if (pausedByFocusLoss && isPlayingFlag) {
+                    pausedByFocusLoss = false
+                    AudioSoftShutdown.fadeInMediaPlayer(mediaPlayer)
                 }
             }
         }
@@ -98,7 +142,7 @@ object TranslatedAudioPlayer {
                         .build()
                 )
                 .setWillPauseWhenDucked(true)
-                .setOnAudioFocusChangeListener(audioFocusListener)
+                .setOnAudioFocusChangeListener(audioFocusListener, mainHandler)
                 .build()
                 .also { audioFocusRequest = it }
             am.requestAudioFocus(req)
@@ -123,26 +167,15 @@ object TranslatedAudioPlayer {
     }
 
     private fun fadeOutAndReleaseMediaPlayer(mp: MediaPlayer) {
-        try {
-            if (mp.isPlaying) {
-                val steps = 5
-                for (i in (steps - 1) downTo 0) {
-                    val v = i.toFloat() / steps.toFloat()
-                    runCatching { mp.setVolume(v, v) }
-                    runCatching { Thread.sleep(5L) }
-                }
-                mp.stop()
-            }
-            mp.reset()
-            mp.release()
-        } catch (_: Exception) {
-        }
+        AudioSoftShutdown.releaseMediaPlayer(mp)
     }
 
     fun isPlaying(): Boolean = isPlayingFlag
 
     fun stop() {
         isPlayingFlag = false
+        pausedByFocusLoss = false
+        unregisterNoisyReceiver()
         val mp = mediaPlayer
         mediaPlayer = null
         if (mp != null) {
@@ -194,6 +227,8 @@ object TranslatedAudioPlayer {
         edgeVoice: String? = null,
         skipFootnotes: Boolean = true,
         speed: Float = 1.0f,
+        studioVoicePolish: Boolean = true,
+        customPronunciationsJson: String = "",
         onStateChanged: (playing: Boolean, status: String?) -> Unit = { _, _ -> },
     ) = withContext(Dispatchers.IO) {
         stop()
@@ -210,7 +245,9 @@ object TranslatedAudioPlayer {
         val resolvedEdgeVoice = preferredEdgeVoiceFor(targetLang, edgeVoice)
         val chunks = chunkForSpeech(combinedText, maxChars = SPEECH_CHUNK_MAX_CHARS)
         isPlayingFlag = true
+        pausedByFocusLoss = false
         requestAudioFocus(context)
+        registerNoisyReceiver(context)
 
         try {
             withContext(Dispatchers.Main) {
@@ -223,8 +260,9 @@ object TranslatedAudioPlayer {
             }
 
             var playedAny = false
-            for ((index, chunk) in chunks.withIndex()) {
+            for ((index, rawChunk) in chunks.withIndex()) {
                 if (!isPlayingFlag) break
+                val chunk = TtsTextPreprocessor.applyCustomPronunciations(rawChunk, customPronunciationsJson)
                 var audioFile: File? = null
 
                 // 1. Try Gemini TTS when requested and API keys are available
@@ -235,10 +273,11 @@ object TranslatedAudioPlayer {
                         apiKeys = geminiApiKeys,
                         model = geminiModel,
                         voiceName = geminiVoice,
+                        studioVoicePolish = studioVoicePolish,
                     )
                 }
 
-                // 2. Try Edge Neural TTS (Swara/Madhur, Dhwani/Niranjan, etc.)
+                // 2. Try Edge Neural TTS via EdgeTtsClient (Swara/Madhur, Dhwani/Niranjan, etc.)
                 if (audioFile == null && isPlayingFlag) {
                     audioFile = synthesizeWithEdgeTts(
                         context = context,
@@ -278,6 +317,8 @@ object TranslatedAudioPlayer {
             }
         } finally {
             isPlayingFlag = false
+            pausedByFocusLoss = false
+            unregisterNoisyReceiver()
             abandonAudioFocus()
         }
     }
@@ -298,6 +339,8 @@ object TranslatedAudioPlayer {
         edgeVoice: String? = null,
         skipFootnotes: Boolean = true,
         speed: Float = 1.0f,
+        studioVoicePolish: Boolean = true,
+        customPronunciationsJson: String = "",
         onStateChanged: (playing: Boolean, status: String?) -> Unit = { _, _ -> },
     ) = withContext(Dispatchers.IO) {
         stop()
@@ -322,7 +365,9 @@ object TranslatedAudioPlayer {
 
         val targetLangOption = BookTranslationManager.findLanguage(targetLang)
         isPlayingFlag = true
+        pausedByFocusLoss = false
         requestAudioFocus(context)
+        registerNoisyReceiver(context)
         try {
             withContext(Dispatchers.Main) {
                 val engineLabel = if (useGemini && geminiApiKeys.isNotEmpty()) {
@@ -338,8 +383,9 @@ object TranslatedAudioPlayer {
                 if (!isPlayingFlag) break
                 val itemLangOption = BookTranslationManager.findLanguage(langCode)
                 val resolvedEdge = preferredEdgeVoiceFor(langCode, edgeVoice)
-                for (chunk in chunkForSpeech(text, maxChars = SPEECH_CHUNK_MAX_CHARS)) {
+                for (rawChunk in chunkForSpeech(text, maxChars = SPEECH_CHUNK_MAX_CHARS)) {
                     if (!isPlayingFlag) break
+                    val chunk = TtsTextPreprocessor.applyCustomPronunciations(rawChunk, customPronunciationsJson)
                     var audioFile: File? = null
                     if (useGemini && geminiApiKeys.isNotEmpty()) {
                         audioFile = synthesizeWithGemini(
@@ -348,6 +394,7 @@ object TranslatedAudioPlayer {
                             apiKeys = geminiApiKeys,
                             model = geminiModel,
                             voiceName = geminiVoice,
+                            studioVoicePolish = studioVoicePolish,
                         )
                     }
                     if (audioFile == null && isPlayingFlag) {
@@ -387,6 +434,8 @@ object TranslatedAudioPlayer {
             }
         } finally {
             isPlayingFlag = false
+            pausedByFocusLoss = false
+            unregisterNoisyReceiver()
             abandonAudioFocus()
         }
     }
@@ -425,10 +474,12 @@ object TranslatedAudioPlayer {
         apiKeys: List<String>,
         model: String,
         voiceName: String,
+        studioVoicePolish: Boolean,
     ): File? {
         val safeModel = model.trim().ifEmpty { GeminiTtsClient.MODEL_FLASH_LITE }
         val safeVoice = GeminiTtsClient.sanitizeCoreVoiceName(voiceName)
-        val cached = cachedClipFile(context, "gemini|$safeModel|$safeVoice|$text", "wav")
+        val polishTag = if (studioVoicePolish) "pv${GeminiPcmPolish.POLISH_VERSION}" else "raw"
+        val cached = cachedClipFile(context, "gemini|$polishTag|$safeModel|$safeVoice|$text", "wav")
         if (cached.exists() && cached.length() > 44L) {
             runCatching { cached.setLastModified(System.currentTimeMillis()) }
             return cached
@@ -442,13 +493,17 @@ object TranslatedAudioPlayer {
                 stylePrompt = "",
                 alternateModel = true,
             )
-            val polished = GeminiPcmPolish.polish(result.audio)
+            val finalAudio = if (studioVoicePolish) {
+                GeminiPcmPolish.polish(result.audio)
+            } else {
+                GeminiPcmPolish.applyEdgeFades(result.audio)
+            }
             val tmpFile = File(cached.parentFile, "${cached.name}.tmp")
             writePcmAsWav(
                 tmpFile,
-                polished.pcmBytes,
-                sampleRate = polished.sampleRate,
-                channels = polished.channelCount,
+                finalAudio.pcmBytes,
+                sampleRate = finalAudio.sampleRate,
+                channels = finalAudio.channelCount,
                 bitsPerSample = 16,
             )
             if (!tmpFile.renameTo(cached)) {
@@ -465,7 +520,7 @@ object TranslatedAudioPlayer {
         }
     }
 
-    private fun synthesizeWithEdgeTts(
+    private suspend fun synthesizeWithEdgeTts(
         context: Context,
         text: String,
         voiceName: String,
@@ -473,88 +528,33 @@ object TranslatedAudioPlayer {
         ratePercent: Int,
     ): File? {
         val safeLocale = localeTag.ifBlank { "en-US" }
-        val cached = cachedClipFile(context, "edge|$voiceName|$safeLocale|$ratePercent|$text", "mp3")
+        val cached = cachedClipFile(context, "edge|v2|$voiceName|$safeLocale|$ratePercent|$text", "mp3")
         if (cached.exists() && cached.length() > 0L) {
             runCatching { cached.setLastModified(System.currentTimeMillis()) }
             return cached
         }
-        val audioBytes = ByteArrayOutputStream()
-        val latch = CountDownLatch(1)
-        val requestId = UUID.randomUUID().toString().replace("-", "")
-        val rateStr = if (ratePercent >= 0) "+${ratePercent}%" else "${ratePercent}%"
-        val escaped = text
-            .replace("&", "&amp;")
-            .replace("<", "&lt;")
-            .replace(">", "&gt;")
-
-        val ssml = """<speak version='1.0' xmlns='http://www.w3.org/2001/10/synthesis' xml:lang='$safeLocale'><voice name='$voiceName'><prosody rate='$rateStr'>$escaped</prosody></voice></speak>"""
-
-        val configMessage = "Content-Type:application/json; charset=utf-8\r\nPath:speech.config\r\n\r\n" +
-            """{"context":{"synthesis":{"audio":{"metadataoptions":{"sentenceBoundaryEnabled":"false","wordBoundaryEnabled":"false"},"outputFormat":"audio-24khz-48kbitrate-mono-mp3"}}}}"""
-        val ssmlMessage = "X-RequestId:$requestId\r\nContent-Type:application/ssml+xml\r\nPath:ssml\r\n\r\n$ssml"
-
-        val request = Request.Builder()
-            .url(EDGE_WSS_URL)
-            .addHeader("Pragma", "no-cache")
-            .addHeader("Cache-Control", "no-cache")
-            .addHeader("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/124.0.0.0 Safari/537.36 Edg/124.0.0.0")
-            .build()
-
-        var failed = false
-        val ws = httpClient.newWebSocket(request, object : WebSocketListener() {
-            override fun onOpen(webSocket: WebSocket, response: Response) {
-                webSocket.send(configMessage)
-                webSocket.send(ssmlMessage)
+        return try {
+            val (data, _) = EdgeTtsClient.synthesizeMp3WithBoundaries(
+                text = text,
+                voiceShortName = voiceName,
+                locale = safeLocale,
+                ratePercent = ratePercent,
+            )
+            if (data.isEmpty()) return null
+            val tmpFile = File(cached.parentFile, "${cached.name}.tmp")
+            FileOutputStream(tmpFile).use { it.write(data) }
+            if (!tmpFile.renameTo(cached)) {
+                tmpFile.copyTo(cached, overwrite = true)
+                runCatching { tmpFile.delete() }
             }
-
-            override fun onMessage(webSocket: WebSocket, bytes: ByteString) {
-                val raw = bytes.toByteArray()
-                if (raw.size > 2) {
-                    val headerLen = ((raw[0].toInt() and 0xFF) shl 8) or (raw[1].toInt() and 0xFF)
-                    val audioOffset = 2 + headerLen
-                    if (audioOffset < raw.size) {
-                        val headerStr = String(raw, 2, headerLen, Charsets.UTF_8)
-                        if (headerStr.contains("Path:audio")) {
-                            synchronized(audioBytes) {
-                                audioBytes.write(raw, audioOffset, raw.size - audioOffset)
-                            }
-                        }
-                    }
-                }
-            }
-
-            override fun onMessage(webSocket: WebSocket, text: String) {
-                if (text.contains("Path:turn.end")) {
-                    webSocket.close(1000, "done")
-                    latch.countDown()
-                }
-            }
-
-            override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
-                failed = true
-                Logger.w("TranslatedAudioPlayer: Edge TTS failed: ${t.message}")
-                latch.countDown()
-            }
-
-            override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
-                latch.countDown()
-            }
-        })
-
-        latch.await(25, TimeUnit.SECONDS)
-        runCatching { ws.cancel() }
-
-        val data = synchronized(audioBytes) { audioBytes.toByteArray() }
-        if (failed || data.isEmpty()) return null
-
-        val tmpFile = File(cached.parentFile, "${cached.name}.tmp")
-        FileOutputStream(tmpFile).use { it.write(data) }
-        if (!tmpFile.renameTo(cached)) {
-            tmpFile.copyTo(cached, overwrite = true)
-            runCatching { tmpFile.delete() }
+            pruneAudioCacheIfNeeded(cacheDir(context))
+            cached
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (e: Exception) {
+            Logger.w("TranslatedAudioPlayer: Edge TTS failed: ${e.message}")
+            null
         }
-        pruneAudioCacheIfNeeded(cacheDir(context))
-        return cached
     }
 
     private fun playAudioFileBlocking(file: File, speed: Float) {

@@ -56,6 +56,16 @@ enum class TranslationEngine(val label: String, val subtitle: String) {
     OFFLINE("Offline", "Private on-device (~30 MB pack)"),
 }
 
+/**
+ * Smart AI Hindi translation register choice.
+ * - [NATURAL_MIXED]: Contemporary Devanagari Hindi preserving in-world terms, names, skills/ranks, and natural English loanwords.
+ * - [PURE_HINDI]: Traditional literary Hindi.
+ */
+enum class HindiTranslationStyle(val label: String, val subtitle: String) {
+    NATURAL_MIXED("Natural Mixed", "Keeps terms, names & loanwords"),
+    PURE_HINDI("Pure Hindi", "Traditional literary Hindi"),
+}
+
 data class TranslationLanguageOption(
     val code: String,
     val displayName: String,
@@ -75,6 +85,7 @@ data class CachedTranslation(
     val updatedAtMs: Long,
     val originalParagraphs: List<String>,
     val translatedParagraphs: List<String>,
+    val hindiStyle: String = HindiTranslationStyle.NATURAL_MIXED.name,
     @kotlinx.serialization.Transient
     val fallbackNotice: String? = null,
 )
@@ -92,6 +103,7 @@ object BookTranslationManager {
     private const val KEY_ENGINE = "engine"
     private const val KEY_SKIP_FOOTNOTES_AUDIO = "skip_footnotes_audio"
     private const val KEY_BILINGUAL_AUDIO_MODE = "bilingual_audio_mode"
+    private const val KEY_HINDI_TRANSLATION_STYLE = "hindi_translation_style"
 
     const val GEMINI_TEXT_MODEL = "gemini-3.5-flash-lite"
     const val BACKUP_GEMINI_TEXT_MODEL = "gemini-3.5-flash"
@@ -169,6 +181,16 @@ object BookTranslationManager {
         prefs(context).edit().putString(KEY_BILINGUAL_AUDIO_MODE, mode.name).apply()
     }
 
+    fun getHindiTranslationStyle(context: Context): HindiTranslationStyle {
+        val raw = prefs(context).getString(KEY_HINDI_TRANSLATION_STYLE, null)
+        return runCatching { raw?.let { HindiTranslationStyle.valueOf(it) } }
+            .getOrNull() ?: HindiTranslationStyle.NATURAL_MIXED
+    }
+
+    fun saveHindiTranslationStyle(context: Context, style: HindiTranslationStyle) {
+        prefs(context).edit().putString(KEY_HINDI_TRANSLATION_STYLE, style.name).apply()
+    }
+
     fun getSavedBookDisplayMode(context: Context, bookId: Long): TranslationDisplayMode {
         if (bookId <= 0L) return TranslationDisplayMode.ORIGINAL
         val raw = prefs(context).getString("book_display_mode_$bookId", null)
@@ -181,10 +203,21 @@ object BookTranslationManager {
         prefs(context).edit().putString("book_display_mode_$bookId", mode.name).apply()
     }
 
-    fun cacheFile(context: Context, bookId: Long, chapterOrPageIndex: Int, targetLang: String): File {
+    fun cacheFile(
+        context: Context,
+        bookId: Long,
+        chapterOrPageIndex: Int,
+        targetLang: String,
+        hindiStyle: HindiTranslationStyle = getHindiTranslationStyle(context),
+    ): File {
         val safeLang = targetLang.lowercase().replace(Regex("[^a-z0-9_-]"), "")
         val dir = File(context.applicationContext.filesDir, "translations/$bookId")
-        return File(dir, "${chapterOrPageIndex}_${safeLang}.json")
+        val suffix = if (safeLang == "hi") {
+            if (hindiStyle == HindiTranslationStyle.PURE_HINDI) "_pure" else "_mixed"
+        } else {
+            ""
+        }
+        return File(dir, "${chapterOrPageIndex}_${safeLang}${suffix}.json")
     }
 
     fun loadCachedTranslation(
@@ -192,9 +225,10 @@ object BookTranslationManager {
         bookId: Long,
         chapterOrPageIndex: Int,
         targetLang: String,
+        hindiStyle: HindiTranslationStyle = getHindiTranslationStyle(context),
     ): CachedTranslation? {
         return try {
-            val file = cacheFile(context, bookId, chapterOrPageIndex, targetLang)
+            val file = cacheFile(context, bookId, chapterOrPageIndex, targetLang, hindiStyle)
             if (!file.exists() || file.length() == 0L) return null
             json.decodeFromString(CachedTranslation.serializer(), file.readText())
         } catch (e: Exception) {
@@ -205,7 +239,9 @@ object BookTranslationManager {
 
     fun saveCachedTranslation(context: Context, translation: CachedTranslation) {
         try {
-            val file = cacheFile(context, translation.bookId, translation.chapterOrPageIndex, translation.targetLang)
+            val style = runCatching { HindiTranslationStyle.valueOf(translation.hindiStyle) }
+                .getOrNull() ?: HindiTranslationStyle.NATURAL_MIXED
+            val file = cacheFile(context, translation.bookId, translation.chapterOrPageIndex, translation.targetLang, style)
             file.parentFile?.mkdirs()
             file.writeText(json.encodeToString(CachedTranslation.serializer(), translation))
         } catch (e: Exception) {
@@ -227,10 +263,11 @@ object BookTranslationManager {
         sourceLang: String = "en",
         bookFormat: String = "Unknown",
         forceRefresh: Boolean = false,
+        hindiStyle: HindiTranslationStyle = getHindiTranslationStyle(context),
         onStatus: ((String) -> Unit)? = null,
     ): Result<CachedTranslation> = withContext(Dispatchers.IO) {
         if (!forceRefresh) {
-            loadCachedTranslation(context, bookId, chapterOrPageIndex, targetLang)?.let { cached ->
+            loadCachedTranslation(context, bookId, chapterOrPageIndex, targetLang, hindiStyle)?.let { cached ->
                 return@withContext Result.success(cached)
             }
         }
@@ -257,6 +294,7 @@ object BookTranslationManager {
                     targetLanguage = targetOption,
                     apiKeys = geminiApiKeys,
                     bookFormat = bookFormat,
+                    hindiStyle = hindiStyle,
                     onStatus = onStatus,
                 )
                 geminiAttempt.fold(
@@ -314,6 +352,7 @@ object BookTranslationManager {
                 updatedAtMs = System.currentTimeMillis(),
                 originalParagraphs = cleanedInput,
                 translatedParagraphs = translatedList,
+                hindiStyle = hindiStyle.name,
                 fallbackNotice = fallbackNotice,
             )
             saveCachedTranslation(context, cached)
@@ -332,6 +371,7 @@ object BookTranslationManager {
         targetLanguage: TranslationLanguageOption,
         apiKeys: List<String>,
         bookFormat: String,
+        hindiStyle: HindiTranslationStyle,
         onStatus: ((String) -> Unit)? = null,
     ): Result<Pair<List<String>, String?>> {
         if (apiKeys.isEmpty()) {
@@ -347,13 +387,33 @@ object BookTranslationManager {
 
         for (chunk in chunks) {
             val joined = chunk.joinToString(separator)
+            val isHindi = targetLanguage.code.equals("hi", ignoreCase = true)
             val prompt = buildString {
-                appendLine("Translate the following book paragraphs into natural, faithful ${targetLanguage.displayName} (${targetLanguage.nativeName}).")
-                appendLine("Rules:")
-                appendLine("1. Naturally repair any OCR/scan typos and clarify archaic English without losing literary tone.")
-                appendLine("2. Keep every paragraph separated by the exact token [[[PARA]]]. Do NOT add numbering, headings, or commentary.")
-                appendLine("3. Keep the placeholder [Symbol / Table skipped] unchanged if present.")
-                appendLine("4. Preserve exact paragraph count (${chunk.size} paragraphs).")
+                if (isHindi && hindiStyle == HindiTranslationStyle.NATURAL_MIXED) {
+                    appendLine("Translate the following book paragraphs into natural contemporary Devanagari Hindi (like polished anime subtitles / modern conversational Hindi fiction).")
+                    appendLine("Rules:")
+                    appendLine("1. Translate narration, feelings, actions, and grammar into smooth, idiomatic Devanagari Hindi.")
+                    appendLine("2. Preserve in-world series terms, character names, place names, attack/skill/technique/rank names, titles, and natural English technical/commerce/modern loanwords untouched in English.")
+                    appendLine("3. Naturally repair any OCR/scan typos and clarify archaic English without losing literary flow.")
+                    appendLine("4. Keep every paragraph separated by the exact token [[[PARA]]]. Do NOT add numbering, headings, or commentary.")
+                    appendLine("5. Keep the placeholder [Symbol / Table skipped] unchanged if present.")
+                    appendLine("6. Preserve exact paragraph count (${chunk.size} paragraphs).")
+                } else if (isHindi && hindiStyle == HindiTranslationStyle.PURE_HINDI) {
+                    appendLine("Translate the following book paragraphs into faithful, literary Devanagari Hindi (Shuddh Hindi).")
+                    appendLine("Rules:")
+                    appendLine("1. Translate narration, dialogue, and general vocabulary into natural, polished traditional Hindi.")
+                    appendLine("2. Naturally repair any OCR/scan typos and clarify archaic English without losing literary tone.")
+                    appendLine("3. Keep every paragraph separated by the exact token [[[PARA]]]. Do NOT add numbering, headings, or commentary.")
+                    appendLine("4. Keep the placeholder [Symbol / Table skipped] unchanged if present.")
+                    appendLine("5. Preserve exact paragraph count (${chunk.size} paragraphs).")
+                } else {
+                    appendLine("Translate the following book paragraphs into natural, faithful ${targetLanguage.displayName} (${targetLanguage.nativeName}).")
+                    appendLine("Rules:")
+                    appendLine("1. Naturally repair any OCR/scan typos and clarify archaic English without losing literary tone.")
+                    appendLine("2. Keep every paragraph separated by the exact token [[[PARA]]]. Do NOT add numbering, headings, or commentary.")
+                    appendLine("3. Keep the placeholder [Symbol / Table skipped] unchanged if present.")
+                    appendLine("4. Preserve exact paragraph count (${chunk.size} paragraphs).")
+                }
                 appendLine()
                 append(joined)
             }
@@ -420,7 +480,7 @@ object BookTranslationManager {
     }
 
     private fun callGeminiTextApi(apiKey: String, model: String, prompt: String): String {
-        val url = "https://generativelanguage.googleapis.com/v1beta/models/$model:generateContent?key=$apiKey"
+        val url = "https://generativelanguage.googleapis.com/v1beta/models/$model:generateContent"
         val payload = JSONObject().apply {
             put(
                 "contents",
@@ -441,6 +501,7 @@ object BookTranslationManager {
 
         val request = Request.Builder()
             .url(url)
+            .header("x-goog-api-key", apiKey)
             .post(payload.toString().toRequestBody("application/json; charset=utf-8".toMediaType()))
             .build()
 

@@ -76,6 +76,7 @@ import com.wxn.reader.util.ErrorReportManager
 import com.wxn.reader.util.translation.BilingualAudioMode
 import com.wxn.reader.util.translation.BookTranslationManager
 import com.wxn.reader.util.translation.TranslationDisplayMode
+import com.wxn.reader.util.translation.HindiTranslationStyle
 import com.wxn.reader.util.translation.TranslationEngine
 import kotlinx.coroutines.CancellationException
 
@@ -99,11 +100,13 @@ fun ReaderTranslateBottomSheet(
     showFootnoteToggle: Boolean = true,
     bottomClearance: Dp = 96.dp,
     bilingualAudioMode: BilingualAudioMode = BilingualAudioMode.TRANSLATED_ONLY,
+    hindiStyle: HindiTranslationStyle = HindiTranslationStyle.NATURAL_MIXED,
     bookFormat: String = "Unknown",
     onTargetLangSelected: (String) -> Unit,
     onEngineSelected: (TranslationEngine) -> Unit,
     onDisplayModeSelected: (TranslationDisplayMode) -> Unit,
     onBilingualAudioModeSelected: ((BilingualAudioMode) -> Unit)? = null,
+    onHindiStyleSelected: ((HindiTranslationStyle) -> Unit)? = null,
     onSkipFootnotesChanged: (Boolean) -> Unit,
     onTranslateClick: (forceRefresh: Boolean) -> Unit,
     onTranslateOfflineClick: (() -> Unit)? = null,
@@ -542,6 +545,55 @@ fun ReaderTranslateBottomSheet(
                                         maxLines = 1,
                                         overflow = TextOverflow.Ellipsis,
                                     )
+                                }
+                            }
+                        }
+                    }
+
+                    // Minimal existing-style Hindi Smart AI register selector (Natural Mixed vs Pure Hindi)
+                    if (targetLang.equals("hi", ignoreCase = true) &&
+                        engine == TranslationEngine.SMART_AI &&
+                        onHindiStyleSelected != null
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
+                            HindiTranslationStyle.entries.forEach { styleOption ->
+                                val selected = hindiStyle == styleOption
+                                Surface(
+                                    onClick = { onHindiStyleSelected(styleOption) },
+                                    shape = RoundedCornerShape(18.dp),
+                                    color = if (selected) {
+                                        MaterialTheme.colorScheme.secondaryContainer
+                                    } else {
+                                        MaterialTheme.colorScheme.surfaceContainerHigh
+                                    },
+                                    contentColor = if (selected) {
+                                        MaterialTheme.colorScheme.onSecondaryContainer
+                                    } else {
+                                        MaterialTheme.colorScheme.onSurface
+                                    },
+                                    modifier = Modifier.weight(1f),
+                                ) {
+                                    Column(
+                                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                                        verticalArrangement = Arrangement.spacedBy(1.dp),
+                                    ) {
+                                        Text(
+                                            text = styleOption.label,
+                                            style = MaterialTheme.typography.labelLarge,
+                                            fontWeight = FontWeight.SemiBold,
+                                            maxLines = 1,
+                                            softWrap = false,
+                                        )
+                                        Text(
+                                            text = styleOption.subtitle,
+                                            style = MaterialTheme.typography.bodySmall,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                    }
                                 }
                             }
                         }

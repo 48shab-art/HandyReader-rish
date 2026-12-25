@@ -546,6 +546,14 @@ class TtsPlaybackService : MediaSessionService() {
         }
     }
 
+    private fun runOnMain(block: () -> Unit) {
+        if (android.os.Looper.myLooper() == android.os.Looper.getMainLooper()) {
+            block()
+        } else {
+            android.os.Handler(android.os.Looper.getMainLooper()).post(block)
+        }
+    }
+
     private fun initAudioFocus() {
         val listener = AudioManager.OnAudioFocusChangeListener { focusChange ->
             when (focusChange) {
@@ -594,7 +602,10 @@ class TtsPlaybackService : MediaSessionService() {
                     // Speech must not be ducked to a low volume; ask the framework to
                     // send us a transient loss (so we pause) instead of auto-ducking.
                     .setWillPauseWhenDucked(true)
-                    .setOnAudioFocusChangeListener(listener)
+                    .setOnAudioFocusChangeListener(
+                        listener,
+                        android.os.Handler(android.os.Looper.getMainLooper()),
+                    )
                     .build()
         }
     }
@@ -629,8 +640,8 @@ class TtsPlaybackService : MediaSessionService() {
 
     fun pauseTts() {
         Logger.i("TtsPlaybackService: pauseTts")
-        unregisterNoisyReceiver()
         scope.launchMain {
+            unregisterNoisyReceiver()
             ttsStateHolder.pauseTimerSession()
             ttsNavigator?.pause()
             mediaSession?.player?.pause()
@@ -643,9 +654,9 @@ class TtsPlaybackService : MediaSessionService() {
         Logger.i("TtsPlaybackService: resumeTts")
         // Once playback resumes there is no pending focus-loss pause to recover from.
         pausedByFocusLoss = false
-        acquireAudioFocus()
-        registerNoisyReceiver()
         scope.launchMain {
+            acquireAudioFocus()
+            registerNoisyReceiver()
             ttsStateHolder.startPlaying()
             ttsStateHolder.startTimerSession()
             ttsNavigator?.resume()
@@ -669,7 +680,6 @@ class TtsPlaybackService : MediaSessionService() {
         unregisterNoisyReceiver()
         ttsStateHolder.stopPlaying()
         ttsNavigator?.stop()
-        mediaSession?.player?.stop()
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
             stopForeground(STOP_FOREGROUND_REMOVE)
@@ -873,6 +883,7 @@ class TtsPlaybackService : MediaSessionService() {
                             audioPoolMaxMb = config.audioPoolMaxMb,
                             highlightSyncOffsetMs = config.highlightSyncOffsetMs,
                             overrideVoiceKey = config.overrideVoiceKey,
+                            studioVoicePolish = config.studioVoicePolish,
                         )
                     } else null
 
@@ -1319,12 +1330,17 @@ class TtsPlaybackService : MediaSessionService() {
 
         scope.cancel()
 
-        mediaSession?.let {
-            it.player.stop()
-            it.player.release()
-            it.release()
-        }
+        val sessionToRelease = mediaSession
         mediaSession = null
+        if (sessionToRelease != null) {
+            runOnMain {
+                runCatching {
+                    sessionToRelease.player.stop()
+                    sessionToRelease.player.release()
+                    sessionToRelease.release()
+                }
+            }
+        }
         ttsNavigator?.stop()
         ttsNavigator?.shutdown()
         ttsNavigator = null
@@ -1363,9 +1379,11 @@ class TtsPlaybackService : MediaSessionService() {
 
     // Add helper method for self-stopping
     fun stopServiceIfIdle() {
-        ttsNavigator?.let { navigator ->
-            if (!navigator.isPlaying()) {
-                stopSelf()
+        runOnMain {
+            ttsNavigator?.let { navigator ->
+                if (!navigator.isPlaying()) {
+                    stopSelf()
+                }
             }
         }
     }

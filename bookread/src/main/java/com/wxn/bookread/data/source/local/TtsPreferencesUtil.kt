@@ -58,6 +58,7 @@ class TtsPreferencesUtil @Inject constructor(
         val CUSTOM_PRONUNCIATIONS_JSON = stringPreferencesKey("custom_pronunciations_json")
         val AUTO_SCROLL_WITH_NARRATION = booleanPreferencesKey("auto_scroll_with_narration")
         val HIGHLIGHT_SYNC_OFFSET_SEC = floatPreferencesKey("highlight_sync_offset_sec")
+        val STUDIO_VOICE_POLISH = booleanPreferencesKey("studio_voice_polish")
 
         val defaultPreferences = TtsPreferences(
             localeCode = "" , //"en",
@@ -87,6 +88,7 @@ class TtsPreferencesUtil @Inject constructor(
             customPronunciationsJson = "",
             autoScrollWithNarration = true,
             highlightSyncOffsetSec = 0.0f,
+            studioVoicePolish = true,
         )
     }
 
@@ -148,6 +150,8 @@ class TtsPreferencesUtil @Inject constructor(
                 ?: defaultPreferences.autoScrollWithNarration,
             highlightSyncOffsetSec = (preferences[HIGHLIGHT_SYNC_OFFSET_SEC]
                 ?: defaultPreferences.highlightSyncOffsetSec).coerceIn(-2.0f, 2.0f),
+            studioVoicePolish = preferences[STUDIO_VOICE_POLISH]
+                ?: defaultPreferences.studioVoicePolish,
         )
     }
 
@@ -180,6 +184,7 @@ class TtsPreferencesUtil @Inject constructor(
             preferences[CUSTOM_PRONUNCIATIONS_JSON] = newPreferences.customPronunciationsJson
             preferences[AUTO_SCROLL_WITH_NARRATION] = newPreferences.autoScrollWithNarration
             preferences[HIGHLIGHT_SYNC_OFFSET_SEC] = newPreferences.highlightSyncOffsetSec.coerceIn(-2.0f, 2.0f)
+            preferences[STUDIO_VOICE_POLISH] = newPreferences.studioVoicePolish
         }
     }
 

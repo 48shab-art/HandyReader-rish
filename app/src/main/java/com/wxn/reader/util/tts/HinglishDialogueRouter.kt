@@ -138,8 +138,9 @@ object HinglishDialogueRouter {
 
     /**
      * Splits prose into sequential Narrator / Character turns for general Dual-Voice synthesis:
-     * any quoted dialogue segment (or unquoted Devanagari/Hinglish dialogue line) becomes a
-     * `Character` turn, while surrounding narration becomes a `Narrator` turn.
+     * only quoted dialogue segments become `Character` turns, while narration (including
+     * unquoted Devanagari words, names, or Hindi prose) always stays on the `Narrator` voice
+     * so Edge `*MultilingualNeural` male voices never flip to female on narration.
      */
     fun splitNarratorCharacterTurns(text: String): List<DialogueTurn> {
         val clean = text.trim()
@@ -155,7 +156,7 @@ object HinglishDialogueRouter {
                 rawTurns.add(
                     DialogueTurn(
                         text = line.trim(),
-                        isCharacter = looksLikeHinglishDialogue(line),
+                        isCharacter = false,
                     )
                 )
             } else {
@@ -169,7 +170,7 @@ object HinglishDialogueRouter {
                             rawTurns.add(
                                 DialogueTurn(
                                     text = before,
-                                    isCharacter = containsDevanagari(before),
+                                    isCharacter = false,
                                 )
                             )
                         }
@@ -191,7 +192,7 @@ object HinglishDialogueRouter {
                         rawTurns.add(
                             DialogueTurn(
                                 text = tail,
-                                isCharacter = containsDevanagari(tail),
+                                isCharacter = false,
                             )
                         )
                     }

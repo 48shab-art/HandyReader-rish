@@ -147,6 +147,7 @@ object EdgeTtsClient {
         text: String,
         voiceShortName: String,
         locale: String,
+        ratePercent: Int = 0,
     ): Pair<ByteArray, List<EdgeBoundary>> {
         val cleanText = sanitizeText(text)
         if (cleanText.isEmpty()) {
@@ -164,6 +165,7 @@ object EdgeTtsClient {
                     text = cleanText,
                     voiceName = effectiveVoice,
                     locale = effectiveLocale,
+                    ratePercent = ratePercent,
                 )
             } catch (ce: CancellationException) {
                 throw ce
@@ -203,6 +205,7 @@ object EdgeTtsClient {
         text: String,
         voiceName: String,
         locale: String,
+        ratePercent: Int = 0,
     ): Pair<ByteArray, List<EdgeBoundary>> = suspendCancellableCoroutine { continuation ->
         val connectionId = newUuid()
         val secMsGec = DRM.genSecMsGec()
@@ -236,7 +239,12 @@ object EdgeTtsClient {
             override fun onOpen(webSocket: WebSocket, response: Response) {
                 try {
                     val configFrame = buildSpeechConfigFrame()
-                    val ssmlFrame = buildSsmlFrame(text = text, voiceName = voiceName, locale = locale)
+                    val ssmlFrame = buildSsmlFrame(
+                        text = text,
+                        voiceName = voiceName,
+                        locale = locale,
+                        ratePercent = ratePercent,
+                    )
                     webSocket.send(configFrame)
                     webSocket.send(ssmlFrame)
                 } catch (t: Throwable) {
@@ -382,48 +390,98 @@ object EdgeTtsClient {
         }
     }
 
-    private fun buildSsmlFrame(text: String, voiceName: String, locale: String): String {
+    private fun buildSsmlFrame(
+        text: String,
+        voiceName: String,
+        locale: String,
+        ratePercent: Int = 0,
+    ): String {
         val ts = currentTimestamp()
         val reqId = newUuid()
+        val safeLocale = escapeXmlAttr(locale)
+        val safeVoice = escapeXmlAttr(voiceName)
         val ssmlBody = if (TtsVoiceCatalog.isMultilingualEdgeVoice(voiceName)) {
-            wrapDevanagariRunsWithLangTag(text)
+            buildMultilingualSsmlBody(text)
         } else {
-            text
+            escapeXmlText(text)
         }
+        val clampedRate = ratePercent.coerceIn(-40, 60)
         return buildString {
             append("X-RequestId:").append(reqId).append("\r\n")
             append("Content-Type:application/ssml+xml\r\n")
             append("X-Timestamp:").append(ts).append("\r\n")
             append("Path:ssml\r\n\r\n")
             append("<speak version='1.0' xmlns='http://www.w3.org/2001/10/synthesis' xml:lang='")
-            append(locale)
+            append(safeLocale)
             append("'><voice name='")
-            append(voiceName)
-            append("'><prosody pitch='+0Hz' rate='+0%' volume='+0%'>")
-            append(ssmlBody)
-            append("</prosody></voice></speak>")
+            append(safeVoice)
+            append("'>")
+            if (clampedRate != 0) {
+                val rateStr = if (clampedRate > 0) "+${clampedRate}%" else "${clampedRate}%"
+                append("<prosody rate='").append(rateStr).append("'>")
+                append(ssmlBody)
+                append("</prosody>")
+            } else {
+                append(ssmlBody)
+            }
+            append("</voice></speak>")
         }
     }
 
-    private fun wrapDevanagariRunsWithLangTag(xmlEscapedText: String): String {
-        return DEVANAGARI_RUN_REGEX.replace(xmlEscapedText) { match ->
-            "<lang xml:lang=\"hi-IN\">${match.value}</lang>"
+    /**
+     * Wraps Devanagari runs in `<lang xml:lang="hi-IN">` BEFORE XML-escaping each segment,
+     * so apostrophes/quotes/ampersands never fragment a Hindi phrase across tags and
+     * `*MultilingualNeural` male voices (e.g. Andrew) keep the selected speaker identity.
+     */
+    internal fun buildMultilingualSsmlBody(rawText: String): String {
+        if (!DEVANAGARI_CHAR_REGEX.containsMatchIn(rawText)) {
+            return escapeXmlText(rawText)
         }
+        val sb = StringBuilder(rawText.length + 64)
+        var cursor = 0
+        for (match in DEVANAGARI_RUN_REGEX.findAll(rawText)) {
+            if (match.range.first > cursor) {
+                sb.append(escapeXmlText(rawText.substring(cursor, match.range.first)))
+            }
+            val hiSpan = escapeXmlText(match.value)
+            if (hiSpan.isNotEmpty()) {
+                sb.append("<lang xml:lang=\"hi-IN\">").append(hiSpan).append("</lang>")
+            }
+            cursor = match.range.last + 1
+        }
+        if (cursor < rawText.length) {
+            sb.append(escapeXmlText(rawText.substring(cursor)))
+        }
+        return sb.toString()
     }
 
+    private val DEVANAGARI_CHAR_REGEX = Regex("[\\u0900-\\u097F]")
     private val DEVANAGARI_RUN_REGEX =
-        Regex("[\\u0900-\\u097F]+(?:[\\s,.;:!?\\u0964\\u0965-]+[\\u0900-\\u097F]+)*")
+        Regex("[\\u0900-\\u097F]+(?:[\\s,.;:!?\\u0964\\u0965'\"’”‘“\\-–—]+[\\u0900-\\u097F]+)*[\\u0964\\u0965]?")
+
+    private fun escapeXmlAttr(raw: String): String {
+        return raw
+            .replace("&", "&amp;")
+            .replace("<", "&lt;")
+            .replace(">", "&gt;")
+            .replace("\"", "&quot;")
+            .replace("'", "&apos;")
+    }
+
+    private fun escapeXmlText(raw: String): String {
+        return raw
+            .replace("&", "&amp;")
+            .replace("<", "&lt;")
+            .replace(">", "&gt;")
+            .replace("\"", "&quot;")
+            .replace("'", "&apos;")
+    }
 
     private fun sanitizeText(raw: String): String {
         return raw
             .replace(Regex("[\\uD83C-\\uDBFF\\uDC00-\\uDFFF]+"), "")
             .replace(Regex("[\\u2600-\\u27BF]+"), "")
             .trim()
-            .replace("&", "&amp;")
-            .replace("<", "&lt;")
-            .replace(">", "&gt;")
-            .replace("\"", "&quot;")
-            .replace("'", "&apos;")
     }
 
     private fun currentTimestamp(): String {

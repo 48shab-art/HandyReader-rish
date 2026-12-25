@@ -571,6 +571,7 @@ class OfflineTtsDownloadWorker @AssistedInject constructor(
                     pinned = false,
                     totalChunksInChapter = chunks.size,
                     pcmPolished = (mode == OfflineTtsMode.HIGH_QUALITY_GEMINI),
+                    polishVersion = if (mode == OfflineTtsMode.HIGH_QUALITY_GEMINI) GeminiPcmPolish.POLISH_VERSION else 0,
                 )
                 offlineRepo.writeManifest(poolDir, partialManifest)
 
@@ -613,6 +614,7 @@ class OfflineTtsDownloadWorker @AssistedInject constructor(
                 pinned = true,
                 totalChunksInChapter = chunks.size,
                 pcmPolished = (mode == OfflineTtsMode.HIGH_QUALITY_GEMINI),
+                polishVersion = if (mode == OfflineTtsMode.HIGH_QUALITY_GEMINI) GeminiPcmPolish.POLISH_VERSION else 0,
             )
 
             if (!offlineRepo.writeManifest(poolDir, manifest)) {
@@ -798,18 +800,31 @@ class OfflineTtsDownloadWorker @AssistedInject constructor(
         totalChunks: Int,
     ): PcmAudio {
         val primaryCore = GeminiTtsClient.sanitizeCoreVoiceName(voice)
-        val turns = if (dualVoiceEnabled) HinglishDialogueRouter.splitNarratorCharacterTurns(text) else emptyList()
-        val useMultiSpeaker = dualVoiceEnabled && turns.any { it.isCharacter } && turns.any { !it.isCharacter }
-        val speakerVoices = if (useMultiSpeaker) {
-            val secondaryCore = TtsVoiceCatalog.resolveSecondaryGeminiVoice(primaryCore, hindiDialogueVoice)
-            mapOf("Narrator" to primaryCore, "Character" to secondaryCore)
+        val primaryGender = TtsVoiceCatalog.findGeminiVoice(primaryCore).gender
+        val taggedTurns = if (dualVoiceEnabled && apiKeys.isNotEmpty()) {
+            TtsTextPreprocessor.tagDialogueSpeakersCached(
+                context = applicationContext,
+                text = text,
+                primaryGender = primaryGender,
+                apiKeys = apiKeys,
+            )
         } else {
             null
         }
-        val structuredTurns = if (useMultiSpeaker) {
-            turns.map { t ->
+        val useMultiSpeaker = dualVoiceEnabled &&
+            taggedTurns != null &&
+            taggedTurns.any { it.useOppositeVoice } &&
+            taggedTurns.any { !it.useOppositeVoice }
+        val speakerVoices = if (useMultiSpeaker) {
+            val secondaryCore = TtsVoiceCatalog.resolveSecondaryGeminiVoice(primaryCore, hindiDialogueVoice)
+            mapOf("PRIMARY" to primaryCore, "OPPOSITE" to secondaryCore)
+        } else {
+            null
+        }
+        val structuredTurns = if (useMultiSpeaker && taggedTurns != null) {
+            taggedTurns.map { t ->
                 GeminiTtsClient.StructuredSpeechTurn(
-                    speaker = if (t.isCharacter) "Character" else "Narrator",
+                    speaker = if (t.useOppositeVoice) "OPPOSITE" else "PRIMARY",
                     text = t.text,
                 )
             }

@@ -20,6 +20,7 @@ data class CachedChunkAudio(
     val audio: PcmAudio,
     val boundaries: List<EdgeBoundary>,
     val pcmPolished: Boolean = false,
+    val polishVersion: Int = if (pcmPolished) 1 else 0,
 )
 
 /**
@@ -96,6 +97,7 @@ class TtsChunkCache @Inject constructor(
                 audio = audio,
                 boundaries = boundaries,
                 pcmPolished = manifest?.pcmPolished ?: false,
+                polishVersion = manifest?.polishVersion ?: if (manifest?.pcmPolished == true) 1 else 0,
             )
         } catch (t: Throwable) {
             Logger.w("TtsChunkCache: failed reading chunk ${key.chunkIndex}: ${t.message}")
@@ -240,7 +242,8 @@ class TtsChunkCache @Inject constructor(
         chunk: SpeakChunk? = null,
         totalChunksInChapter: Int = 0,
         maxUnpinnedBytes: Long = DEFAULT_MAX_UNPINNED_BYTES,
-        pcmPolished: Boolean = (key.engine == TTSEngineType.GEMINI.name),
+        pcmPolished: Boolean = false,
+        polishVersion: Int = if (pcmPolished) GeminiPcmPolish.POLISH_VERSION else 0,
     ) {
         if (audio.pcmBytes.isEmpty()) return
         synchronized(ioLock) {
@@ -278,6 +281,7 @@ class TtsChunkCache @Inject constructor(
                     chunk = chunk,
                     totalChunksInChapter = totalChunksInChapter,
                     pcmPolished = pcmPolished,
+                    polishVersion = polishVersion,
                 )
 
                 if (maxUnpinnedBytes > 0L) {
@@ -314,6 +318,7 @@ class TtsChunkCache @Inject constructor(
         chunk: SpeakChunk?,
         totalChunksInChapter: Int,
         pcmPolished: Boolean,
+        polishVersion: Int,
     ) {
         val manifestFile = File(dir, MANIFEST_FILE_NAME)
         val existing = if (manifestFile.exists()) {
@@ -379,6 +384,11 @@ class TtsChunkCache @Inject constructor(
             existing?.totalChunksInChapter ?: 0,
             reindexedChunks.size,
         )
+        val resolvedPolishVersion = if (pcmPolished) {
+            polishVersion.coerceAtLeast(GeminiPcmPolish.POLISH_VERSION)
+        } else {
+            minOf(polishVersion, existing?.polishVersion ?: 0)
+        }
         val dirBytes = dir.listFiles().orEmpty().filter { it.isFile }.sumOf { it.length() }
         val updatedManifest = OfflineChapterManifest(
             bookId = key.bookId,
@@ -397,7 +407,8 @@ class TtsChunkCache @Inject constructor(
             paragraphMappings = existing?.paragraphMappings.orEmpty(),
             pinned = existing?.pinned ?: false,
             totalChunksInChapter = resolvedTotalChunks,
-            pcmPolished = pcmPolished || (existing?.pcmPolished == true) || (key.engine == TTSEngineType.GEMINI.name),
+            pcmPolished = pcmPolished || (existing?.pcmPolished == true && resolvedPolishVersion > 0),
+            polishVersion = if (pcmPolished) resolvedPolishVersion else (existing?.polishVersion ?: 0),
         )
         val tmpManifest = File(dir, "$MANIFEST_FILE_NAME.tmp")
         tmpManifest.writeText(updatedManifest.toJsonString(), Charsets.UTF_8)
