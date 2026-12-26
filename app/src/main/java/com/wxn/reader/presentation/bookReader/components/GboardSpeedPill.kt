@@ -3,16 +3,15 @@ package com.wxn.reader.presentation.bookReader.components
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Speed
 import androidx.compose.material3.Icon
@@ -21,14 +20,23 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.changedToUpIgnoreConsumed
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.boundsInRoot
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.font.FontWeight
@@ -40,12 +48,11 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Popup
 import androidx.compose.ui.window.PopupPositionProvider
 import androidx.compose.ui.window.PopupProperties
-import com.wxn.reader.ui.theme.Slider
-import com.wxn.reader.util.tts.TtsNavigator
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlin.math.abs
 import kotlin.math.round
 
-val TTS_SPEED_PRESETS = listOf(0.8f, 1.0f, 1.25f, 1.5f, 2.0f)
+val TTS_SPEED_PRESETS = listOf(0.75f, 1.0f, 1.25f, 1.5f, 1.75f, 2.0f)
 
 fun formatSpeedCompact(speed: Float): String {
     val rounded = (round(speed * 100f) / 100f)
@@ -56,6 +63,19 @@ fun formatSpeedCompact(speed: Float): String {
     }
 }
 
+private fun nearestPresetIndex(speed: Float): Int {
+    var bestIdx = 1
+    var bestDiff = Float.MAX_VALUE
+    TTS_SPEED_PRESETS.forEachIndexed { idx, preset ->
+        val d = abs(preset - speed)
+        if (d < bestDiff) {
+            bestDiff = d
+            bestIdx = idx
+        }
+    }
+    return bestIdx
+}
+
 @Composable
 fun GboardSpeedPill(
     speed: Float,
@@ -64,6 +84,8 @@ fun GboardSpeedPill(
     containerColor: Color = Color.Unspecified,
     contentColor: Color = Color.Unspecified,
     showIcon: Boolean = true,
+    shape: Shape = CircleShape,
+    fillTile: Boolean = false,
 ) {
     val haptics = LocalHapticFeedback.current
     val density = LocalDensity.current
@@ -71,9 +93,9 @@ fun GboardSpeedPill(
     val screenEdgeMarginPx = with(density) { 12.dp.roundToPx() }
 
     var showStrip by remember { mutableStateOf(false) }
-    var speedPreview by remember(speed, showStrip) {
-        mutableFloatStateOf(speed.coerceIn(TtsNavigator.TTS_MIN_SPEED, TtsNavigator.TTS_MAX_SPEED))
-    }
+    var hoveredIdx by remember { mutableIntStateOf(nearestPresetIndex(speed)) }
+    var pillPosInRoot by remember { mutableStateOf(Offset.Zero) }
+    var stripBoundsInRoot by remember { mutableStateOf(Rect.Zero) }
 
     val resolvedBg = when {
         showStrip -> MaterialTheme.colorScheme.primaryContainer
@@ -105,16 +127,91 @@ fun GboardSpeedPill(
 
     Box(modifier = modifier) {
         Surface(
-            onClick = {
-                haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                showStrip = !showStrip
-            },
-            shape = CircleShape,
+            shape = shape,
             color = resolvedBg,
             contentColor = resolvedFg,
+            modifier = (if (fillTile) Modifier.fillMaxSize() else Modifier)
+                .onGloballyPositioned { coords ->
+                    pillPosInRoot = coords.positionInRoot()
+                }
+                .pointerInput(speed) {
+                    val longPressTimeout = viewConfiguration.longPressTimeoutMillis
+                    val slop = viewConfiguration.touchSlop
+                    awaitEachGesture {
+                        val down = awaitFirstDown(requireUnconsumed = false)
+                        val downPos = down.position
+                        var liftedEarly = false
+                        var movedTooFar = false
+
+                        val timedOut = withTimeoutOrNull(longPressTimeout) {
+                            while (true) {
+                                val event = awaitPointerEvent(PointerEventPass.Main)
+                                val change = event.changes.firstOrNull { it.id == down.id }
+                                    ?: event.changes.firstOrNull()
+                                    ?: break
+                                if (change.changedToUpIgnoreConsumed()) {
+                                    change.consume()
+                                    liftedEarly = true
+                                    break
+                                }
+                                if ((change.position - downPos).getDistance() > slop * 1.5f) {
+                                    movedTooFar = true
+                                    break
+                                }
+                            }
+                        }
+
+                        if (liftedEarly) {
+                            val currentIdx = TTS_SPEED_PRESETS.indexOfFirst { abs(it - speed) < 0.06f }
+                            val nextSpeed = if (currentIdx >= 0) {
+                                TTS_SPEED_PRESETS[(currentIdx + 1) % TTS_SPEED_PRESETS.size]
+                            } else {
+                                1.0f
+                            }
+                            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            onSpeedChange(nextSpeed)
+                            return@awaitEachGesture
+                        }
+
+                        if (timedOut == null && !movedTooFar) {
+                            hoveredIdx = nearestPresetIndex(speed)
+                            showStrip = true
+                            haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                            try {
+                                while (true) {
+                                    val event = awaitPointerEvent(PointerEventPass.Main)
+                                    val change = event.changes.firstOrNull { it.id == down.id }
+                                        ?: event.changes.firstOrNull()
+                                        ?: break
+                                    change.consume()
+                                    if (change.changedToUpIgnoreConsumed()) {
+                                        val chosen = TTS_SPEED_PRESETS[hoveredIdx]
+                                        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                        onSpeedChange(chosen)
+                                        break
+                                    }
+                                    val pointerXInRoot = pillPosInRoot.x + change.position.x
+                                    if (stripBoundsInRoot.width > 1f) {
+                                        val fraction = ((pointerXInRoot - stripBoundsInRoot.left) / stripBoundsInRoot.width)
+                                            .coerceIn(0f, 0.999f)
+                                        val nextIdx = (fraction * TTS_SPEED_PRESETS.size)
+                                            .toInt()
+                                            .coerceIn(0, TTS_SPEED_PRESETS.lastIndex)
+                                        if (nextIdx != hoveredIdx) {
+                                            hoveredIdx = nextIdx
+                                            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                        }
+                                    }
+                                }
+                            } finally {
+                                showStrip = false
+                            }
+                        }
+                    }
+                },
         ) {
             Row(
-                modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
+                modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(5.dp, Alignment.CenterHorizontally),
             ) {
@@ -127,7 +224,7 @@ fun GboardSpeedPill(
                 }
                 Text(
                     text = "${formatSpeedCompact(speed)}x",
-                    style = MaterialTheme.typography.labelMedium,
+                    style = MaterialTheme.typography.labelLarge,
                     fontWeight = FontWeight.SemiBold,
                     maxLines = 1,
                     softWrap = false,
@@ -138,114 +235,64 @@ fun GboardSpeedPill(
         if (showStrip) {
             Popup(
                 popupPositionProvider = popupPositionProvider,
-                onDismissRequest = { showStrip = false },
                 properties = PopupProperties(
-                    focusable = true,
-                    dismissOnBackPress = true,
-                    dismissOnClickOutside = true,
+                    focusable = false,
+                    dismissOnBackPress = false,
+                    dismissOnClickOutside = false,
                     clippingEnabled = false,
                 ),
             ) {
                 Surface(
-                    shape = RoundedCornerShape(24.dp),
-                    color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                    contentColor = MaterialTheme.colorScheme.onSurface,
+                    shape = CircleShape,
+                    color = MaterialTheme.colorScheme.surfaceContainerHighest,
                     tonalElevation = 8.dp,
                     shadowElevation = 12.dp,
                     border = BorderStroke(
                         width = 1.dp,
-                        color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.30f),
+                        color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f),
                     ),
-                    modifier = Modifier.widthIn(min = 256.dp, max = 320.dp),
+                    modifier = Modifier.onGloballyPositioned { coords ->
+                        stripBoundsInRoot = coords.boundsInRoot()
+                    },
                 ) {
-                    Column(
-                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
-                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                    Row(
+                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 5.dp),
+                        horizontalArrangement = Arrangement.spacedBy(2.dp),
+                        verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Text(
-                                text = "Speed",
-                                style = MaterialTheme.typography.labelMedium,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                fontWeight = FontWeight.Medium,
+                        TTS_SPEED_PRESETS.forEachIndexed { idx, preset ->
+                            val isSelected = idx == hoveredIdx
+                            val bg by animateColorAsState(
+                                targetValue = if (isSelected) {
+                                    MaterialTheme.colorScheme.primary
+                                } else {
+                                    Color.Transparent
+                                },
+                                animationSpec = tween(100),
+                                label = "speedStripBg",
                             )
-                            Text(
-                                text = "${formatSpeedCompact(speedPreview)}x",
-                                style = MaterialTheme.typography.labelLarge,
-                                color = MaterialTheme.colorScheme.primary,
-                                fontWeight = FontWeight.Bold,
+                            val fg by animateColorAsState(
+                                targetValue = if (isSelected) {
+                                    MaterialTheme.colorScheme.onPrimary
+                                } else {
+                                    MaterialTheme.colorScheme.onSurface
+                                },
+                                animationSpec = tween(100),
+                                label = "speedStripFg",
                             )
-                        }
-
-                        Slider(
-                            value = speedPreview,
-                            onValueChange = { speedPreview = it },
-                            onValueChangeFinished = {
-                                val committed = (round(speedPreview * 100f) / 100f)
-                                    .coerceIn(TtsNavigator.TTS_MIN_SPEED, TtsNavigator.TTS_MAX_SPEED)
-                                speedPreview = committed
-                                haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                onSpeedChange(committed)
-                            },
-                            valueRange = TtsNavigator.TTS_MIN_SPEED..TtsNavigator.TTS_MAX_SPEED,
-                            thumbSize = 20.dp,
-                            trackHeight = 8.dp,
-                            modifier = Modifier.fillMaxWidth(),
-                        )
-
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(5.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            TTS_SPEED_PRESETS.forEach { preset ->
-                                val isSelected = abs(speedPreview - preset) < 0.04f
-                                val bg by animateColorAsState(
-                                    targetValue = if (isSelected) {
-                                        MaterialTheme.colorScheme.primary
-                                    } else {
-                                        MaterialTheme.colorScheme.surfaceContainerHighest
-                                    },
-                                    animationSpec = tween(120),
-                                    label = "speedSnapBg",
+                            Surface(
+                                shape = CircleShape,
+                                color = bg,
+                                contentColor = fg,
+                            ) {
+                                Text(
+                                    text = "${formatSpeedCompact(preset)}x",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
+                                    maxLines = 1,
+                                    softWrap = false,
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
                                 )
-                                val fg by animateColorAsState(
-                                    targetValue = if (isSelected) {
-                                        MaterialTheme.colorScheme.onPrimary
-                                    } else {
-                                        MaterialTheme.colorScheme.onSurfaceVariant
-                                    },
-                                    animationSpec = tween(120),
-                                    label = "speedSnapFg",
-                                )
-                                Surface(
-                                    onClick = {
-                                        speedPreview = preset
-                                        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                        onSpeedChange(preset)
-                                    },
-                                    shape = RoundedCornerShape(if (isSelected) 12.dp else 18.dp),
-                                    color = bg,
-                                    contentColor = fg,
-                                    modifier = Modifier.weight(1f),
-                                ) {
-                                    Box(
-                                        contentAlignment = Alignment.Center,
-                                        modifier = Modifier.padding(vertical = 6.dp),
-                                    ) {
-                                        Text(
-                                            text = "${formatSpeedCompact(preset)}x",
-                                            style = MaterialTheme.typography.labelSmall,
-                                            fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
-                                            maxLines = 1,
-                                            softWrap = false,
-                                        )
-                                    }
-                                }
                             }
                         }
                     }

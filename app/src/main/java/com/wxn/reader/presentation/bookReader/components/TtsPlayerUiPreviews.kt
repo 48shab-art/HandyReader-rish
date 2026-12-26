@@ -1,0 +1,392 @@
+package com.wxn.reader.presentation.bookReader.components
+
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.tooling.preview.Preview
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.wxn.base.bean.PlayerButtonStyle
+import com.wxn.base.bean.TTSEngineType
+import com.wxn.base.bean.TtsHighlightStyle
+import com.wxn.base.bean.TtsPlaybackStatus
+import com.wxn.bookread.data.model.preference.TtsPreferences
+import com.wxn.reader.ui.theme.DarkGreenScheme
+import com.wxn.reader.ui.theme.LightGreenScheme
+import com.wxn.reader.ui.theme.Typography
+import com.wxn.reader.util.tts.offline.OfflineChapterDownloadState
+
+@Composable
+private fun PreviewTheme(
+    darkTheme: Boolean,
+    content: @Composable () -> Unit,
+) {
+    MaterialTheme(
+        colorScheme = if (darkTheme) DarkGreenScheme else LightGreenScheme,
+        typography = Typography,
+        content = content,
+    )
+}
+
+@Composable
+private fun SampleReaderPageBackdrop(darkTheme: Boolean) {
+    val pageBg = if (darkTheme) Color(0xFF141715) else Color(0xFFFAF9F5)
+    val ink = if (darkTheme) Color(0xFFE6EAE6) else Color(0xFF1E1E1A)
+    val mutedInk = ink.copy(alpha = 0.42f)
+
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(pageBg)
+            .padding(horizontal = 24.dp, vertical = 48.dp),
+    ) {
+        Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {
+            Text(
+                text = "Chapter IV · The Glass Courtyard",
+                style = MaterialTheme.typography.titleMedium,
+                color = ink.copy(alpha = 0.65f),
+                fontWeight = FontWeight.SemiBold,
+            )
+            Text(
+                text = "Before the rain reached the terrace, Meera closed the ledger and stepped beside the arched window. Below the courtyard, damp stone held the last pale silver of dusk.",
+                fontSize = 18.sp,
+                lineHeight = 29.sp,
+                color = mutedInk,
+            )
+            Text(
+                text = "\"We leave before dawn,\" Vikram said quietly, his voice barely disturbing the stillness between the columns. \"The ferry will not wait if the river rises again.\"",
+                fontSize = 18.sp,
+                lineHeight = 29.sp,
+                color = ink,
+                fontWeight = FontWeight.Medium,
+            )
+            Text(
+                text = "She folded the letter once, slipped it between two thick pages of the atlas, and extinguished the brass lamp.",
+                fontSize = 18.sp,
+                lineHeight = 29.sp,
+                color = mutedInk,
+            )
+        }
+    }
+}
+
+@Composable
+private fun PlayerPreviewHost(
+    darkTheme: Boolean,
+    style: PlayerButtonStyle,
+    ttsPlayStatus: TtsPlaybackStatus = TtsPlaybackStatus.PLAYING,
+    progress: Float = 0.38f,
+    canSkipPrev: Boolean = true,
+    canSkipNext: Boolean = true,
+) {
+    val pageBg = if (darkTheme) Color(0xFF141715) else Color(0xFFFAF9F5)
+    val onPageInk = if (darkTheme) Color(0xFFECECEE) else Color(0xFF1C1B1F)
+    val onPageMutedInk = onPageInk.copy(alpha = 0.68f)
+
+    PreviewTheme(darkTheme = darkTheme) {
+        Box(modifier = Modifier.fillMaxSize()) {
+            SampleReaderPageBackdrop(darkTheme = darkTheme)
+
+            Column(
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .fillMaxWidth(),
+            ) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(140.dp)
+                        .background(
+                            Brush.verticalGradient(
+                                0.0f to Color.Transparent,
+                                0.5f to pageBg.copy(alpha = 0.60f),
+                                1.0f to pageBg,
+                            ),
+                        ),
+                )
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .background(pageBg)
+                        .padding(horizontal = 18.dp)
+                        .padding(bottom = 28.dp),
+                ) {
+                    ExpressiveListenCardContent(
+                        ttsPlayStatus = ttsPlayStatus,
+                        isBuffering = false,
+                        buttonStyle = style,
+                        chapterProgress = progress,
+                        bufferedRanges = listOf(progress..0.62f),
+                        elapsedChapterMs = (progress * 420_000L).toLong(),
+                        totalChapterMs = 420_000L,
+                        hasChapterSentences = true,
+                        canSkipPrev = canSkipPrev,
+                        canSkipNext = canSkipNext,
+                        speed = 1.0f,
+                        engineBadgeLabel = "Edge · Ava",
+                        activeEngine = TTSEngineType.EDGE_TTS,
+                        geminiApiKey = "",
+                        ttsPrefs = TtsPreferences(
+                            localeCode = "en",
+                            speed = 1.0f,
+                            pitch = 1.0f,
+                            ttsEngineType = TTSEngineType.EDGE_TTS,
+                            playerButtonStyle = style,
+                        ),
+                        isCloudEngine = true,
+                        showDualVoiceToggle = false,
+                        dualVoiceEnabled = false,
+                        onPageInk = onPageInk,
+                        onPageMutedInk = onPageMutedInk,
+                        errorBanner = null,
+                        allowLabOverrides = false,
+                        onScrubFinished = {},
+                        onPlay = {},
+                        onPause = {},
+                        onEnd = {},
+                        onSkipPrev = {},
+                        onSkipNext = {},
+                        onSpeedChange = {},
+                        onToggleDualVoice = {},
+                        onOpenSettings = {},
+                        onDismissError = {},
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Preview(showBackground = true, widthDp = 412, heightDp = 915)
+@Composable
+fun PlayerAsymmetricLightUiPreview() {
+    PlayerPreviewHost(
+        darkTheme = false,
+        style = PlayerButtonStyle.EXPRESSIVE_ASYMMETRIC,
+        ttsPlayStatus = TtsPlaybackStatus.PLAYING,
+        progress = 0.38f,
+        canSkipPrev = false,
+        canSkipNext = true,
+    )
+}
+
+@Preview(showBackground = true, widthDp = 412, heightDp = 915)
+@Composable
+fun PlayerAsymmetricDarkUiPreview() {
+    PlayerPreviewHost(
+        darkTheme = true,
+        style = PlayerButtonStyle.EXPRESSIVE_ASYMMETRIC,
+        ttsPlayStatus = TtsPlaybackStatus.PAUSED,
+        progress = 0.44f,
+        canSkipPrev = true,
+        canSkipNext = true,
+    )
+}
+
+@Preview(showBackground = true, widthDp = 412, heightDp = 915)
+@Composable
+fun PlayerClassicLightUiPreview() {
+    PlayerPreviewHost(
+        darkTheme = false,
+        style = PlayerButtonStyle.CLASSIC_CENTERED,
+        ttsPlayStatus = TtsPlaybackStatus.PLAYING,
+        progress = 0.34f,
+        canSkipPrev = false,
+        canSkipNext = true,
+    )
+}
+
+@Preview(showBackground = true, widthDp = 412, heightDp = 915)
+@Composable
+fun PlayerClassicDarkUiPreview() {
+    PlayerPreviewHost(
+        darkTheme = true,
+        style = PlayerButtonStyle.CLASSIC_CENTERED,
+        ttsPlayStatus = TtsPlaybackStatus.PAUSED,
+        progress = 0.0f,
+        canSkipPrev = false,
+        canSkipNext = true,
+    )
+}
+
+@Preview(showBackground = true, widthDp = 412, heightDp = 915)
+@Composable
+fun EnginePopoverGeminiFtueUiPreview() {
+    PreviewTheme(darkTheme = false) {
+        Box(modifier = Modifier.fillMaxSize()) {
+            SampleReaderPageBackdrop(darkTheme = false)
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(MaterialTheme.colorScheme.scrim.copy(alpha = 0.28f)),
+            )
+            Box(
+                modifier = Modifier
+                    .align(Alignment.Center)
+                    .padding(horizontal = 24.dp),
+            ) {
+                EngineQuickSwitcherPanel(
+                    activeEngine = TTSEngineType.GEMINI,
+                    liveGeminiModel = "gemini-3.8-flash-lite-tts",
+                    geminiApiKey = "",
+                    ttsPrefs = TtsPreferences(
+                        localeCode = "en",
+                        speed = 1.0f,
+                        pitch = 1.0f,
+                        ttsEngineType = TTSEngineType.GEMINI,
+                    ),
+                )
+            }
+        }
+    }
+}
+
+@Preview(showBackground = true, widthDp = 412, heightDp = 915)
+@Composable
+fun EnginePopoverEdgeSmartUiPreview() {
+    PreviewTheme(darkTheme = false) {
+        Box(modifier = Modifier.fillMaxSize()) {
+            SampleReaderPageBackdrop(darkTheme = false)
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(MaterialTheme.colorScheme.scrim.copy(alpha = 0.28f)),
+            )
+            Box(
+                modifier = Modifier
+                    .align(Alignment.Center)
+                    .padding(horizontal = 24.dp),
+            ) {
+                EngineQuickSwitcherPanel(
+                    activeEngine = TTSEngineType.EDGE_TTS,
+                    liveGeminiModel = "gemini-3.8-flash-lite-tts",
+                    geminiApiKey = "configured",
+                    ttsPrefs = TtsPreferences(
+                        localeCode = "en",
+                        speed = 1.0f,
+                        pitch = 1.0f,
+                        ttsEngineType = TTSEngineType.EDGE_TTS,
+                        edgeVoice = "en-US-AvaMultilingualNeural",
+                    ),
+                    downloadedVoiceTags = setOf("EDGE_TTS:en-US-AvaMultilingualNeural"),
+                    showDualVoiceToggle = false,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun AudioControlsSheetPreviewHost(
+    offlineState: OfflineChapterDownloadState,
+    isDownloadsPaused: Boolean,
+    playTimes: Float,
+    highlightStyle: TtsHighlightStyle,
+    playerButtonStyle: PlayerButtonStyle,
+) {
+    PreviewTheme(darkTheme = false) {
+        Box(modifier = Modifier.fillMaxSize()) {
+            SampleReaderPageBackdrop(darkTheme = false)
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(MaterialTheme.colorScheme.scrim.copy(alpha = 0.32f)),
+            )
+            Surface(
+                shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
+                color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                contentColor = MaterialTheme.colorScheme.onSurface,
+                tonalElevation = 2.dp,
+                shadowElevation = 12.dp,
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .fillMaxWidth(),
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp)
+                        .padding(bottom = 28.dp),
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(vertical = 10.dp),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(width = 36.dp, height = 4.dp)
+                                .background(
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.40f),
+                                    shape = CircleShape,
+                                ),
+                        )
+                    }
+                    TtsSettingsCardContent(
+                        ttsPrefs = TtsPreferences(
+                            localeCode = "en",
+                            speed = 1.0f,
+                            pitch = 1.0f,
+                            ttsEngineType = TTSEngineType.EDGE_TTS,
+                            highlightStyle = highlightStyle,
+                            playerButtonStyle = playerButtonStyle,
+                            highlightSyncOffsetSec = 0.2f,
+                            autoScrollWithNarration = true,
+                        ),
+                        speed = 1.0f,
+                        playTimes = playTimes,
+                        activeChapterOfflineState = offlineState,
+                        isDownloadsPaused = isDownloadsPaused,
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Preview(showBackground = true, widthDp = 412, heightDp = 915)
+@Composable
+fun AudioControlsSheetLightUiPreview() {
+    AudioControlsSheetPreviewHost(
+        offlineState = OfflineChapterDownloadState.NotDownloaded,
+        isDownloadsPaused = false,
+        playTimes = 0f,
+        highlightStyle = TtsHighlightStyle.EXPRESSIVE_TYPE,
+        playerButtonStyle = PlayerButtonStyle.EXPRESSIVE_ASYMMETRIC,
+    )
+}
+
+@Preview(showBackground = true, widthDp = 412, heightDp = 915)
+@Composable
+fun AudioControlsSheetPausedDownloadUiPreview() {
+    AudioControlsSheetPreviewHost(
+        offlineState = OfflineChapterDownloadState.Downloading(
+            completedChunks = 5,
+            totalChunks = 12,
+            progress = 0.42f,
+            etaSeconds = 35L,
+        ),
+        isDownloadsPaused = true,
+        playTimes = 30f,
+        highlightStyle = TtsHighlightStyle.SOFT_TONAL_PILL,
+        playerButtonStyle = PlayerButtonStyle.CLASSIC_CENTERED,
+    )
+}

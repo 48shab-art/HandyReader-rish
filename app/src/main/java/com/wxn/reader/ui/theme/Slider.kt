@@ -295,6 +295,7 @@ fun Slider(
                         phaseShiftRad = wavePhaseRad,
                         bufferedRanges = bufferedRanges,
                         bufferedTrackColor = bufferedTrackColor,
+                        progress = snappedProgress,
                     )
                 }
                 val thumbOffsetDp = with(density) { (trackEndPx * snappedProgress).toDp() }
@@ -339,57 +340,39 @@ fun Slider(
                     val gapStart = (thumbCenterX - thumbGapPx).coerceIn(0f, width)
                     val gapEnd = (thumbCenterX + thumbGapPx).coerceIn(0f, width)
 
-                    fun drawSplitTrack(left: Float, right: Float, color: Color) {
-                        if (right <= left) return
-                        if (right <= gapStart || left >= gapEnd) {
-                            if (right - left > 1f) {
-                                drawRoundRect(
-                                    color = color,
-                                    topLeft = Offset(left, centerY - trackHeightPx / 2f),
-                                    size = Size(right - left, trackHeightPx),
-                                    cornerRadius = radius,
-                                )
-                            }
-                        } else {
-                            if (gapStart - left > 1f) {
-                                drawRoundRect(
-                                    color = color,
-                                    topLeft = Offset(left, centerY - trackHeightPx / 2f),
-                                    size = Size(gapStart - left, trackHeightPx),
-                                    cornerRadius = radius,
-                                )
-                            }
-                            if (right - gapEnd > 1f) {
-                                drawRoundRect(
-                                    color = color,
-                                    topLeft = Offset(gapEnd, centerY - trackHeightPx / 2f),
-                                    size = Size(right - gapEnd, trackHeightPx),
-                                    cornerRadius = radius,
-                                )
-                            }
+                    fun drawClampedAheadTrack(left: Float, right: Float, color: Color) {
+                        val clampedLeft = if (!isRtl) maxOf(left, gapEnd) else left
+                        val clampedRight = if (!isRtl) right else minOf(right, gapStart)
+                        if (clampedRight - clampedLeft > 1f) {
+                            drawRoundRect(
+                                color = color,
+                                topLeft = Offset(clampedLeft, centerY - trackHeightPx / 2f),
+                                size = Size(clampedRight - clampedLeft, trackHeightPx),
+                                cornerRadius = radius,
+                            )
                         }
                     }
 
                     // Layer 1: neutral unfilled track (outside active & thumb cutout gap)
                     if (!isRtl) {
-                        drawSplitTrack(gapEnd, width, inactiveTrackColor)
+                        drawClampedAheadTrack(gapEnd, width, inactiveTrackColor)
                     } else {
-                        drawSplitTrack(0f, gapStart, inactiveTrackColor)
+                        drawClampedAheadTrack(0f, gapStart, inactiveTrackColor)
                     }
 
-                    // Layer 2: brighter neutral grey cached/downloaded layer (with cutout gap)
+                    // Layer 2: brighter neutral grey cached/downloaded layer strictly ahead of thumb gap
                     for (range in bufferedRanges) {
                         val s = range.start.coerceIn(0f, 1f)
                         val e = range.endInclusive.coerceIn(s, 1f)
                         if (e - s <= 0.002f) continue
                         val segLeft = if (isRtl) width * (1f - e) else width * s
                         val segRight = if (isRtl) width * (1f - s) else width * e
-                        drawSplitTrack(segLeft, segRight, bufferedTrackColor)
+                        drawClampedAheadTrack(segLeft, segRight, bufferedTrackColor)
                     }
 
-                    // Layer 3: played active track (with transparent cutout gap before vertical bar handle)
+                    // Layer 3: played active track (suppressed cleanly at 0f / unset)
                     if (!isRtl) {
-                        if (gapStart > 1f) {
+                        if (snappedProgress > 0.001f && gapStart > 1f) {
                             drawRoundRect(
                                 color = activeTrackColor,
                                 topLeft = Offset(0f, centerY - trackHeightPx / 2f),
@@ -406,7 +389,7 @@ fun Slider(
                             )
                         }
                     } else {
-                        if (width - gapEnd > 1f) {
+                        if (snappedProgress > 0.001f && width - gapEnd > 1f) {
                             drawRoundRect(
                                 color = activeTrackColor,
                                 topLeft = Offset(gapEnd, centerY - trackHeightPx / 2f),

@@ -190,6 +190,7 @@ internal fun DrawScope.drawWavySliderTracks(
     phaseShiftRad: Float = 0f,
     bufferedRanges: List<ClosedFloatingPointRange<Float>> = emptyList(),
     bufferedTrackColor: Color = Color.Unspecified,
+    progress: Float = -1f,
 ) {
     val width = size.width
     if (width <= 0f) return
@@ -199,48 +200,28 @@ internal fun DrawScope.drawWavySliderTracks(
     val gapStart = (thumbCenterX - thumbGapPx).coerceIn(0f, width)
     val gapEnd = (thumbCenterX + thumbGapPx).coerceIn(0f, width)
 
-    fun drawSplitPill(left: Float, right: Float, color: Color) {
-        if (right <= left) return
-        if (right <= gapStart || left >= gapEnd) {
-            if (right - left > 1.5f) {
-                drawPillSegment(
-                    left = left,
-                    right = right,
-                    centerY = centerY,
-                    heightPx = inactiveTrackHeightPx,
-                    color = color,
-                )
-            }
-        } else {
-            if (gapStart - left > 1.5f) {
-                drawPillSegment(
-                    left = left,
-                    right = gapStart,
-                    centerY = centerY,
-                    heightPx = inactiveTrackHeightPx,
-                    color = color,
-                )
-            }
-            if (right - gapEnd > 1.5f) {
-                drawPillSegment(
-                    left = gapEnd,
-                    right = right,
-                    centerY = centerY,
-                    heightPx = inactiveTrackHeightPx,
-                    color = color,
-                )
-            }
+    fun drawClampedAheadPill(left: Float, right: Float, color: Color) {
+        val clampedLeft = if (!isRtl) maxOf(left, gapEnd) else left
+        val clampedRight = if (!isRtl) right else minOf(right, gapStart)
+        if (clampedRight - clampedLeft > 1.5f) {
+            drawPillSegment(
+                left = clampedLeft,
+                right = clampedRight,
+                centerY = centerY,
+                heightPx = inactiveTrackHeightPx,
+                color = color,
+            )
         }
     }
 
     // Layer 1: neutral unfilled track (only outside the active track and thumb cutout gap)
     if (!isRtl) {
-        drawSplitPill(gapEnd, width, trackColor)
+        drawClampedAheadPill(gapEnd, width, trackColor)
     } else {
-        drawSplitPill(0f, gapStart, trackColor)
+        drawClampedAheadPill(0f, gapStart, trackColor)
     }
 
-    // Layer 2 (YouTube-style): brighter neutral grey cached/downloaded spans with thumb cutout gap
+    // Layer 2 (YouTube-style): brighter neutral grey cached/downloaded spans strictly ahead of thumb gap
     if (bufferedRanges.isNotEmpty() && bufferedTrackColor != Color.Unspecified) {
         for (range in bufferedRanges) {
             val s = range.start.coerceIn(0f, 1f)
@@ -248,7 +229,7 @@ internal fun DrawScope.drawWavySliderTracks(
             if (e - s <= 0.002f) continue
             val segLeft = if (isRtl) width * (1f - e) else width * s
             val segRight = if (isRtl) width * (1f - s) else width * e
-            drawSplitPill(segLeft, segRight, bufferedTrackColor)
+            drawClampedAheadPill(segLeft, segRight, bufferedTrackColor)
         }
     }
 
@@ -262,40 +243,43 @@ internal fun DrawScope.drawWavySliderTracks(
         )
     }
 
-    // Layer 3: active played wavy track
-    if (!isRtl) {
-        val activeStart = halfStroke
-        val activeEnd = thumbCenterX - thumbGapPx
-        if (activeEnd > activeStart) {
-            drawWavySegmentLtr(
-                startX = activeStart,
-                endX = activeEnd,
-                centerY = centerY,
-                waveAmplitudePx = waveAmplitudePx,
-                wavelengthPx = wavelengthPx,
-                activeColor = activeColor,
-                halfStroke = halfStroke,
-                wavePath = wavePath,
-                waveStroke = waveStroke,
-                phaseShiftRad = phaseShiftRad,
-            )
-        }
-    } else {
-        val activeRight = (width - halfStroke).coerceAtLeast(0f)
-        val activeLeft = thumbCenterX + thumbGapPx
-        if (activeLeft < activeRight) {
-            drawWavySegmentRtl(
-                startRightX = activeRight,
-                endLeftX = activeLeft,
-                centerY = centerY,
-                waveAmplitudePx = waveAmplitudePx,
-                wavelengthPx = wavelengthPx,
-                activeColor = activeColor,
-                halfStroke = halfStroke,
-                wavePath = wavePath,
-                waveStroke = waveStroke,
-                phaseShiftRad = phaseShiftRad,
-            )
+    // Layer 3: active played wavy track (suppressed cleanly at 0f / 00:00)
+    val suppressActive = progress in 0f..0.001f
+    if (!suppressActive) {
+        if (!isRtl) {
+            val activeStart = halfStroke
+            val activeEnd = thumbCenterX - thumbGapPx
+            if (activeEnd > activeStart) {
+                drawWavySegmentLtr(
+                    startX = activeStart,
+                    endX = activeEnd,
+                    centerY = centerY,
+                    waveAmplitudePx = waveAmplitudePx,
+                    wavelengthPx = wavelengthPx,
+                    activeColor = activeColor,
+                    halfStroke = halfStroke,
+                    wavePath = wavePath,
+                    waveStroke = waveStroke,
+                    phaseShiftRad = phaseShiftRad,
+                )
+            }
+        } else {
+            val activeRight = (width - halfStroke).coerceAtLeast(0f)
+            val activeLeft = thumbCenterX + thumbGapPx
+            if (activeLeft < activeRight) {
+                drawWavySegmentRtl(
+                    startRightX = activeRight,
+                    endLeftX = activeLeft,
+                    centerY = centerY,
+                    waveAmplitudePx = waveAmplitudePx,
+                    wavelengthPx = wavelengthPx,
+                    activeColor = activeColor,
+                    halfStroke = halfStroke,
+                    wavePath = wavePath,
+                    waveStroke = waveStroke,
+                    phaseShiftRad = phaseShiftRad,
+                )
+            }
         }
     }
 }
