@@ -4,6 +4,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -19,6 +20,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
@@ -95,6 +97,8 @@ private fun PlayerPreviewHost(
     progress: Float = 0.38f,
     canSkipPrev: Boolean = true,
     canSkipNext: Boolean = true,
+    engineBadgeLabel: String = "Edge · Ava",
+    activeEngine: TTSEngineType = TTSEngineType.EDGE_TTS,
 ) {
     val pageBg = if (darkTheme) Color(0xFF141715) else Color(0xFFFAF9F5)
     val onPageInk = if (darkTheme) Color(0xFFECECEE) else Color(0xFF1C1B1F)
@@ -125,7 +129,6 @@ private fun PlayerPreviewHost(
                     modifier = Modifier
                         .fillMaxWidth()
                         .background(pageBg)
-                        .padding(horizontal = 18.dp)
                         .padding(bottom = 28.dp),
                 ) {
                     ExpressiveListenCardContent(
@@ -140,18 +143,18 @@ private fun PlayerPreviewHost(
                         canSkipPrev = canSkipPrev,
                         canSkipNext = canSkipNext,
                         speed = 1.0f,
-                        engineBadgeLabel = "Edge · Ava",
-                        activeEngine = TTSEngineType.EDGE_TTS,
+                        engineBadgeLabel = engineBadgeLabel,
+                        activeEngine = activeEngine,
                         geminiApiKey = "",
                         ttsPrefs = TtsPreferences(
                             localeCode = "en",
                             speed = 1.0f,
                             pitch = 1.0f,
-                            ttsEngineType = TTSEngineType.EDGE_TTS,
+                            ttsEngineType = activeEngine,
                             playerButtonStyle = style,
                         ),
                         isCloudEngine = true,
-                        showDualVoiceToggle = false,
+                        showDualVoiceToggle = activeEngine == TTSEngineType.GEMINI,
                         dualVoiceEnabled = false,
                         onPageInk = onPageInk,
                         onPageMutedInk = onPageMutedInk,
@@ -169,6 +172,123 @@ private fun PlayerPreviewHost(
                         onDismissError = {},
                     )
                 }
+            }
+        }
+    }
+}
+
+@Composable
+private fun EnginePopoverPreviewHost(
+    activeEngine: TTSEngineType,
+    engineBadgeLabel: String,
+    geminiApiKey: String,
+    downloadedVoiceTags: Set<String> = emptySet(),
+) {
+    val pageBg = Color(0xFFFAF9F5)
+    val onPageInk = Color(0xFF1C1B1F)
+    val onPageMutedInk = onPageInk.copy(alpha = 0.68f)
+
+    PreviewTheme(darkTheme = false) {
+        Box(modifier = Modifier.fillMaxSize()) {
+            SampleReaderPageBackdrop(darkTheme = false)
+
+            // Muted bottom player stub so tight popover anchor above the Engine pill is verifiable
+            Column(
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .fillMaxWidth()
+                    .graphicsLayer { alpha = 0.72f },
+            ) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(64.dp)
+                        .background(
+                            Brush.verticalGradient(
+                                0.0f to Color.Transparent,
+                                1.0f to pageBg,
+                            ),
+                        ),
+                )
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .background(pageBg)
+                        .padding(bottom = 28.dp),
+                ) {
+                    ExpressiveListenCardContent(
+                        ttsPlayStatus = TtsPlaybackStatus.PLAYING,
+                        isBuffering = false,
+                        buttonStyle = PlayerButtonStyle.EXPRESSIVE_ASYMMETRIC,
+                        chapterProgress = 0.38f,
+                        bufferedRanges = listOf(0.38f..0.62f),
+                        elapsedChapterMs = 159_000L,
+                        totalChapterMs = 420_000L,
+                        hasChapterSentences = true,
+                        canSkipPrev = false,
+                        canSkipNext = true,
+                        speed = 1.0f,
+                        engineBadgeLabel = engineBadgeLabel,
+                        activeEngine = activeEngine,
+                        geminiApiKey = geminiApiKey,
+                        ttsPrefs = TtsPreferences(
+                            localeCode = "en",
+                            speed = 1.0f,
+                            pitch = 1.0f,
+                            ttsEngineType = activeEngine,
+                            edgeVoice = "en-US-AvaMultilingualNeural",
+                            playerButtonStyle = PlayerButtonStyle.EXPRESSIVE_ASYMMETRIC,
+                        ),
+                        downloadedVoiceTags = downloadedVoiceTags,
+                        isCloudEngine = true,
+                        showDualVoiceToggle = activeEngine == TTSEngineType.GEMINI,
+                        dualVoiceEnabled = false,
+                        onPageInk = onPageInk,
+                        onPageMutedInk = onPageMutedInk,
+                        errorBanner = null,
+                        allowLabOverrides = false,
+                        onScrubFinished = {},
+                        onPlay = {},
+                        onPause = {},
+                        onEnd = {},
+                        onSkipPrev = {},
+                        onSkipNext = {},
+                        onSpeedChange = {},
+                        onToggleDualVoice = {},
+                        onOpenSettings = {},
+                        onDismissError = {},
+                    )
+                }
+            }
+
+            // Light scrim + popover anchored tightly right above the Engine pill row
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(MaterialTheme.colorScheme.scrim.copy(alpha = 0.18f)),
+            )
+
+            Column(
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .padding(bottom = 128.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+            ) {
+                EngineQuickSwitcherPanel(
+                    activeEngine = activeEngine,
+                    liveGeminiModel = "gemini-3.8-flash-lite-tts",
+                    geminiApiKey = geminiApiKey,
+                    ttsPrefs = TtsPreferences(
+                        localeCode = "en",
+                        speed = 1.0f,
+                        pitch = 1.0f,
+                        ttsEngineType = activeEngine,
+                        edgeVoice = "en-US-AvaMultilingualNeural",
+                    ),
+                    downloadedVoiceTags = downloadedVoiceTags,
+                    showDualVoiceToggle = activeEngine == TTSEngineType.GEMINI,
+                )
+                Spacer(modifier = Modifier.height(6.dp))
             }
         }
     }
@@ -229,68 +349,22 @@ fun PlayerClassicDarkUiPreview() {
 @Preview(showBackground = true, widthDp = 412, heightDp = 915)
 @Composable
 fun EnginePopoverGeminiFtueUiPreview() {
-    PreviewTheme(darkTheme = false) {
-        Box(modifier = Modifier.fillMaxSize()) {
-            SampleReaderPageBackdrop(darkTheme = false)
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .background(MaterialTheme.colorScheme.scrim.copy(alpha = 0.28f)),
-            )
-            Box(
-                modifier = Modifier
-                    .align(Alignment.Center)
-                    .padding(horizontal = 24.dp),
-            ) {
-                EngineQuickSwitcherPanel(
-                    activeEngine = TTSEngineType.GEMINI,
-                    liveGeminiModel = "gemini-3.8-flash-lite-tts",
-                    geminiApiKey = "",
-                    ttsPrefs = TtsPreferences(
-                        localeCode = "en",
-                        speed = 1.0f,
-                        pitch = 1.0f,
-                        ttsEngineType = TTSEngineType.GEMINI,
-                    ),
-                )
-            }
-        }
-    }
+    EnginePopoverPreviewHost(
+        activeEngine = TTSEngineType.GEMINI,
+        engineBadgeLabel = "Lite · Kore",
+        geminiApiKey = "",
+    )
 }
 
 @Preview(showBackground = true, widthDp = 412, heightDp = 915)
 @Composable
 fun EnginePopoverEdgeSmartUiPreview() {
-    PreviewTheme(darkTheme = false) {
-        Box(modifier = Modifier.fillMaxSize()) {
-            SampleReaderPageBackdrop(darkTheme = false)
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .background(MaterialTheme.colorScheme.scrim.copy(alpha = 0.28f)),
-            )
-            Box(
-                modifier = Modifier
-                    .align(Alignment.Center)
-                    .padding(horizontal = 24.dp),
-            ) {
-                EngineQuickSwitcherPanel(
-                    activeEngine = TTSEngineType.EDGE_TTS,
-                    liveGeminiModel = "gemini-3.8-flash-lite-tts",
-                    geminiApiKey = "configured",
-                    ttsPrefs = TtsPreferences(
-                        localeCode = "en",
-                        speed = 1.0f,
-                        pitch = 1.0f,
-                        ttsEngineType = TTSEngineType.EDGE_TTS,
-                        edgeVoice = "en-US-AvaMultilingualNeural",
-                    ),
-                    downloadedVoiceTags = setOf("EDGE_TTS:en-US-AvaMultilingualNeural"),
-                    showDualVoiceToggle = false,
-                )
-            }
-        }
-    }
+    EnginePopoverPreviewHost(
+        activeEngine = TTSEngineType.EDGE_TTS,
+        engineBadgeLabel = "Edge · Ava",
+        geminiApiKey = "configured",
+        downloadedVoiceTags = setOf("EDGE_TTS:en-US-AvaMultilingualNeural"),
+    )
 }
 
 @Composable
@@ -385,7 +459,7 @@ fun AudioControlsSheetPausedDownloadUiPreview() {
             etaSeconds = 35L,
         ),
         isDownloadsPaused = true,
-        playTimes = 30f,
+        playTimes = 0.5f, // 0.5h = 30m
         highlightStyle = TtsHighlightStyle.SOFT_TONAL_PILL,
         playerButtonStyle = PlayerButtonStyle.CLASSIC_CENTERED,
     )

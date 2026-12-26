@@ -15,7 +15,6 @@ import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.togetherWith
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectTapGestures
@@ -69,6 +68,7 @@ import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.KeyboardArrowUp
 import androidx.compose.material.icons.rounded.Language
 import androidx.compose.material.icons.rounded.Memory
+import androidx.compose.material.icons.rounded.OpenInNew
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.RecordVoiceOver
@@ -91,12 +91,13 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.TextField
+import androidx.compose.material3.TextFieldDefaults
 import androidx.compose.material3.ToggleButton
 import androidx.compose.material3.ToggleButtonDefaults
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -124,6 +125,7 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
@@ -135,6 +137,7 @@ import androidx.compose.ui.unit.IntRect
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Popup
 import androidx.compose.ui.window.PopupPositionProvider
 import androidx.compose.ui.window.PopupProperties
@@ -743,8 +746,6 @@ fun TtsPlayerContent(
                         .navigationBarsPadding()
                         .displayCutoutPadding()
                         .padding(
-                            start = 18.dp,
-                            end = 18.dp,
                             top = 4.dp,
                             bottom = (effectiveControlsBottom - navBarBottom).coerceAtLeast(0.dp) + 8.dp,
                         ),
@@ -1431,9 +1432,11 @@ internal fun ExpressiveListenCardContent(
         }
 
         // Reusable centered metadata row: elapsed | permanently visible Engine pill | total
-        val timestampsWithEngineRow: @Composable () -> Unit = {
+        val timestampsWithEngineRow: @Composable (Dp) -> Unit = { startIndent ->
             Row(
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(start = startIndent),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween,
             ) {
@@ -1488,7 +1491,7 @@ internal fun ExpressiveListenCardContent(
             }
         }
 
-        // Faithful Asymmetric (Image 1 Serafina) vs. Classic (Image 2 Pixel Music) layouts
+        // Faithful Asymmetric (Image 1 Serafina 1:1 DP) vs. Classic (Image 2 Pixel Music 1:1 DP)
         AnimatedContent(
             targetState = effectiveStyle,
             transitionSpec = {
@@ -1501,25 +1504,30 @@ internal fun ExpressiveListenCardContent(
             val playInteraction = remember { MutableInteractionSource() }
             val nextInteraction = remember { MutableInteractionSource() }
             val isClassic = style == PlayerButtonStyle.CLASSIC_CENTERED
-            val heroHeight = if (isClassic) buttonHeightDp + 6.dp else buttonHeightDp
-            val playCornerRadius by animateDpAsState(
-                targetValue = if (isPlaying) 20.dp else (heroHeight / 2f),
-                animationSpec = M3Motion.spatialDefault(),
-                label = "listenPlayCornerMorph",
-            )
             val playPressed by playInteraction.collectIsPressedAsState()
             val playScale by animateFloatAsState(
-                targetValue = if (playPressed) 0.94f else 1f,
+                targetValue = if (playPressed) 0.95f else 1f,
                 animationSpec = M3Motion.spatialFast(),
                 label = "listenPlayPressBounce",
             )
 
             if (isClassic) {
-                // Classic (Image 2 Pixel Music): full-width wavy scrubber + timestamp/engine row,
-                // then single ButtonGroup row with prominently LARGER centered Play/Pause hero.
+                // Classic (Image 2 Pixel Music 1:1 DP):
+                // Horizontal padding: 24dp | Gaps: 8dp
+                // Center Squircle: weight(1.22f), height = 76dp, RoundedCornerShape(24dp) playing ↔ CircleShape paused
+                // Flanking pills: weight(0.89f) each, height = 72dp, CircleShape, 26dp icons
+                val classicHeroHeight = 76.dp
+                val classicSkipHeight = 72.dp
+                val classicPlayCorner by animateDpAsState(
+                    targetValue = if (isPlaying) 24.dp else 38.dp,
+                    animationSpec = M3Motion.spatialDefault(),
+                    label = "classicPlaySquircleMorph",
+                )
                 Column(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 24.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
                     Column(
                         modifier = Modifier.fillMaxWidth(),
@@ -1544,12 +1552,12 @@ internal fun ExpressiveListenCardContent(
                             trackHeight = 6.dp,
                             modifier = Modifier.fillMaxWidth(),
                         )
-                        timestampsWithEngineRow()
+                        timestampsWithEngineRow(0.dp)
                     }
 
                     ButtonGroup(
                         overflowIndicator = {},
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
                         modifier = Modifier
                             .fillMaxWidth()
                             .padding(vertical = 2.dp),
@@ -1558,7 +1566,8 @@ internal fun ExpressiveListenCardContent(
                             buttonGroupContent = {
                                 Box(
                                     modifier = Modifier
-                                        .height(heroHeight)
+                                        .weight(0.89f)
+                                        .height(classicHeroHeight)
                                         .animateWidth(prevInteraction),
                                     contentAlignment = Alignment.Center,
                                 ) {
@@ -1566,8 +1575,12 @@ internal fun ExpressiveListenCardContent(
                                         icon = Icons.Rounded.SkipPrevious,
                                         contentDescription = stringResource(R.string.tts_action_prev),
                                         enabled = canSkipPrev,
-                                        size = buttonHeightDp,
+                                        size = classicSkipHeight,
+                                        iconSize = 26.dp,
                                         interactionSource = prevInteraction,
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .height(classicSkipHeight),
                                         onClick = onSkipPrev,
                                     )
                                 }
@@ -1582,20 +1595,20 @@ internal fun ExpressiveListenCardContent(
                                         if (isPlaying) onPause() else if (!showLoadingRing) onPlay()
                                     },
                                     interactionSource = playInteraction,
-                                    shape = RoundedCornerShape(playCornerRadius),
+                                    shape = RoundedCornerShape(classicPlayCorner),
                                     color = MaterialTheme.colorScheme.primary,
                                     contentColor = MaterialTheme.colorScheme.onPrimary,
                                     tonalElevation = 2.dp,
                                     modifier = Modifier
-                                        .weight(1f)
-                                        .height(heroHeight)
+                                        .weight(1.22f)
+                                        .height(classicHeroHeight)
                                         .animateWidth(playInteraction)
                                         .scale(playScale),
                                 ) {
                                     Box(contentAlignment = Alignment.Center) {
                                         if (showLoadingRing) {
                                             ExpressiveLoadingIndicator(
-                                                modifier = Modifier.size(26.dp),
+                                                modifier = Modifier.size(28.dp),
                                                 color = MaterialTheme.colorScheme.onPrimary,
                                                 containerColor = Color.Transparent,
                                             )
@@ -1621,7 +1634,8 @@ internal fun ExpressiveListenCardContent(
                             buttonGroupContent = {
                                 Box(
                                     modifier = Modifier
-                                        .height(heroHeight)
+                                        .weight(0.89f)
+                                        .height(classicHeroHeight)
                                         .animateWidth(nextInteraction),
                                     contentAlignment = Alignment.Center,
                                 ) {
@@ -1629,8 +1643,12 @@ internal fun ExpressiveListenCardContent(
                                         icon = Icons.Rounded.SkipNext,
                                         contentDescription = stringResource(R.string.tts_action_next),
                                         enabled = canSkipNext,
-                                        size = buttonHeightDp,
+                                        size = classicSkipHeight,
+                                        iconSize = 26.dp,
                                         interactionSource = nextInteraction,
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .height(classicSkipHeight),
                                         onClick = onSkipNext,
                                     )
                                 }
@@ -1640,20 +1658,30 @@ internal fun ExpressiveListenCardContent(
                     }
                 }
             } else {
-                // Asymmetric (default — Image 1 Serafina 2-row staggered geometry):
-                // Row 1 = wide Play/Pause hero pill (52-54dp) + 1 matching circular ⏮ on right
-                // Row 2 = matching circular ⏭ on left + wavy scrubber beside it (spring-nudges on press)
+                // Asymmetric (Image 1 Serafina 1:1 DP exact scale):
+                // Horizontal padding: 20dp | Row gap: 12dp
+                // Row 1: Wide Play/Pause pill (weight(1f), 68dp, CircleShape morphing to 22dp on press) + 10dp + 68x68 circle ⏮
+                // Row 2: 68x68 circle ⏭ + 14dp gap (nudges on press) + wavy scrubber (weight(1f))
+                // Timestamps row indented 68 + 14 = 82dp so left timestamp aligns beneath scrubber start.
+                val asymHeight = 68.dp
+                val asymCorner by animateDpAsState(
+                    targetValue = if (playPressed) 22.dp else 34.dp,
+                    animationSpec = M3Motion.spatialFast(),
+                    label = "asymPlayPressCornerMorph",
+                )
                 val nextPressed by nextInteraction.collectIsPressedAsState()
                 val nextNudgeGap by animateDpAsState(
-                    targetValue = if (nextPressed && canSkipNext) 14.dp else 10.dp,
+                    targetValue = if (nextPressed && canSkipNext) 18.dp else 14.dp,
                     animationSpec = M3Motion.spatialFast(),
                     label = "asymmetricNextScrubberNudge",
                 )
                 Column(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 20.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
-                    // Row 1: Wide PLAY/PAUSE pill + single circular Skip Previous button
+                    // Row 1: Wide PLAY/PAUSE hero pill (68dp) + 10dp + 68dp circular Skip Previous
                     ButtonGroup(
                         overflowIndicator = {},
                         horizontalArrangement = Arrangement.spacedBy(10.dp),
@@ -1666,24 +1694,24 @@ internal fun ExpressiveListenCardContent(
                                         if (isPlaying) onPause() else if (!showLoadingRing) onPlay()
                                     },
                                     interactionSource = playInteraction,
-                                    shape = CircleShape,
+                                    shape = RoundedCornerShape(asymCorner),
                                     color = MaterialTheme.colorScheme.primary,
                                     contentColor = MaterialTheme.colorScheme.onPrimary,
                                     tonalElevation = 2.dp,
                                     modifier = Modifier
                                         .weight(1f)
-                                        .height(buttonHeightDp)
+                                        .height(asymHeight)
                                         .animateWidth(playInteraction)
                                         .scale(playScale),
                                 ) {
                                     Row(
-                                        modifier = Modifier.padding(horizontal = 20.dp),
+                                        modifier = Modifier.padding(horizontal = 22.dp),
                                         verticalAlignment = Alignment.CenterVertically,
                                         horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
                                     ) {
                                         if (showLoadingRing) {
                                             ExpressiveLoadingIndicator(
-                                                modifier = Modifier.size(22.dp),
+                                                modifier = Modifier.size(24.dp),
                                                 color = MaterialTheme.colorScheme.onPrimary,
                                                 containerColor = Color.Transparent,
                                             )
@@ -1696,7 +1724,7 @@ internal fun ExpressiveListenCardContent(
                                                     stringResource(R.string.tts_action_play)
                                                 },
                                                 tint = MaterialTheme.colorScheme.onPrimary,
-                                                modifier = Modifier.size(28.dp),
+                                                modifier = Modifier.size(26.dp),
                                             )
                                         }
                                         Text(
@@ -1707,6 +1735,7 @@ internal fun ExpressiveListenCardContent(
                                             },
                                             style = MaterialTheme.typography.titleMedium,
                                             fontWeight = FontWeight.Bold,
+                                            letterSpacing = 0.6.sp,
                                             maxLines = 1,
                                             softWrap = false,
                                         )
@@ -1722,7 +1751,8 @@ internal fun ExpressiveListenCardContent(
                                     icon = Icons.Rounded.SkipPrevious,
                                     contentDescription = stringResource(R.string.tts_action_prev),
                                     enabled = canSkipPrev,
-                                    size = buttonHeightDp,
+                                    size = asymHeight,
+                                    iconSize = 28.dp,
                                     interactionSource = prevInteraction,
                                     modifier = Modifier.animateWidth(prevInteraction),
                                     onClick = onSkipPrev,
@@ -1732,126 +1762,150 @@ internal fun ExpressiveListenCardContent(
                         )
                     }
 
-                    // Row 2: Single circular Skip Next button + wavy scrubber beside it
-                    Row(
+                    // Row 2: 68dp circular Skip Next + 14dp gap + wavy scrubber + aligned timestamps below
+                    Column(
                         modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(nextNudgeGap),
+                        verticalArrangement = Arrangement.spacedBy(2.dp),
                     ) {
-                        CircularTransportButton(
-                            icon = Icons.Rounded.SkipNext,
-                            contentDescription = stringResource(R.string.tts_action_next),
-                            enabled = canSkipNext,
-                            size = buttonHeightDp,
-                            interactionSource = nextInteraction,
-                            onClick = onSkipNext,
-                        )
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(nextNudgeGap),
+                        ) {
+                            CircularTransportButton(
+                                icon = Icons.Rounded.SkipNext,
+                                contentDescription = stringResource(R.string.tts_action_next),
+                                enabled = canSkipNext,
+                                size = asymHeight,
+                                iconSize = 28.dp,
+                                interactionSource = nextInteraction,
+                                onClick = onSkipNext,
+                            )
 
-                        Slider(
-                            value = displayedProgress,
-                            onValueChange = { next ->
-                                isScrubbing = true
-                                scrubProgress = next
-                            },
-                            onValueChangeFinished = {
-                                val committed = scrubProgress
-                                isScrubbing = false
-                                onScrubFinished(committed)
-                            },
-                            enabled = hasChapterSentences,
-                            wavyActiveTrack = true,
-                            animateWave = isPlaying && !showLoadingRing,
-                            bufferedRanges = bufferedRanges,
-                            thumbSize = 20.dp,
-                            trackHeight = 6.dp,
-                            modifier = Modifier.weight(1f),
-                        )
+                            Slider(
+                                value = displayedProgress,
+                                onValueChange = { next ->
+                                    isScrubbing = true
+                                    scrubProgress = next
+                                },
+                                onValueChangeFinished = {
+                                    val committed = scrubProgress
+                                    isScrubbing = false
+                                    onScrubFinished(committed)
+                                },
+                                enabled = hasChapterSentences,
+                                wavyActiveTrack = true,
+                                animateWave = isPlaying && !showLoadingRing,
+                                bufferedRanges = bufferedRanges,
+                                thumbSize = 20.dp,
+                                trackHeight = 6.dp,
+                                modifier = Modifier.weight(1f),
+                            )
+                        }
+
+                        // Left timestamp aligned directly beneath scrubber left edge (68dp + 14dp = 82dp)
+                        timestampsWithEngineRow(82.dp)
                     }
-
-                    timestampsWithEngineRow()
                 }
             }
         }
 
-        // True Pixel Music 3-Tile Inner-Bordered Bottom Dock (Image 2):
-        // Outer rounded capsule (56dp, 4dp padding) holding 3 distinct inner rounded-rect tiles
-        // with concentric corners (innerRadius = outerRadius 24dp - padding 4dp = 20dp).
-        val dockOuterShape = RoundedCornerShape(24.dp)
-        val dockTileShape = RoundedCornerShape(20.dp)
-        val dockOuterBg = MaterialTheme.colorScheme.surfaceContainerHigh
-        val dockTileBg = if (isLightSurface) {
-            MaterialTheme.colorScheme.surfaceContainerLowest
+        // Pixel Music 3-Tile Bottom Dock (1:1 exact narrow sculpted geometry — Image 2):
+        // Centered at fillMaxWidth(0.76f) (max 312dp), 62dp tall outer capsule with 5dp padding
+        // and 3 distinct 52dp inner tiles separated by 4dp gaps.
+        val dockOuterBg = if (isLightSurface) {
+            MaterialTheme.colorScheme.surfaceContainerHigh
         } else {
             MaterialTheme.colorScheme.surfaceContainerHighest
         }
-        val dockTileBorder = BorderStroke(
-            width = 0.75.dp,
-            color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = if (isLightSurface) 0.45f else 0.25f),
+        val dockTileBg = if (isLightSurface) {
+            MaterialTheme.colorScheme.surfaceContainerLowest
+        } else {
+            MaterialTheme.colorScheme.surfaceContainerHigh
+        }
+        val leftTileShape = RoundedCornerShape(
+            topStart = 26.dp,
+            bottomStart = 26.dp,
+            topEnd = 8.dp,
+            bottomEnd = 8.dp,
+        )
+        val centerTileShape = RoundedCornerShape(8.dp)
+        val rightTileShape = RoundedCornerShape(
+            topStart = 8.dp,
+            bottomStart = 8.dp,
+            topEnd = 26.dp,
+            bottomEnd = 26.dp,
         )
 
-        Surface(
-            shape = dockOuterShape,
-            color = dockOuterBg,
-            contentColor = MaterialTheme.colorScheme.onSurface,
+        Box(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(56.dp),
+                .padding(top = 4.dp),
+            contentAlignment = Alignment.Center,
         ) {
-            Row(
+            Surface(
+                shape = CircleShape,
+                color = dockOuterBg,
+                contentColor = MaterialTheme.colorScheme.onSurface,
                 modifier = Modifier
-                    .fillMaxSize()
-                    .padding(4.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    .fillMaxWidth(0.76f)
+                    .widthIn(max = 312.dp)
+                    .height(62.dp),
             ) {
-                GboardSpeedPill(
-                    speed = speed,
-                    onSpeedChange = onSpeedChange,
-                    containerColor = dockTileBg,
-                    contentColor = MaterialTheme.colorScheme.onSurface,
-                    showIcon = false,
-                    shape = dockTileShape,
-                    fillTile = true,
+                Row(
                     modifier = Modifier
-                        .weight(1f)
-                        .fillMaxHeight(),
-                )
-
-                Surface(
-                    onClick = onOpenSettings,
-                    shape = dockTileShape,
-                    color = dockTileBg,
-                    contentColor = MaterialTheme.colorScheme.onSurface,
-                    border = dockTileBorder,
-                    modifier = Modifier
-                        .weight(1f)
-                        .fillMaxHeight(),
+                        .fillMaxSize()
+                        .padding(5.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
                 ) {
-                    Box(contentAlignment = Alignment.Center) {
-                        Icon(
-                            imageVector = Icons.Rounded.Tune,
-                            contentDescription = stringResource(R.string.tts_open_settings),
-                            modifier = Modifier.size(21.dp),
-                        )
+                    GboardSpeedPill(
+                        speed = speed,
+                        onSpeedChange = onSpeedChange,
+                        containerColor = dockTileBg,
+                        contentColor = MaterialTheme.colorScheme.onSurface,
+                        showIcon = false,
+                        shape = leftTileShape,
+                        fillTile = true,
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(52.dp),
+                    )
+
+                    Surface(
+                        onClick = onOpenSettings,
+                        shape = centerTileShape,
+                        color = dockTileBg,
+                        contentColor = MaterialTheme.colorScheme.onSurface,
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(52.dp),
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Icon(
+                                imageVector = Icons.Rounded.Tune,
+                                contentDescription = stringResource(R.string.tts_open_settings),
+                                modifier = Modifier.size(21.dp),
+                            )
+                        }
                     }
-                }
 
-                Surface(
-                    onClick = onEnd,
-                    shape = dockTileShape,
-                    color = dockTileBg,
-                    contentColor = MaterialTheme.colorScheme.onSurface,
-                    border = dockTileBorder,
-                    modifier = Modifier
-                        .weight(1f)
-                        .fillMaxHeight(),
-                ) {
-                    Box(contentAlignment = Alignment.Center) {
-                        Icon(
-                            imageVector = Icons.Rounded.Close,
-                            contentDescription = stringResource(R.string.close),
-                            modifier = Modifier.size(21.dp),
-                        )
+                    Surface(
+                        onClick = onEnd,
+                        shape = rightTileShape,
+                        color = dockTileBg,
+                        contentColor = MaterialTheme.colorScheme.onSurface,
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(52.dp),
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Icon(
+                                imageVector = Icons.Rounded.Close,
+                                contentDescription = stringResource(R.string.close),
+                                modifier = Modifier.size(21.dp),
+                            )
+                        }
                     }
                 }
             }
@@ -2230,7 +2284,7 @@ private fun EngineQuickSwitcherPopover(
     if (!expanded) return
     val density = LocalDensity.current
     val provider = remember(density) {
-        val gapPx = with(density) { 8.dp.roundToPx() }
+        val gapPx = with(density) { 6.dp.roundToPx() }
         object : PopupPositionProvider {
             override fun calculatePosition(
                 anchorBounds: IntRect,
@@ -2299,6 +2353,7 @@ internal fun EngineQuickSwitcherPanel(
     modifier: Modifier = Modifier,
 ) {
     val context = LocalContext.current
+    val uriHandler = LocalUriHandler.current
     var showAllVoices by remember(activeEngine) { mutableStateOf(initialAllVoicesExpanded) }
     var apiKeyDraft by remember { mutableStateOf("") }
 
@@ -2320,17 +2375,13 @@ internal fun EngineQuickSwitcherPanel(
         contentColor = MaterialTheme.colorScheme.onSurface,
         tonalElevation = 6.dp,
         shadowElevation = 10.dp,
-        border = BorderStroke(
-            width = 0.75.dp,
-            color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f),
-        ),
-        modifier = modifier.widthIn(min = 276.dp, max = 324.dp),
+        modifier = modifier.widthIn(min = 284.dp, max = 332.dp),
     ) {
         Column(
             modifier = Modifier.padding(8.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            // Card 1: Engines with clear leading icons (Memory instead of misleading OfflinePin)
+            // Card 1: Engines (tight 46dp rows, Memory icon for Offline Voices)
             Surface(
                 shape = innerCardShape,
                 color = innerCardColor,
@@ -2364,7 +2415,8 @@ internal fun EngineQuickSwitcherPanel(
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .padding(horizontal = 12.dp, vertical = 8.dp),
+                                    .height(46.dp)
+                                    .padding(horizontal = 12.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.SpaceBetween,
                             ) {
@@ -2380,7 +2432,7 @@ internal fun EngineQuickSwitcherPanel(
                                     Text(
                                         text = label,
                                         style = MaterialTheme.typography.labelLarge,
-                                        fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                                        fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
                                     )
                                 }
                                 if (selected) {
@@ -2407,35 +2459,69 @@ internal fun EngineQuickSwitcherPanel(
                         verticalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
                         Row(
+                            modifier = Modifier.fillMaxWidth(),
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
                         ) {
-                            Surface(
-                                shape = CircleShape,
-                                color = MaterialTheme.colorScheme.primaryContainer,
-                                contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
-                                modifier = Modifier.size(28.dp),
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
                             ) {
-                                Box(contentAlignment = Alignment.Center) {
+                                Surface(
+                                    shape = CircleShape,
+                                    color = MaterialTheme.colorScheme.primaryContainer,
+                                    contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
+                                    modifier = Modifier.size(28.dp),
+                                ) {
+                                    Box(contentAlignment = Alignment.Center) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.Key,
+                                            contentDescription = null,
+                                            modifier = Modifier.size(16.dp),
+                                        )
+                                    }
+                                }
+                                Text(
+                                    text = "Add Gemini Key",
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontWeight = FontWeight.Bold,
+                                    letterSpacing = (-0.2).sp,
+                                )
+                            }
+
+                            Surface(
+                                onClick = {
+                                    runCatching { uriHandler.openUri("https://aistudio.google.com/apikey") }
+                                },
+                                shape = CircleShape,
+                                color = MaterialTheme.colorScheme.secondaryContainer,
+                                contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(3.dp),
+                                ) {
+                                    Text(
+                                        text = "Get free key",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        fontWeight = FontWeight.SemiBold,
+                                        maxLines = 1,
+                                    )
                                     Icon(
-                                        imageVector = Icons.Rounded.Key,
+                                        imageVector = Icons.Rounded.OpenInNew,
                                         contentDescription = null,
-                                        modifier = Modifier.size(16.dp),
+                                        modifier = Modifier.size(12.dp),
                                     )
                                 }
                             }
-                            Text(
-                                text = "Add Gemini API Key",
-                                style = MaterialTheme.typography.labelLarge,
-                                fontWeight = FontWeight.SemiBold,
-                            )
                         }
                         Text(
                             text = "Paste a free Google AI Studio key to unlock expressive Gemini studio voices.",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
-                        OutlinedTextField(
+                        TextField(
                             value = apiKeyDraft,
                             onValueChange = { apiKeyDraft = it.trim() },
                             placeholder = {
@@ -2461,7 +2547,16 @@ internal fun EngineQuickSwitcherPanel(
                                     )
                                 }
                             },
-                            shape = RoundedCornerShape(12.dp),
+                            shape = RoundedCornerShape(16.dp),
+                            colors = TextFieldDefaults.colors(
+                                focusedContainerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+                                unfocusedContainerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+                                disabledContainerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+                                focusedIndicatorColor = Color.Transparent,
+                                unfocusedIndicatorColor = Color.Transparent,
+                                disabledIndicatorColor = Color.Transparent,
+                                errorIndicatorColor = Color.Transparent,
+                            ),
                             modifier = Modifier.fillMaxWidth(),
                         )
                         Button(
@@ -3042,13 +3137,14 @@ private fun CircularTransportButton(
     contentDescription: String,
     enabled: Boolean,
     size: Dp,
+    iconSize: Dp = if (size >= 44.dp) 24.dp else 20.dp,
     modifier: Modifier = Modifier,
     interactionSource: MutableInteractionSource = remember { MutableInteractionSource() },
     onClick: () -> Unit,
 ) {
     val pressed by interactionSource.collectIsPressedAsState()
     val scale by animateFloatAsState(
-        targetValue = if (pressed && enabled) 0.88f else 1f,
+        targetValue = if (pressed && enabled) 0.90f else 1f,
         animationSpec = M3Motion.spatialFast(),
         label = "transportPressBounce",
     )
@@ -3075,7 +3171,7 @@ private fun CircularTransportButton(
             Icon(
                 imageVector = icon,
                 contentDescription = contentDescription,
-                modifier = Modifier.size(if (size >= 44.dp) 24.dp else 20.dp),
+                modifier = Modifier.size(iconSize),
             )
         }
     }
@@ -3120,6 +3216,24 @@ private fun ListenUtilityPill(
     }
 }
 
+private fun formatSleepTimerLabel(playTimes: Float, unsetLabel: String): String {
+    if (playTimes <= 0.01f) return unsetLabel
+    // playTimes is stored in hours (0.0f..2.0f); defensively format values > 2.5f as raw minutes
+    val totalMinutes = if (playTimes > TtsNavigator.TTS_PLAY_MAX_TIMES + 0.5f) {
+        round(playTimes).toInt()
+    } else {
+        round(playTimes * 60f).toInt()
+    }
+    if (totalMinutes <= 0) return unsetLabel
+    val hours = totalMinutes / 60
+    val mins = totalMinutes % 60
+    return when {
+        hours > 0 && mins > 0 -> "${hours}h ${mins}m"
+        hours > 0 -> "${hours}h"
+        else -> "${mins}m"
+    }
+}
+
 @OptIn(
     ExperimentalMaterial3Api::class,
     ExperimentalMaterial3ExpressiveApi::class,
@@ -3151,13 +3265,14 @@ internal fun TtsSettingsCardContent(
     onBack: () -> Unit = {},
 ) {
     val bentoCardColor = MaterialTheme.colorScheme.surfaceContainerLowest
-    val bentoCardShape = RoundedCornerShape(18.dp)
+    val bentoCardShape = RoundedCornerShape(20.dp)
+    val unsetLabel = stringResource(R.string.tts_time_unlimit)
 
     Column(
         modifier = Modifier.fillMaxWidth(),
         verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
-        // Header row: Audio Controls + live stateful Download Chapter pill
+        // Header row: expressive tight-tracked Audio Controls title + stateful Download Chapter pill
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -3167,8 +3282,9 @@ internal fun TtsSettingsCardContent(
         ) {
             Text(
                 text = stringResource(R.string.tts_settings_title),
-                style = MaterialTheme.typography.titleMedium,
+                style = MaterialTheme.typography.titleLarge,
                 fontWeight = FontWeight.Bold,
+                letterSpacing = (-0.3).sp,
                 color = MaterialTheme.colorScheme.onSurface,
             )
 
@@ -3212,15 +3328,16 @@ internal fun TtsSettingsCardContent(
                         ) {
                             Text(
                                 text = stringResource(R.string.tts_sync_offset_title),
-                                style = MaterialTheme.typography.labelMedium,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                fontWeight = FontWeight.Medium,
+                                style = MaterialTheme.typography.titleSmall,
+                                color = MaterialTheme.colorScheme.onSurface,
+                                fontWeight = FontWeight.Bold,
+                                letterSpacing = (-0.25).sp,
                             )
                             Text(
                                 text = offsetLabel,
-                                style = MaterialTheme.typography.labelMedium,
+                                style = MaterialTheme.typography.labelLarge,
                                 color = MaterialTheme.colorScheme.primary,
-                                fontWeight = FontWeight.SemiBold,
+                                fontWeight = FontWeight.Bold,
                             )
                         }
                         Slider(
@@ -3235,7 +3352,8 @@ internal fun TtsSettingsCardContent(
                         )
                     }
 
-                    // Sleep Timer slider (chunky M3 1.5.0 track, 0f suppressed cleanly)
+                    // Sleep Timer slider (chunky M3 1.5.0 track, rounded minute formatting e.g. 30m)
+                    val timerLabel = formatSleepTimerLabel(playTimes, unsetLabel)
                     Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                         Row(
                             modifier = Modifier.fillMaxWidth(),
@@ -3244,19 +3362,24 @@ internal fun TtsSettingsCardContent(
                         ) {
                             Text(
                                 text = "Sleep Timer",
-                                style = MaterialTheme.typography.labelMedium,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                fontWeight = FontWeight.Medium,
+                                style = MaterialTheme.typography.titleSmall,
+                                color = MaterialTheme.colorScheme.onSurface,
+                                fontWeight = FontWeight.Bold,
+                                letterSpacing = (-0.25).sp,
                             )
                             Text(
-                                text = if (playTimes > 0) playTimes.fmtToTime() else stringResource(R.string.tts_time_unlimit),
-                                style = MaterialTheme.typography.labelMedium,
-                                color = if (playTimes > 0) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
-                                fontWeight = FontWeight.SemiBold,
+                                text = timerLabel,
+                                style = MaterialTheme.typography.labelLarge,
+                                color = if (playTimes > 0.01f) {
+                                    MaterialTheme.colorScheme.primary
+                                } else {
+                                    MaterialTheme.colorScheme.onSurfaceVariant
+                                },
+                                fontWeight = FontWeight.Bold,
                             )
                         }
                         Slider(
-                            value = playTimes,
+                            value = playTimes.coerceIn(TtsNavigator.TTS_PLAY_MIN_TIMES, TtsNavigator.TTS_PLAY_MAX_TIMES),
                             onValueChange = onPlayTimeChange,
                             valueRange = TtsNavigator.TTS_PLAY_MIN_TIMES..TtsNavigator.TTS_PLAY_MAX_TIMES,
                             steps = 7,
@@ -3266,7 +3389,7 @@ internal fun TtsSettingsCardContent(
                         )
                     }
 
-                    // Auto-Scroll with Narration toggle (Auto-Minimize on Fixed Pages moved out of quick sheet)
+                    // Auto-Scroll with Narration toggle (concise 1-line subtitle, zero ellipsis)
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         verticalAlignment = Alignment.CenterVertically,
@@ -3275,9 +3398,10 @@ internal fun TtsSettingsCardContent(
                         Column(modifier = Modifier.weight(1f)) {
                             Text(
                                 text = stringResource(R.string.tts_auto_scroll_title),
-                                style = MaterialTheme.typography.labelLarge,
+                                style = MaterialTheme.typography.titleSmall,
                                 color = MaterialTheme.colorScheme.onSurface,
-                                fontWeight = FontWeight.Medium,
+                                fontWeight = FontWeight.Bold,
+                                letterSpacing = (-0.25).sp,
                             )
                             Text(
                                 text = stringResource(R.string.tts_auto_scroll_desc),
@@ -3303,65 +3427,67 @@ internal fun TtsSettingsCardContent(
                 }
             }
 
-            // Bento Card 2: Visual 2x2 Highlight Style grid (zero orphan chip, mini 2-line preview each)
+            // Bento Card 2: Single Live Real-Text Preview Stage + 2x2 Borderless Tonal Selector Chips
             Surface(
                 shape = bentoCardShape,
                 color = bentoCardColor,
                 modifier = Modifier.fillMaxWidth(),
             ) {
+                val activeHighlight = ttsPrefs?.highlightStyle ?: TtsHighlightStyle.EXPRESSIVE_TYPE
                 Column(
                     modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
                     Text(
                         text = stringResource(R.string.tts_highlight_style_label),
-                        style = MaterialTheme.typography.labelMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        fontWeight = FontWeight.Medium,
+                        style = MaterialTheme.typography.titleSmall,
+                        color = MaterialTheme.colorScheme.onSurface,
+                        fontWeight = FontWeight.Bold,
+                        letterSpacing = (-0.25).sp,
                     )
-                    val activeHighlight = ttsPrefs?.highlightStyle ?: TtsHighlightStyle.EXPRESSIVE_TYPE
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        HighlightStylePreviewCard(
-                            style = TtsHighlightStyle.EXPRESSIVE_TYPE,
-                            label = stringResource(R.string.tts_highlight_expressive_type),
-                            selected = activeHighlight == TtsHighlightStyle.EXPRESSIVE_TYPE,
-                            onClick = { onHighlightStyleChange(TtsHighlightStyle.EXPRESSIVE_TYPE) },
-                            modifier = Modifier.weight(1f),
-                        )
-                        HighlightStylePreviewCard(
-                            style = TtsHighlightStyle.FOCUS_DIMMING,
-                            label = stringResource(R.string.tts_highlight_focus_dimming),
-                            selected = activeHighlight == TtsHighlightStyle.FOCUS_DIMMING,
-                            onClick = { onHighlightStyleChange(TtsHighlightStyle.FOCUS_DIMMING) },
-                            modifier = Modifier.weight(1f),
-                        )
-                    }
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        HighlightStylePreviewCard(
-                            style = TtsHighlightStyle.SOFT_TONAL_PILL,
-                            label = stringResource(R.string.tts_highlight_soft_pill),
-                            selected = activeHighlight == TtsHighlightStyle.SOFT_TONAL_PILL,
-                            onClick = { onHighlightStyleChange(TtsHighlightStyle.SOFT_TONAL_PILL) },
-                            modifier = Modifier.weight(1f),
-                        )
-                        HighlightStylePreviewCard(
-                            style = TtsHighlightStyle.LEFT_ACCENT_BAR,
-                            label = stringResource(R.string.tts_highlight_left_bar),
-                            selected = activeHighlight == TtsHighlightStyle.LEFT_ACCENT_BAR,
-                            onClick = { onHighlightStyleChange(TtsHighlightStyle.LEFT_ACCENT_BAR) },
-                            modifier = Modifier.weight(1f),
-                        )
+
+                    LiveHighlightTextPreviewStage(style = activeHighlight)
+
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            HighlightStyleChip(
+                                label = stringResource(R.string.tts_highlight_expressive_type),
+                                selected = activeHighlight == TtsHighlightStyle.EXPRESSIVE_TYPE,
+                                onClick = { onHighlightStyleChange(TtsHighlightStyle.EXPRESSIVE_TYPE) },
+                                modifier = Modifier.weight(1f),
+                            )
+                            HighlightStyleChip(
+                                label = stringResource(R.string.tts_highlight_focus_dimming),
+                                selected = activeHighlight == TtsHighlightStyle.FOCUS_DIMMING,
+                                onClick = { onHighlightStyleChange(TtsHighlightStyle.FOCUS_DIMMING) },
+                                modifier = Modifier.weight(1f),
+                            )
+                        }
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            HighlightStyleChip(
+                                label = stringResource(R.string.tts_highlight_soft_pill),
+                                selected = activeHighlight == TtsHighlightStyle.SOFT_TONAL_PILL,
+                                onClick = { onHighlightStyleChange(TtsHighlightStyle.SOFT_TONAL_PILL) },
+                                modifier = Modifier.weight(1f),
+                            )
+                            HighlightStyleChip(
+                                label = stringResource(R.string.tts_highlight_left_bar),
+                                selected = activeHighlight == TtsHighlightStyle.LEFT_ACCENT_BAR,
+                                onClick = { onHighlightStyleChange(TtsHighlightStyle.LEFT_ACCENT_BAR) },
+                                modifier = Modifier.weight(1f),
+                            )
+                        }
                     }
                 }
             }
 
-            // Bento Card 3: Player Layout — native M3 1.5.0 Connected ToggleButton group w/ schematic icons
+            // Bento Card 3: Clean Text-Only M3 1.5.0 Connected ToggleButton Player Layout
             Surface(
                 shape = bentoCardShape,
                 color = bentoCardColor,
@@ -3373,9 +3499,10 @@ internal fun TtsSettingsCardContent(
                 ) {
                     Text(
                         text = stringResource(R.string.tts_player_layout_label),
-                        style = MaterialTheme.typography.labelMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        fontWeight = FontWeight.Medium,
+                        style = MaterialTheme.typography.titleSmall,
+                        color = MaterialTheme.colorScheme.onSurface,
+                        fontWeight = FontWeight.Bold,
+                        letterSpacing = (-0.25).sp,
                     )
                     val activeLayout = ttsPrefs?.playerButtonStyle ?: PlayerButtonStyle.EXPRESSIVE_ASYMMETRIC
                     val layoutEntries = listOf(
@@ -3407,20 +3534,20 @@ internal fun TtsSettingsCardContent(
                             ) {
                                 Row(
                                     verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(7.dp, Alignment.CenterHorizontally),
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterHorizontally),
                                 ) {
-                                    PlayerLayoutSchematicIcon(
-                                        isClassic = layoutStyle == PlayerButtonStyle.CLASSIC_CENTERED,
-                                        tint = if (selected) {
-                                            MaterialTheme.colorScheme.onPrimary
-                                        } else {
-                                            MaterialTheme.colorScheme.onSurfaceVariant
-                                        },
-                                    )
+                                    if (selected) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.Check,
+                                            contentDescription = null,
+                                            modifier = Modifier.size(16.dp),
+                                        )
+                                    }
                                     Text(
                                         text = label,
-                                        style = MaterialTheme.typography.labelMedium,
-                                        fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                                        style = MaterialTheme.typography.labelLarge,
+                                        fontWeight = if (selected) FontWeight.Bold else FontWeight.SemiBold,
+                                        letterSpacing = (-0.15).sp,
                                         maxLines = 1,
                                         softWrap = false,
                                     )
@@ -3457,8 +3584,9 @@ internal fun TtsSettingsCardContent(
                         )
                         Text(
                             text = stringResource(R.string.tts_all_audio_settings),
-                            style = MaterialTheme.typography.labelLarge,
-                            fontWeight = FontWeight.Medium,
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.Bold,
+                            letterSpacing = (-0.2).sp,
                         )
                     }
                     Icon(
@@ -3474,174 +3602,138 @@ internal fun TtsSettingsCardContent(
 }
 
 @Composable
-private fun HighlightStylePreviewCard(
+private fun LiveHighlightTextPreviewStage(
     style: TtsHighlightStyle,
-    label: String,
-    selected: Boolean,
-    onClick: () -> Unit,
-    modifier: Modifier = Modifier,
 ) {
-    val bgColor = if (selected) {
-        MaterialTheme.colorScheme.primaryContainer
-    } else {
-        MaterialTheme.colorScheme.surfaceContainerHigh
-    }
-    val fgColor = if (selected) {
-        MaterialTheme.colorScheme.onPrimaryContainer
-    } else {
-        MaterialTheme.colorScheme.onSurface
-    }
-    val borderColor = if (selected) {
-        MaterialTheme.colorScheme.primary
-    } else {
-        Color.Transparent
-    }
-    val activePreviewColor = if (selected) {
-        MaterialTheme.colorScheme.primary
-    } else {
-        MaterialTheme.colorScheme.onSurface
-    }
-    val mutedPreviewColor = if (selected) {
-        MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.36f)
-    } else {
-        MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.38f)
+    val stageBgStart = MaterialTheme.colorScheme.surfaceContainerHigh
+    val stageBgEnd = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.28f)
+    val stageBrush = remember(stageBgStart, stageBgEnd) {
+        Brush.linearGradient(listOf(stageBgStart, stageBgEnd))
     }
 
-    Surface(
-        onClick = onClick,
-        shape = RoundedCornerShape(14.dp),
-        color = bgColor,
-        contentColor = fgColor,
-        border = if (selected) BorderStroke(1.5.dp, borderColor) else null,
-        modifier = modifier,
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .background(brush = stageBrush, shape = RoundedCornerShape(20.dp))
+            .padding(14.dp),
     ) {
-        Column(
-            modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
-            verticalArrangement = Arrangement.spacedBy(6.dp),
-        ) {
-            // Mini 2-line visual text preview
-            Surface(
-                shape = RoundedCornerShape(8.dp),
-                color = MaterialTheme.colorScheme.surfaceContainerLowest.copy(alpha = if (selected) 0.72f else 0.9f),
-                modifier = Modifier.fillMaxWidth(),
-            ) {
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 8.dp, vertical = 6.dp),
-                ) {
-                    when (style) {
-                        TtsHighlightStyle.EXPRESSIVE_TYPE -> {
-                            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                                Box(
-                                    modifier = Modifier
-                                        .fillMaxWidth(0.84f)
-                                        .height(6.dp)
-                                        .background(activePreviewColor, CircleShape),
-                                )
-                                Box(
-                                    modifier = Modifier
-                                        .fillMaxWidth(0.62f)
-                                        .height(3.5.dp)
-                                        .background(mutedPreviewColor, CircleShape),
-                                )
-                            }
-                        }
-                        TtsHighlightStyle.FOCUS_DIMMING -> {
-                            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                                Box(
-                                    modifier = Modifier
-                                        .fillMaxWidth(0.88f)
-                                        .height(4.dp)
-                                        .background(MaterialTheme.colorScheme.onSurface, CircleShape),
-                                )
-                                Box(
-                                    modifier = Modifier
-                                        .fillMaxWidth(0.70f)
-                                        .height(4.dp)
-                                        .background(MaterialTheme.colorScheme.onSurface.copy(alpha = 0.22f), CircleShape),
-                                )
-                            }
-                        }
-                        TtsHighlightStyle.SOFT_TONAL_PILL -> {
-                            Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                                Box(
-                                    modifier = Modifier
-                                        .fillMaxWidth(0.90f)
-                                        .background(
-                                            color = MaterialTheme.colorScheme.primary.copy(alpha = 0.22f),
-                                            shape = RoundedCornerShape(4.dp),
-                                        )
-                                        .padding(horizontal = 3.dp, vertical = 2.dp),
-                                ) {
-                                    Box(
-                                        modifier = Modifier
-                                            .fillMaxWidth(0.85f)
-                                            .height(4.dp)
-                                            .background(activePreviewColor, CircleShape),
-                                    )
-                                }
-                                Box(
-                                    modifier = Modifier
-                                        .padding(start = 3.dp)
-                                        .fillMaxWidth(0.60f)
-                                        .height(3.5.dp)
-                                        .background(mutedPreviewColor, CircleShape),
-                                )
-                            }
-                        }
-                        TtsHighlightStyle.LEFT_ACCENT_BAR -> {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(5.dp),
-                            ) {
-                                Box(
-                                    modifier = Modifier
-                                        .size(width = 3.dp, height = 14.dp)
-                                        .background(activePreviewColor, CircleShape),
-                                )
-                                Column(
-                                    modifier = Modifier.weight(1f),
-                                    verticalArrangement = Arrangement.spacedBy(4.dp),
-                                ) {
-                                    Box(
-                                        modifier = Modifier
-                                            .fillMaxWidth(0.86f)
-                                            .height(4.dp)
-                                            .background(activePreviewColor, CircleShape),
-                                    )
-                                    Box(
-                                        modifier = Modifier
-                                            .fillMaxWidth(0.58f)
-                                            .height(3.5.dp)
-                                            .background(mutedPreviewColor, CircleShape),
-                                    )
-                                }
-                            }
-                        }
+        AnimatedContent(
+            targetState = style,
+            transitionSpec = {
+                fadeIn(tween(180)) togetherWith fadeOut(tween(140))
+            },
+            label = "liveHighlightStage",
+        ) { activeStyle ->
+            val primaryColor = MaterialTheme.colorScheme.primary
+            val onSurface = MaterialTheme.colorScheme.onSurface
+            val onSurfaceVariant = MaterialTheme.colorScheme.onSurfaceVariant
+            val line1 = "\"We leave before dawn,\" Vikram said quietly."
+            val line2 = "The ferry will not wait if the river rises again."
+
+            when (activeStyle) {
+                TtsHighlightStyle.EXPRESSIVE_TYPE -> {
+                    Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                        Text(
+                            text = line1,
+                            fontSize = 15.sp,
+                            lineHeight = 20.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = primaryColor,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        Text(
+                            text = line2,
+                            fontSize = 13.5.sp,
+                            lineHeight = 19.sp,
+                            color = onSurfaceVariant.copy(alpha = 0.65f),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
                     }
                 }
-            }
-
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween,
-            ) {
-                Text(
-                    text = label,
-                    style = MaterialTheme.typography.labelSmall,
-                    fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-                if (selected) {
-                    Icon(
-                        imageVector = Icons.Rounded.CheckCircle,
-                        contentDescription = null,
-                        tint = MaterialTheme.colorScheme.primary,
-                        modifier = Modifier.size(14.dp),
-                    )
+                TtsHighlightStyle.FOCUS_DIMMING -> {
+                    Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                        Text(
+                            text = line1,
+                            fontSize = 14.sp,
+                            lineHeight = 20.sp,
+                            fontWeight = FontWeight.Medium,
+                            color = onSurface,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        Text(
+                            text = line2,
+                            fontSize = 14.sp,
+                            lineHeight = 20.sp,
+                            color = onSurface.copy(alpha = 0.28f),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                }
+                TtsHighlightStyle.SOFT_TONAL_PILL -> {
+                    Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                        Surface(
+                            shape = RoundedCornerShape(10.dp),
+                            color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.85f),
+                            contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
+                        ) {
+                            Text(
+                                text = line1,
+                                fontSize = 13.5.sp,
+                                lineHeight = 19.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+                            )
+                        }
+                        Text(
+                            text = line2,
+                            fontSize = 13.5.sp,
+                            lineHeight = 19.sp,
+                            color = onSurfaceVariant.copy(alpha = 0.62f),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.padding(horizontal = 8.dp),
+                        )
+                    }
+                }
+                TtsHighlightStyle.LEFT_ACCENT_BAR -> {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(width = 3.5.dp, height = 22.dp)
+                                .background(primaryColor, CircleShape),
+                        )
+                        Column(
+                            modifier = Modifier.weight(1f),
+                            verticalArrangement = Arrangement.spacedBy(5.dp),
+                        ) {
+                            Text(
+                                text = line1,
+                                fontSize = 14.sp,
+                                lineHeight = 20.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = onSurface,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            Text(
+                                text = line2,
+                                fontSize = 13.5.sp,
+                                lineHeight = 19.sp,
+                                color = onSurfaceVariant.copy(alpha = 0.60f),
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                    }
                 }
             }
         }
@@ -3649,37 +3741,49 @@ private fun HighlightStylePreviewCard(
 }
 
 @Composable
-private fun PlayerLayoutSchematicIcon(
-    isClassic: Boolean,
-    tint: Color,
+private fun HighlightStyleChip(
+    label: String,
+    selected: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
 ) {
-    if (isClassic) {
-        // [○] [▬] [○]
+    Surface(
+        onClick = onClick,
+        shape = RoundedCornerShape(14.dp),
+        color = if (selected) {
+            MaterialTheme.colorScheme.primaryContainer
+        } else {
+            MaterialTheme.colorScheme.surfaceContainerHigh
+        },
+        contentColor = if (selected) {
+            MaterialTheme.colorScheme.onPrimaryContainer
+        } else {
+            MaterialTheme.colorScheme.onSurfaceVariant
+        },
+        modifier = modifier.height(42.dp),
+    ) {
         Row(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(horizontal = 12.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(2.dp),
+            horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterHorizontally),
         ) {
-            Box(modifier = Modifier.size(5.dp).background(tint.copy(alpha = 0.72f), CircleShape))
-            Box(modifier = Modifier.size(width = 11.dp, height = 7.dp).background(tint, RoundedCornerShape(2.5.dp)))
-            Box(modifier = Modifier.size(5.dp).background(tint.copy(alpha = 0.72f), CircleShape))
-        }
-    } else {
-        // Row 1: [▬] [○], Row 2: [○] [──]
-        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(2.dp),
-            ) {
-                Box(modifier = Modifier.size(width = 14.dp, height = 5.dp).background(tint, CircleShape))
-                Box(modifier = Modifier.size(5.dp).background(tint.copy(alpha = 0.72f), CircleShape))
+            if (selected) {
+                Icon(
+                    imageVector = Icons.Rounded.Check,
+                    contentDescription = null,
+                    modifier = Modifier.size(16.dp),
+                )
             }
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(2.dp),
-            ) {
-                Box(modifier = Modifier.size(5.dp).background(tint.copy(alpha = 0.72f), CircleShape))
-                Box(modifier = Modifier.size(width = 14.dp, height = 2.5.dp).background(tint, CircleShape))
-            }
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelLarge,
+                fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                letterSpacing = (-0.15).sp,
+                maxLines = 1,
+                softWrap = false,
+            )
         }
     }
 }
