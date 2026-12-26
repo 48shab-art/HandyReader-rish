@@ -190,6 +190,12 @@ class CloudTtsAudioEngine(
     private var edgeFallbackChunksRemaining: Int = 0
 
     @Volatile
+    private var edgeFallbackSessionLocked: Boolean = false
+
+    @Volatile
+    private var lastActiveUsedEngine: TTSEngineType? = null
+
+    @Volatile
     private var lazyPrefetchedForChunk: Int = -1
 
     private data class SeekTarget(
@@ -235,6 +241,8 @@ class CloudTtsAudioEngine(
             clearPrefetchCache()
             observedChunkDurationsMs.clear()
             edgeFallbackChunksRemaining = 0
+            edgeFallbackSessionLocked = false
+            lastActiveUsedEngine = null
             geminiCooldownUntilMs = 0L
             consecutive429Count = 0
             lazyPrefetchedForChunk = -1
@@ -466,6 +474,8 @@ class CloudTtsAudioEngine(
         currentChunkPositionMs = 0L
         pendingResumeOffsetMs = 0L
         edgeFallbackChunksRemaining = 0
+        edgeFallbackSessionLocked = false
+        lastActiveUsedEngine = null
         scope.launch(exceptionHandler) {
             playbackMutex.withLock {
                 runCatching { prevJob?.cancelAndJoin() }
@@ -912,6 +922,16 @@ class CloudTtsAudioEngine(
             }
 
             if (!scope.isActive || !isPlayingFlag || playbackGenerationId.get() != genId) return
+
+            val prevEngine = lastActiveUsedEngine
+            val engineTransitioned = prevEngine != null && prevEngine != synthesized.usedEngine
+            lastActiveUsedEngine = synthesized.usedEngine
+            if (engineTransitioned) {
+                observedChunkDurationsMs.clear()
+                if (pendingSeekTarget == null) {
+                    pendingResumeOffsetMs = 0L
+                }
+            }
 
             listener?.onActiveEngineChanged(synthesized.usedEngine)
             if (synthesized.usedEngine == TTSEngineType.GEMINI && synthesized.usedModel.isNotBlank()) {
@@ -1384,12 +1404,15 @@ class CloudTtsAudioEngine(
     ): SynthesizedChunk {
         val chapterIndex = chunk.locator.chapterIndex
 
-        // AUTO_SWITCH_EDGE active window (1-2 chunks before auto-recovery to Gemini)
+        // AUTO_SWITCH_EDGE active window (session-locked after daily quota, or 1 chunk on transient 429/network)
         if (config.fallbackPolicy == TtsFallbackPolicy.AUTO_SWITCH_EDGE &&
-            edgeFallbackChunksRemaining > 0 &&
-            !isPrefetch
+            !isPrefetch &&
+            (edgeFallbackSessionLocked || edgeFallbackChunksRemaining > 0)
         ) {
-            edgeFallbackChunksRemaining = (edgeFallbackChunksRemaining - 1).coerceAtLeast(0)
+            if (!edgeFallbackSessionLocked) {
+                edgeFallbackChunksRemaining = (edgeFallbackChunksRemaining - 1).coerceAtLeast(0)
+            }
+            listener?.onActiveEngineChanged(TTSEngineType.EDGE_TTS)
             return synthesizeEdgeAndCache(chunk, config)
         }
 
@@ -1530,9 +1553,13 @@ class CloudTtsAudioEngine(
                         e.isNetworkIssue &&
                         !isPrefetch
                     ) {
-                        edgeFallbackChunksRemaining = 1
-                        listener?.onNonBlockingNotice("Gemini unreachable — continuing on Edge")
-                        return synthesizeEdgeAndCache(chunk, config)
+                        return fallbackToEdge(
+                            chunk = chunk,
+                            config = config,
+                            reason = "network_error",
+                            lockSession = false,
+                            notice = "Gemini unreachable — continuing on Edge",
+                        )
                     }
                     throw e
                 }
@@ -1540,9 +1567,13 @@ class CloudTtsAudioEngine(
                 if (e.isDailyQuotaExhausted) {
                     listener?.onDailyLimitReached(true)
                     if (config.fallbackPolicy == TtsFallbackPolicy.AUTO_SWITCH_EDGE && !isPrefetch) {
-                        edgeFallbackChunksRemaining = 1
-                        listener?.onNonBlockingNotice("Daily Gemini limit reached (resets 1:30 PM IST) — continuing on Edge.")
-                        return synthesizeEdgeAndCache(chunk, config)
+                        return fallbackToEdge(
+                            chunk = chunk,
+                            config = config,
+                            reason = "daily_quota",
+                            lockSession = true,
+                            notice = "Daily Gemini limit reached (resets 1:30 PM IST) — continuing on Edge.",
+                        )
                     }
                     listener?.onNonBlockingNotice(GeminiTtsClient.DAILY_LIMIT_NOTICE)
                     throw e
@@ -1567,9 +1598,13 @@ class CloudTtsAudioEngine(
                         if (isPrefetch) {
                             throw e
                         }
-                        edgeFallbackChunksRemaining = 1
-                        listener?.onNonBlockingNotice("Gemini is resting — continuing on Edge meanwhile")
-                        return synthesizeEdgeAndCache(chunk, config)
+                        return fallbackToEdge(
+                            chunk = chunk,
+                            config = config,
+                            reason = "rate_limit_429",
+                            lockSession = false,
+                            notice = "Gemini is resting — continuing on Edge meanwhile",
+                        )
                     }
                     TtsFallbackPolicy.OFFLINE_SYSTEM_ONLY -> throw e
                 }
@@ -1580,14 +1615,46 @@ class CloudTtsAudioEngine(
                     cause = t,
                 )
                 if (config.fallbackPolicy == TtsFallbackPolicy.AUTO_SWITCH_EDGE && !isPrefetch) {
-                    edgeFallbackChunksRemaining = 1
-                    listener?.onNonBlockingNotice("Gemini unreachable — continuing on Edge")
-                    return synthesizeEdgeAndCache(chunk, config)
+                    return fallbackToEdge(
+                        chunk = chunk,
+                        config = config,
+                        reason = "exception:${t::class.java.simpleName}",
+                        lockSession = false,
+                        notice = "Gemini unreachable — continuing on Edge",
+                    )
                 }
                 throw wrapped
             }
         }
         throw lastError ?: TtsSynthesisException("Gemini synthesis failed.")
+    }
+
+    private suspend fun fallbackToEdge(
+        chunk: SpeakChunk,
+        config: Config,
+        reason: String,
+        lockSession: Boolean,
+        notice: String,
+    ): SynthesizedChunk {
+        if (lockSession) {
+            edgeFallbackSessionLocked = true
+        } else {
+            edgeFallbackChunksRemaining = 1
+        }
+        // Reset previous-engine duration cache & stale mid-chunk offset so Edge's decoded duration
+        // and EdgeBoundary timestamps drive highlights cleanly from the start of the chunk.
+        observedChunkDurationsMs.clear()
+        if (pendingSeekTarget == null) {
+            pendingResumeOffsetMs = 0L
+        }
+        lastActiveUsedEngine = TTSEngineType.EDGE_TTS
+        listener?.onActiveEngineChanged(TTSEngineType.EDGE_TTS)
+        listener?.onNonBlockingNotice(notice)
+        PerfColorTelemetry.recordAudioEvent(
+            "AUDIO_FALLBACK_EDGE ch=${chunk.locator.chapterIndex} chunk=${chunk.chunkIndex} reason=$reason lock=$lockSession voice=${config.edgeVoice}",
+            isError = false,
+        )
+        return synthesizeEdgeAndCache(chunk, config)
     }
 
     private suspend fun synthesizeEdgeAndCache(
@@ -1795,7 +1862,8 @@ class CloudTtsAudioEngine(
         val chunk = chunks.getOrNull(chunkIdx) ?: return null
         val chapterIdx = chunk.locator.chapterIndex
         if (cfg.bookId <= 0L) return null
-        val key = cacheKeyFor(cfg, chapterIdx, chunkIdx, cfg.engineType, chunk.contentHash)
+        val activeEngine = lastActiveUsedEngine ?: cfg.engineType
+        val key = cacheKeyFor(cfg, chapterIdx, chunkIdx, activeEngine, chunk.contentHash)
         val manifest = offlineRepo?.loadManifest(cfg.bookId, chapterIdx, key.engine, key.voice, key.model)
             ?: return null
         val mc = manifest.chunks.firstOrNull { it.chunkIndex == chunkIdx } ?: return null

@@ -397,6 +397,7 @@ fun ChaptersPager(
     val currentBook by viewModel.book.collectAsStateWithLifecycle()
     val geminiApiKey by viewModel.geminiApiKey.collectAsStateWithLifecycle()
     val batchDownloadState by viewModel.batchDownloadState.collectAsStateWithLifecycle()
+    val isDownloadsPaused by viewModel.isDownloadsPaused.collectAsStateWithLifecycle()
     val scopedStatuses by remember(currentBook?.id) {
         viewModel.observeScopedOfflineChapterStatuses()
     }.collectAsStateWithLifecycle(initialValue = emptyMap())
@@ -412,6 +413,7 @@ fun ChaptersPager(
         savedBadgesByChapter = savedBadgesByChapter,
         isDrawerOpen = isDrawerOpen,
         batchDownloadState = batchDownloadState,
+        isDownloadsPaused = isDownloadsPaused || batchDownloadState.isPaused,
         onChapterSelect = onChapterSelect,
         onDownloadChapter = { chapterIndex, mode ->
             viewModel.downloadOfflineChapter(chapterIndex, mode)
@@ -421,6 +423,12 @@ fun ChaptersPager(
         },
         onDownloadAllChapters = { mode ->
             viewModel.downloadAllOfflineChapters(mode)
+        },
+        onPauseAllDownloads = {
+            viewModel.pauseAllOfflineChapterDownloads()
+        },
+        onResumeAllDownloads = {
+            viewModel.resumeAllOfflineChapterDownloads()
         },
         onCancelAllDownloads = {
             viewModel.cancelAllOfflineChapterDownloads()
@@ -580,10 +588,13 @@ private fun ChaptersListContent(
     savedBadgesByChapter: Map<Int, List<String>> = emptyMap(),
     isDrawerOpen: Boolean,
     batchDownloadState: MainReadViewModel.BatchChapterDownloadState,
+    isDownloadsPaused: Boolean = false,
     onChapterSelect: (BookChapter) -> Unit,
     onDownloadChapter: (Int, OfflineTtsMode) -> Unit,
     onDownloadChapterWithLang: ((Int, OfflineTtsMode, String) -> Unit)? = null,
     onDownloadAllChapters: (OfflineTtsMode) -> Unit,
+    onPauseAllDownloads: () -> Unit = {},
+    onResumeAllDownloads: () -> Unit = {},
     onCancelAllDownloads: () -> Unit,
     onCancelChapterDownload: (Int) -> Unit,
     onDeleteChapter: (Int) -> Unit,
@@ -644,18 +655,20 @@ private fun ChaptersListContent(
         Surface(
             onClick = {
                 if (batchDownloadState.isDownloading) {
-                    onCancelAllDownloads()
+                    onPauseAllDownloads()
+                } else if (isDownloadsPaused) {
+                    onResumeAllDownloads()
                 } else if (remainingChaptersCount > 0) {
                     pendingDownloadAll = true
                 }
             },
             shape = RoundedCornerShape(14.dp),
-            color = if (batchDownloadState.isDownloading) {
+            color = if (batchDownloadState.isDownloading || isDownloadsPaused) {
                 MaterialTheme.colorScheme.primaryContainer
             } else {
                 MaterialTheme.colorScheme.surfaceContainerHigh
             },
-            contentColor = if (batchDownloadState.isDownloading) {
+            contentColor = if (batchDownloadState.isDownloading || isDownloadsPaused) {
                 MaterialTheme.colorScheme.onPrimaryContainer
             } else {
                 MaterialTheme.colorScheme.onSurface
@@ -677,13 +690,51 @@ private fun ChaptersListContent(
                         strokeWidth = 2.dp,
                     )
                     Text(
-                        text = "Downloading ${batchDownloadState.completedCount}/${batchDownloadState.totalCount} · Tap to cancel",
+                        text = "Downloading ${batchDownloadState.completedCount}/${batchDownloadState.totalCount}",
                         style = MaterialTheme.typography.labelLarge,
                         fontWeight = FontWeight.SemiBold,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.weight(1f),
                     )
+                    TextButton(
+                        onClick = onPauseAllDownloads,
+                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
+                    ) {
+                        Text(text = "Pause", maxLines = 1)
+                    }
+                    TextButton(
+                        onClick = onCancelAllDownloads,
+                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
+                    ) {
+                        Text(text = "Cancel", maxLines = 1)
+                    }
+                } else if (isDownloadsPaused) {
+                    val pausedLabel = if (batchDownloadState.totalCount > 0) {
+                        "Paused ${batchDownloadState.completedCount}/${batchDownloadState.totalCount}"
+                    } else {
+                        "Downloads Paused"
+                    }
+                    Text(
+                        text = pausedLabel,
+                        style = MaterialTheme.typography.labelLarge,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f),
+                    )
+                    TextButton(
+                        onClick = onResumeAllDownloads,
+                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
+                    ) {
+                        Text(text = "Resume", maxLines = 1)
+                    }
+                    TextButton(
+                        onClick = onCancelAllDownloads,
+                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
+                    ) {
+                        Text(text = "Cancel", maxLines = 1)
+                    }
                 } else if (remainingChaptersCount == 0) {
                     Icon(
                         imageVector = Icons.Rounded.CheckCircle,

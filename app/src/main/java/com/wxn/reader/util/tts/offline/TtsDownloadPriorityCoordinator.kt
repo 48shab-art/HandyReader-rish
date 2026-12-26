@@ -71,6 +71,9 @@ class TtsDownloadPriorityCoordinator @Inject constructor(
     @Volatile
     private var isDownloadsPaused: Boolean = false
 
+    private val _isDownloadsPausedFlow = MutableStateFlow(false)
+    val isDownloadsPausedFlow: StateFlow<Boolean> = _isDownloadsPausedFlow.asStateFlow()
+
     @Volatile
     private var lastActiveChapterTitle: String = ""
 
@@ -176,6 +179,8 @@ class TtsDownloadPriorityCoordinator @Inject constructor(
 
     fun onWorkEnqueued(workKey: String) {
         isDownloadsPaused = false
+        _isDownloadsPausedFlow.value = false
+        runCatching { notificationManager.cancel(DOWNLOAD_PAUSED_NOTIFICATION_ID) }
         activeWorkIds.add(workKey)
         ensureDownloadChannel()
     }
@@ -190,6 +195,7 @@ class TtsDownloadPriorityCoordinator @Inject constructor(
         activeWorkIds.remove(workKey)
         if (activeWorkIds.isEmpty() && !isDownloadsPaused) {
             notificationManager.cancel(DOWNLOAD_ACTIVE_NOTIFICATION_ID)
+            notificationManager.cancel(DOWNLOAD_PAUSED_NOTIFICATION_ID)
             completedChapterCount.set(0)
             completedTotalBytes.set(0L)
         }
@@ -198,7 +204,7 @@ class TtsDownloadPriorityCoordinator @Inject constructor(
     fun onWorkFinished(workKey: String, succeeded: Boolean, chapterTitle: String, savedBytes: Long, errorMsg: String?) {
         releaseChunkTurn(workKey)
         if (isDownloadsPaused && !succeeded && errorMsg.isNullOrBlank()) {
-            // Worker stopped due to user Pause; preserve session counts and keep Paused notification
+            // Worker stopped due to user Pause; preserve session counts and keep Paused notification (22003)
             return
         }
         activeWorkIds.remove(workKey)
@@ -240,66 +246,71 @@ class TtsDownloadPriorityCoordinator @Inject constructor(
 
     fun setPausedState(paused: Boolean, pausedQueueCount: Int = 0) {
         isDownloadsPaused = paused
-        if (paused) {
-            if (!canPostNotifications()) {
-                PerfColorTelemetry.recordDownloadNotifEvent("paused skipped: POST_NOTIFICATIONS denied", failed = true)
-                return
-            }
-            ensureDownloadChannel()
-            val title = lastActiveChapterTitle.ifBlank { context.getString(R.string.tts_download_notif_title) }
-            val safeTotal = lastActiveTotalChunks.coerceAtLeast(1)
-            val pct = ((lastActiveCompletedChunks.toFloat() / safeTotal.toFloat()) * 100f).toInt().coerceIn(0, 100)
-            val queueSuffix = if (pausedQueueCount > 1) " · +${pausedQueueCount - 1} queued" else ""
-            val contentText = if (lastActiveCompletedChunks > 0) {
-                "Paused at $pct%$queueSuffix"
-            } else {
-                "Paused$queueSuffix"
-            }
-            val resumeIntent = Intent(context, OfflineDownloadCancelReceiver::class.java).apply {
-                action = OfflineDownloadCancelReceiver.ACTION_RESUME_DOWNLOADS
-            }
-            val resumePendingIntent = PendingIntent.getBroadcast(
-                context,
-                DOWNLOAD_ACTIVE_NOTIFICATION_ID + 2,
-                resumeIntent,
-                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+        _isDownloadsPausedFlow.value = paused
+        if (!paused) {
+            runCatching { notificationManager.cancel(DOWNLOAD_PAUSED_NOTIFICATION_ID) }
+            PerfColorTelemetry.recordDownloadNotifEvent("download resume", failed = false)
+            return
+        }
+        runCatching { notificationManager.cancel(DOWNLOAD_ACTIVE_NOTIFICATION_ID) }
+        if (!canPostNotifications()) {
+            PerfColorTelemetry.recordDownloadNotifEvent("download pause (notif skipped: POST_NOTIFICATIONS denied)", failed = true)
+            return
+        }
+        ensureDownloadChannel()
+        val title = lastActiveChapterTitle.ifBlank { context.getString(R.string.tts_download_notif_title) }
+        val safeTotal = lastActiveTotalChunks.coerceAtLeast(1)
+        val pct = ((lastActiveCompletedChunks.toFloat() / safeTotal.toFloat()) * 100f).toInt().coerceIn(0, 100)
+        val queueSuffix = if (pausedQueueCount > 1) " · +${pausedQueueCount - 1} queued" else ""
+        val contentText = if (lastActiveCompletedChunks > 0) {
+            "Paused at $pct%$queueSuffix"
+        } else {
+            "Paused$queueSuffix"
+        }
+        val resumeIntent = Intent(context, OfflineDownloadCancelReceiver::class.java).apply {
+            action = OfflineDownloadCancelReceiver.ACTION_RESUME_DOWNLOADS
+        }
+        val resumePendingIntent = PendingIntent.getBroadcast(
+            context,
+            DOWNLOAD_PAUSED_NOTIFICATION_ID + 2,
+            resumeIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+        )
+        val cancelIntent = Intent(context, OfflineDownloadCancelReceiver::class.java).apply {
+            action = OfflineDownloadCancelReceiver.ACTION_CANCEL_ALL_DOWNLOADS
+        }
+        val cancelPendingIntent = PendingIntent.getBroadcast(
+            context,
+            DOWNLOAD_PAUSED_NOTIFICATION_ID,
+            cancelIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+        )
+        val notif = NotificationCompat.Builder(context, DOWNLOAD_CHANNEL_ID)
+            .setSmallIcon(R.drawable.ic_tts_notification)
+            .setContentTitle("${context.getString(R.string.tts_download_notif_title)} · $title")
+            .setContentText(contentText)
+            .setContentIntent(createOpenAppPendingIntent(DOWNLOAD_PAUSED_NOTIFICATION_ID + 10))
+            .setOngoing(false)
+            .setOnlyAlertOnce(true)
+            .setSilent(true)
+            .setProgress(100, pct, false)
+            .addAction(
+                R.drawable.ic_media_play,
+                context.getString(R.string.tts_action_play),
+                resumePendingIntent,
             )
-            val cancelIntent = Intent(context, OfflineDownloadCancelReceiver::class.java).apply {
-                action = OfflineDownloadCancelReceiver.ACTION_CANCEL_ALL_DOWNLOADS
-            }
-            val cancelPendingIntent = PendingIntent.getBroadcast(
-                context,
-                DOWNLOAD_ACTIVE_NOTIFICATION_ID,
-                cancelIntent,
-                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+            .addAction(
+                R.drawable.ic_media_stop,
+                context.getString(R.string.cancel),
+                cancelPendingIntent,
             )
-            val notif = NotificationCompat.Builder(context, DOWNLOAD_CHANNEL_ID)
-                .setSmallIcon(R.drawable.ic_tts_notification)
-                .setContentTitle("${context.getString(R.string.tts_download_notif_title)} · $title")
-                .setContentText(contentText)
-                .setContentIntent(createOpenAppPendingIntent(DOWNLOAD_ACTIVE_NOTIFICATION_ID + 10))
-                .setOngoing(false)
-                .setOnlyAlertOnce(true)
-                .setSilent(true)
-                .setProgress(100, pct, false)
-                .addAction(
-                    R.drawable.ic_media_play,
-                    context.getString(R.string.tts_action_play),
-                    resumePendingIntent,
-                )
-                .addAction(
-                    R.drawable.ic_media_stop,
-                    context.getString(R.string.cancel),
-                    cancelPendingIntent,
-                )
-                .build()
-            try {
-                notificationManager.notify(DOWNLOAD_ACTIVE_NOTIFICATION_ID, notif)
-                PerfColorTelemetry.recordDownloadNotifEvent("paused posted pct=$pct", failed = false)
-            } catch (t: Throwable) {
-                Logger.w("TtsDownloadPriorityCoordinator: paused notify failed: ${t.message}")
-                PerfColorTelemetry.recordDownloadNotifEvent("paused notify failed: ${t.message}", failed = true)
-            }
+            .build()
+        try {
+            notificationManager.notify(DOWNLOAD_PAUSED_NOTIFICATION_ID, notif)
+            PerfColorTelemetry.recordDownloadNotifEvent("download pause posted id=$DOWNLOAD_PAUSED_NOTIFICATION_ID pct=$pct", failed = false)
+        } catch (t: Throwable) {
+            Logger.w("TtsDownloadPriorityCoordinator: paused notify failed: ${t.message}")
+            PerfColorTelemetry.recordDownloadNotifEvent("download pause notify failed: ${t.message}", failed = true)
         }
     }
 
@@ -456,6 +467,7 @@ class TtsDownloadPriorityCoordinator @Inject constructor(
 
     fun clearAllSessionState() {
         isDownloadsPaused = false
+        _isDownloadsPausedFlow.value = false
         pendingQueue.clear()
         synchronized(queueLock) {
             activeBackgroundKey = null
@@ -467,6 +479,7 @@ class TtsDownloadPriorityCoordinator @Inject constructor(
         lastActiveCompletedChunks = 0
         lastActiveTotalChunks = 1
         runCatching { notificationManager.cancel(DOWNLOAD_ACTIVE_NOTIFICATION_ID) }
+        runCatching { notificationManager.cancel(DOWNLOAD_PAUSED_NOTIFICATION_ID) }
     }
 
     private fun ensureDownloadChannel() {
@@ -501,6 +514,7 @@ class TtsDownloadPriorityCoordinator @Inject constructor(
         const val DOWNLOAD_CHANNEL_ID = "tts_offline_download_channel_v2"
         const val DOWNLOAD_ACTIVE_NOTIFICATION_ID = 22001
         const val DOWNLOAD_SUMMARY_NOTIFICATION_ID = 22002
+        const val DOWNLOAD_PAUSED_NOTIFICATION_ID = 22003
 
         @Volatile
         var activeDownloadManager: OfflineTtsDownloadManager? = null

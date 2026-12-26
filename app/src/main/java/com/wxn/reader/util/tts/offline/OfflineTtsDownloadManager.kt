@@ -83,6 +83,9 @@ class OfflineTtsDownloadManager @Inject constructor(
         }
     }
 
+    val isDownloadsPaused: kotlinx.coroutines.flow.StateFlow<Boolean>
+        get() = priorityCoordinator.isDownloadsPausedFlow
+
     fun pauseAllDownloads() {
         val pendingSnapshot = synchronized(enqueuedLock) {
             enqueuedItems.values.filter { item ->

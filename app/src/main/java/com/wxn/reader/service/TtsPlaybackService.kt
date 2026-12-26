@@ -358,7 +358,13 @@ class TtsPlaybackService : MediaSessionService() {
     private var lastArtworkData: ByteArray? = null
     private var lastMetadataKey: Triple<String, String, String>? = null
     private var lastMetadataDurationMs: Long = -1L
-    private var lastNotifKey: Triple<Boolean, String, String>? = null
+    private data class NotifKey(
+        val isPlaying: Boolean,
+        val isBuffering: Boolean,
+        val bookTitle: String,
+        val chapterTitle: String,
+    )
+    private var lastNotifKey: NotifKey? = null
 
     // 简化的回调实现
     private val serviceCallback = object : SimpleTtsCallback {
@@ -1051,14 +1057,24 @@ class TtsPlaybackService : MediaSessionService() {
 
         override fun onBufferingChanged(isBuffering: Boolean) {
             ttsStateHolder.updateBuffering(isBuffering)
+            forwardingPlayer?.setBuffering(isBuffering)
+            scope.launchMain {
+                updateState(ttsStateHolder.state.value)
+            }
         }
 
         override fun onActiveEngineChanged(engine: TTSEngineType) {
             ttsStateHolder.updateActiveEngine(engine)
+            scope.launchMain {
+                updateState(ttsStateHolder.state.value)
+            }
         }
 
         override fun onActiveModelChanged(model: String) {
             ttsStateHolder.updateActiveGeminiModel(model)
+            scope.launchMain {
+                updateState(ttsStateHolder.state.value)
+            }
         }
 
         override fun onDailyLimitReached(reached: Boolean) {
@@ -1244,11 +1260,17 @@ class TtsPlaybackService : MediaSessionService() {
             getString(R.string.tts_notification_title)
         }
 
+        val contentText = if (state.isBuffering) {
+            if (state.chapterTitle.isNotEmpty()) "Loading… · ${state.chapterTitle}" else "Loading…"
+        } else {
+            state.chapterTitle
+        }
+
         val builder = NotificationCompat.Builder(this, NOTIFICATION_CHANNEL_ID)
             .setSmallIcon(R.drawable.ic_tts_notification)
             .setLargeIcon(resolveCoverBitmap(state))
             .setContentTitle(title)
-            .setContentText(state.chapterTitle)
+            .setContentText(contentText)
             .addAction(prevAction)
             .addAction(playPauseAction)
             .addAction(nextAction)
@@ -1270,7 +1292,7 @@ class TtsPlaybackService : MediaSessionService() {
     }
 
     private fun updateNotification(state: TtsState) {
-        val notifKey = Triple(state.isPlaying, state.bookTitle, state.chapterTitle)
+        val notifKey = NotifKey(state.isPlaying, state.isBuffering, state.bookTitle, state.chapterTitle)
         if (notifKey == lastNotifKey) return
         lastNotifKey = notifKey
         try {
@@ -1287,6 +1309,7 @@ class TtsPlaybackService : MediaSessionService() {
         }
         val player = mediaSession?.player ?: return
         val validDurationMs = resolveValidDurationMs(state)
+        forwardingPlayer?.setBuffering(state.isBuffering)
         forwardingPlayer?.updatePlaybackTiming(
             positionMs = state.chapterPositionMs,
             durationMs = validDurationMs,

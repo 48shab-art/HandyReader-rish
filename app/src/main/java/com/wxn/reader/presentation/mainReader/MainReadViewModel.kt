@@ -597,12 +597,16 @@ class MainReadViewModel @Inject constructor(
 
     data class BatchChapterDownloadState(
         val isDownloading: Boolean = false,
+        val isPaused: Boolean = false,
         val completedCount: Int = 0,
         val totalCount: Int = 0,
     )
 
     private val _batchDownloadState = MutableStateFlow(BatchChapterDownloadState())
     val batchDownloadState: StateFlow<BatchChapterDownloadState> = _batchDownloadState.asStateFlow()
+
+    val isDownloadsPaused: StateFlow<Boolean>
+        get() = offlineTtsDownloadManager.isDownloadsPaused
 
     private var batchDownloadJob: Job? = null
 
@@ -5407,6 +5411,14 @@ class MainReadViewModel @Inject constructor(
             stopTranslatedAudioListen()
             return
         }
+        launchTranslatedAudioListen(startParagraphIndex = 0, prefsOverride = null)
+    }
+
+    private fun launchTranslatedAudioListen(
+        startParagraphIndex: Int = 0,
+        prefsOverride: TtsPreferences? = null,
+    ) {
+        val st = _chapterTranslationState.value
         val bookId = _book.value?.id ?: _currentBookId.value ?: 0L
         val chIdx = pageController.durChapterIndex.coerceAtLeast(0)
         val nextMode = if (st.displayMode == com.wxn.reader.util.translation.TranslationDisplayMode.ORIGINAL) {
@@ -5597,13 +5609,36 @@ class MainReadViewModel @Inject constructor(
                 cached.targetLang
             }
             val langOpt = com.wxn.reader.util.translation.BookTranslationManager.findLanguage(langCode)
-            val baseConfig = getTtsConfig()
+            val rawBaseConfig = getTtsConfig()
+            val baseConfig = if (prefsOverride != null) {
+                rawBaseConfig.copy(
+                    engineType = prefsOverride.ttsEngineType.engineCode,
+                    geminiModel = prefsOverride.geminiModel,
+                    geminiVoice = prefsOverride.geminiVoice,
+                    geminiStylePrompt = prefsOverride.geminiStylePrompt,
+                    edgeVoice = prefsOverride.edgeVoice,
+                    dualVoiceHindiDialogue = prefsOverride.dualVoiceHindiDialogue,
+                    hindiDialogueVoice = prefsOverride.hindiDialogueVoice,
+                )
+            } else {
+                rawBaseConfig
+            }
             val resolvedConfig = if (effectiveAudioMode != com.wxn.reader.util.translation.BilingualAudioMode.ORIGINAL_ONLY) {
                 baseConfig.copy(
                     language = langOpt.ttsLocaleTag,
-                    edgeVoice = langOpt.preferredEdgeVoice,
+                    edgeVoice = if (prefsOverride != null &&
+                        prefsOverride.edgeVoice.startsWith(langOpt.code, ignoreCase = true)
+                    ) {
+                        prefsOverride.edgeVoice
+                    } else {
+                        langOpt.preferredEdgeVoice
+                    },
                     overrideVoiceKey = if (baseConfig.engineType == TTSEngineType.GEMINI.engineCode) {
                         "${baseConfig.geminiVoice}_lang_${langOpt.code}"
+                    } else if (prefsOverride != null &&
+                        prefsOverride.edgeVoice.startsWith(langOpt.code, ignoreCase = true)
+                    ) {
+                        prefsOverride.edgeVoice
                     } else {
                         langOpt.preferredEdgeVoice
                     },
@@ -5630,6 +5665,10 @@ class MainReadViewModel @Inject constructor(
                 bookId = currentBook?.id ?: 0L,
                 bookFileType = currentBook?.fileType ?: "epub",
             )
+            if (ok && startParagraphIndex > 0) {
+                val clampedPara = startParagraphIndex.coerceIn(0, lines.lastIndex)
+                pageController.ttsServiceController.seekToParagraph(context, clampedPara)
+            }
             if (!ok) {
                 _ttsPlayStatus.value = TtsPlaybackStatus.PAUSED
                 _chapterTranslationState.update { it.copy(isPlayingTranslatedAudio = false) }
@@ -6116,9 +6155,27 @@ class MainReadViewModel @Inject constructor(
                     )
                 }
             } finally {
-                _batchDownloadState.value = BatchChapterDownloadState()
+                if (offlineTtsDownloadManager.isDownloadsPaused.value) {
+                    val cur = _batchDownloadState.value
+                    _batchDownloadState.value = cur.copy(isDownloading = false, isPaused = true)
+                } else {
+                    _batchDownloadState.value = BatchChapterDownloadState()
+                }
             }
         }
+    }
+
+    fun pauseAllOfflineChapterDownloads() {
+        val cur = _batchDownloadState.value
+        offlineTtsDownloadManager.pauseAllDownloads()
+        _batchDownloadState.value = cur.copy(isDownloading = false, isPaused = true)
+        batchDownloadJob?.cancel()
+        batchDownloadJob = null
+    }
+
+    fun resumeAllOfflineChapterDownloads() {
+        _batchDownloadState.value = _batchDownloadState.value.copy(isDownloading = true, isPaused = false)
+        offlineTtsDownloadManager.resumeAllDownloads()
     }
 
     fun cancelAllOfflineChapterDownloads() {
@@ -6129,6 +6186,7 @@ class MainReadViewModel @Inject constructor(
         if (bookId != null && bookId > 0L) {
             offlineTtsDownloadManager.cancelBookDownloads(bookId)
         }
+        offlineTtsDownloadManager.cancelAllDownloads()
     }
 
     fun deleteOfflineChapter(chapterIndex: Int) {
@@ -6295,20 +6353,37 @@ class MainReadViewModel @Inject constructor(
         ttsVoicePreviewPlayer.clearError()
     }
 
-    private fun restartPlaybackInNewVoiceIfPlaying(wasPlaying: Boolean, debounced: Boolean = false) {
+    private fun restartPlaybackInNewVoiceIfPlaying(
+        wasPlaying: Boolean,
+        debounced: Boolean = false,
+        prefsOverride: TtsPreferences? = null,
+    ) {
         pageController.ttsStateHolder.updateEngineInitState(TtsEngineStatus.IDLE)
         if (!wasPlaying) return
+        val trState = _chapterTranslationState.value
+        val inTranslatedMode = trState.isPlayingTranslatedAudio ||
+            trState.displayMode != com.wxn.reader.util.translation.TranslationDisplayMode.ORIGINAL
+        val performRestart: () -> Unit = {
+            if (inTranslatedMode) {
+                val resumeParaIdx = pageController.ttsStateHolder.state.value.currentParagraphIndex.coerceAtLeast(0)
+                launchTranslatedAudioListen(
+                    startParagraphIndex = resumeParaIdx,
+                    prefsOverride = prefsOverride ?: _ttsPrefs.value,
+                )
+            } else {
+                pageController.pauseTtsPlaying()
+                ttsPlay(forceActiveVoice = true)
+            }
+        }
         if (!debounced) {
             voiceSwitchDebounceJob?.cancel()
-            pageController.pauseTtsPlaying()
-            ttsPlay(forceActiveVoice = true)
+            performRestart()
             return
         }
         voiceSwitchDebounceJob?.cancel()
         voiceSwitchDebounceJob = viewModelScope.launch {
             delay(1200L)
-            pageController.pauseTtsPlaying()
-            ttsPlay(forceActiveVoice = true)
+            performRestart()
         }
     }
 
@@ -6319,9 +6394,10 @@ class MainReadViewModel @Inject constructor(
                 _ttsPlayStatus.value == TtsPlaybackStatus.PENDING_PLAYING ||
                 voiceSwitchDebounceJob?.isActive == true
             val updated = prefs.copy(geminiModel = model)
+            _ttsPrefs.value = updated
             ttsPreferencesUtil.updatePreferences(updated)
             persistPerBookVoiceMemory(updated)
-            restartPlaybackInNewVoiceIfPlaying(wasPlaying, debounced = true)
+            restartPlaybackInNewVoiceIfPlaying(wasPlaying, debounced = true, prefsOverride = updated)
         }
     }
 
@@ -6332,9 +6408,10 @@ class MainReadViewModel @Inject constructor(
                 _ttsPlayStatus.value == TtsPlaybackStatus.PENDING_PLAYING ||
                 voiceSwitchDebounceJob?.isActive == true
             val updated = prefs.copy(geminiVoice = voice)
+            _ttsPrefs.value = updated
             ttsPreferencesUtil.updatePreferences(updated)
             persistPerBookVoiceMemory(updated)
-            restartPlaybackInNewVoiceIfPlaying(wasPlaying, debounced = true)
+            restartPlaybackInNewVoiceIfPlaying(wasPlaying, debounced = true, prefsOverride = updated)
         }
     }
 
@@ -6344,8 +6421,10 @@ class MainReadViewModel @Inject constructor(
             val wasPlaying = _ttsPlayStatus.value.isPlaying ||
                 _ttsPlayStatus.value == TtsPlaybackStatus.PENDING_PLAYING ||
                 voiceSwitchDebounceJob?.isActive == true
-            ttsPreferencesUtil.updatePreferences(prefs.copy(geminiStylePrompt = prompt))
-            restartPlaybackInNewVoiceIfPlaying(wasPlaying, debounced = true)
+            val updated = prefs.copy(geminiStylePrompt = prompt)
+            _ttsPrefs.value = updated
+            ttsPreferencesUtil.updatePreferences(updated)
+            restartPlaybackInNewVoiceIfPlaying(wasPlaying, debounced = true, prefsOverride = updated)
         }
     }
 
@@ -6356,9 +6435,10 @@ class MainReadViewModel @Inject constructor(
                 _ttsPlayStatus.value == TtsPlaybackStatus.PENDING_PLAYING ||
                 voiceSwitchDebounceJob?.isActive == true
             val updated = prefs.copy(edgeVoice = voiceShortName)
+            _ttsPrefs.value = updated
             ttsPreferencesUtil.updatePreferences(updated)
             persistPerBookVoiceMemory(updated)
-            restartPlaybackInNewVoiceIfPlaying(wasPlaying, debounced = true)
+            restartPlaybackInNewVoiceIfPlaying(wasPlaying, debounced = true, prefsOverride = updated)
         }
     }
 
@@ -6370,7 +6450,7 @@ class MainReadViewModel @Inject constructor(
             val wasPlaying = _ttsPlayStatus.value.isPlaying || _ttsPlayStatus.value == TtsPlaybackStatus.PENDING_PLAYING
             _ttsPrefs.value = updated
             ttsPreferencesUtil.updatePreferences(updated)
-            restartPlaybackInNewVoiceIfPlaying(wasPlaying)
+            restartPlaybackInNewVoiceIfPlaying(wasPlaying, prefsOverride = updated)
         }
     }
 
@@ -6414,17 +6494,21 @@ class MainReadViewModel @Inject constructor(
                 ttsEngineType = engineType,
                 isFirstAiTtsSelection = if (engineType == TTSEngineType.OFFLINE_NEURAL_AI) false else ttsPrefs.isFirstAiTtsSelection
             )
+            _ttsPrefs.value = updated
             ttsPreferencesUtil.updatePreferences(updated)
             persistPerBookVoiceMemory(updated)
             pageController.ttsStateHolder.setDailyGeminiLimitReached(false)
+            pageController.ttsStateHolder.updateActiveEngine(engineType)
 
             if (engineType == TTSEngineType.OFFLINE_NEURAL_AI) {
                 loadLocalTtsModels()
                 loadLocalTtsSpeakers()
             }
 
+            val trState = _chapterTranslationState.value
             val wasPlaying = _ttsPlayStatus.value.isPlaying ||
                 _ttsPlayStatus.value == TtsPlaybackStatus.PENDING_PLAYING ||
+                trState.isPlayingTranslatedAudio ||
                 voiceSwitchDebounceJob?.isActive == true
             if (wasPlaying) {
                 pauseTtsPlaying()
@@ -6432,8 +6516,9 @@ class MainReadViewModel @Inject constructor(
                 _ttsPlayStatus.value = TtsPlaybackStatus.PAUSED
             }
 
-            //更改引擎,则需要重新初始化引擎并立即以新引擎从当前段落续播
-            restartPlaybackInNewVoiceIfPlaying(wasPlaying, debounced = true)
+            // Switch immediately so tapping Edge Neural (or any engine) in Translated or Original mode
+            // stops the previous stream and restarts from the current paragraph with the chosen engine.
+            restartPlaybackInNewVoiceIfPlaying(wasPlaying, debounced = false, prefsOverride = updated)
         }
     }
 
