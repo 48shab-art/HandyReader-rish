@@ -109,7 +109,22 @@ fun MainReadScreen(viewModel: MainReadViewModel = hiltViewModel()) {
     val showDictionaryPanel by viewModel.showDictionaryPanel.collectAsStateWithLifecycle()
     val showDictionaryPicker by viewModel.showDictionaryPicker.collectAsStateWithLifecycle()
     val searchSheetState by viewModel.searchSheetState.collectAsStateWithLifecycle()
+    val ttsPanelStatus by viewModel.ttsPanelStatus.collectAsStateWithLifecycle()
     val autoReadActive = autoReadState.status != AutoReadStatus.IDLE
+
+    LaunchedEffect(ttsPanelStatus) {
+        if (ttsPanelStatus == com.wxn.reader.presentation.bookReader.util.TtsPlayerPanelStatus.PanelShowPlayer) {
+            if (showMenu) viewModel.hideMenu()
+            if (isDrawerOpen) viewModel.showReaderDrawer(false)
+            if (showReadBgList) viewModel.showReadBgList(false)
+            if (showAutoReadSheet) viewModel.dismissAutoReadSheet()
+            if (showTranslatePanel) viewModel.hideTranslatePanel()
+            if (showTranslatePicker) viewModel.hideTranslatePicker()
+            if (showDictionaryPanel) viewModel.hideDictionaryPanel()
+            if (showDictionaryPicker) viewModel.hideDictionaryPicker()
+            if (searchSheetState == SearchSheetState.EXPANDED) viewModel.closeSearchSheet()
+        }
+    }
     val showSystemBars by remember(
         showMenu,
         showReaderUISettings,

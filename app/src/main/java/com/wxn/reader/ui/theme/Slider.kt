@@ -133,14 +133,22 @@ fun Slider(
         }
     }
 
-    val thumbColor = if (enabled) colors.thumbColor else colors.disabledThumbColor
-    val activeTrackColor = if (enabled) colors.activeTrackColor else colors.disabledActiveTrackColor
+    val thumbColor = if (enabled) {
+        if (wavyActiveTrack) MaterialTheme.colorScheme.primary else colors.thumbColor
+    } else {
+        colors.disabledThumbColor
+    }
+    val activeTrackColor = if (enabled) {
+        if (wavyActiveTrack) MaterialTheme.colorScheme.primary else colors.activeTrackColor
+    } else {
+        colors.disabledActiveTrackColor
+    }
     val neutralInactive = MaterialTheme.colorScheme.onSurfaceVariant.copy(
-        alpha = if (enabled) 0.18f else 0.09f
+        alpha = if (enabled) 0.16f else 0.08f
     )
     val inactiveTrackColor = neutralInactive
     val bufferedTrackColor = MaterialTheme.colorScheme.onSurfaceVariant.copy(
-        alpha = if (enabled) 0.38f else 0.18f
+        alpha = if (enabled) 0.42f else 0.18f
     )
     val effectiveTrackHeight = if (trackHeight < 6.dp) 6.dp else trackHeight
 
@@ -233,7 +241,7 @@ fun Slider(
                 LaunchedEffect(wavyActiveTrack, animateWave) {
                     if (!animateWave) return@LaunchedEffect
                     var lastNanos = 0L
-                    val angularSpeed = (2.0 * Math.PI / 1.4).toFloat()
+                    val angularSpeed = (2.0 * Math.PI / 1.8).toFloat()
                     while (true) {
                         withFrameNanos { frameNanos ->
                             if (lastNanos != 0L) {
@@ -246,13 +254,13 @@ fun Slider(
                 }
                 val waveAmplitudeFactor by animateFloatAsState(
                     targetValue = if (animateWave) 1f else 0f,
-                    animationSpec = tween(durationMillis = 240),
+                    animationSpec = tween(durationMillis = 260),
                     label = "slider-wave-amplitude",
                 )
                 val wavePath = remember { Path() }
-                val waveStrokeWidthPx = with(density) { 4.5.dp.toPx() }
-                val waveAmplitudePx = with(density) { 2.2.dp.toPx() } * waveAmplitudeFactor
-                val wavelengthPx = with(density) { 22.dp.toPx() }
+                val waveStrokeWidthPx = with(density) { 4.dp.toPx() }
+                val waveAmplitudePx = with(density) { 2.0.dp.toPx() } * waveAmplitudeFactor
+                val wavelengthPx = with(density) { 26.dp.toPx() }
                 val inactiveHeightPx = with(density) { effectiveTrackHeight.toPx() }
                 val thumbGapPx = with(density) { 6.dp.toPx() }
                 val waveStroke = remember(waveStrokeWidthPx) {

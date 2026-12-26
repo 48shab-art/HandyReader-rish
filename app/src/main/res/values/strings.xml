@@ -1186,6 +1186,8 @@
     <string name="tts_style_applied_chip">Active style: %1$s</string>
     <string name="tts_style_unsaved_hint">Edited — tap Apply to activate</string>
     <string name="tts_dual_voice_hindi_title">Dual-Voice Hindi Dialogue</string>
+    <string name="tts_dialogue_cast">Dialogue Cast</string>
+    <string name="tts_all_voices_setup">All Voices &amp; Setup</string>
     <string name="tts_dual_voice_hindi_desc">Speak English narration in your main voice while automatically switching to a Hindi voice for Devanagari or quoted Hinglish dialogue</string>
     <string name="tts_hindi_dialogue_voice_label">Hindi Dialogue Voice</string>
     <string name="tts_voice_preview_cd">Preview voice</string>
