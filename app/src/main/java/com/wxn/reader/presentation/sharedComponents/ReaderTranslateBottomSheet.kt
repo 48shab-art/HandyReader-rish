@@ -642,8 +642,10 @@ fun ReaderTranslateBottomSheet(
                         }
                     }
 
-                    // Single crisp non-wrapping primary action button (Translate / Show Original)
+                    // Primary bottom CTA: Done (keep translation active), Show Translated (cached), or Translate.
+                    // Switching back to Original lives strictly in the top Connected ButtonGroup.
                     val showingTranslation = displayMode != TranslationDisplayMode.ORIGINAL && isCached
+                    val isCachedInOriginal = displayMode == TranslationDisplayMode.ORIGINAL && isCached
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(10.dp),
@@ -652,7 +654,6 @@ fun ReaderTranslateBottomSheet(
                         Button(
                             onClick = {
                                 if (showingTranslation && !isTranslating) {
-                                    onDisplayModeSelected(TranslationDisplayMode.ORIGINAL)
                                     animateAndDismiss()
                                 } else {
                                     onTranslateClick(false)
@@ -679,13 +680,17 @@ fun ReaderTranslateBottomSheet(
                                 )
                             } else {
                                 Icon(
-                                    imageVector = Icons.Rounded.Translate,
+                                    imageVector = if (showingTranslation) Icons.Rounded.Check else Icons.Rounded.Translate,
                                     contentDescription = null,
                                     modifier = Modifier.size(18.dp),
                                 )
                                 Spacer(modifier = Modifier.width(8.dp))
                                 Text(
-                                    text = if (showingTranslation) "Show Original" else "Translate",
+                                    text = when {
+                                        showingTranslation -> "Done"
+                                        isCachedInOriginal -> "Show Translated"
+                                        else -> "Translate"
+                                    },
                                     maxLines = 1,
                                     softWrap = false,
                                     overflow = TextOverflow.Ellipsis,

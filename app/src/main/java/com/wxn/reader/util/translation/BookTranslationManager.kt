@@ -449,6 +449,8 @@ object BookTranslationManager {
                             chunkResult = alignParagraphCount(expected = chunk.size, original = chunk, translated = split)
                             preferredModelIdx = modelOrder.indexOf(model).coerceAtLeast(0)
                             break@modelLoop
+                        } catch (e: kotlinx.coroutines.CancellationException) {
+                            throw e
                         } catch (e: Exception) {
                             lastError = e
                             val mapped = ErrorReportManager.recordAndMap(
@@ -575,6 +577,8 @@ object BookTranslationManager {
                 }
             }
             Result.success(output)
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
         } catch (e: Exception) {
             Logger.e("BookTranslationManager: ML Kit failed: ${e.message}")
             Result.failure(e)

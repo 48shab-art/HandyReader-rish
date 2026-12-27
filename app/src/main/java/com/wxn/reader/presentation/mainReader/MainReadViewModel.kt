@@ -1094,6 +1094,17 @@ class MainReadViewModel @Inject constructor(
         ERROR
     }
 
+    data class TranslatedChapterBlock(
+        val chapterIndex: Int,
+        val chapterTitle: String,
+        val targetLang: String,
+        val originalParagraphs: List<String>,
+        val translatedParagraphs: List<String>,
+        val isTranslated: Boolean,
+        val isPrefetching: Boolean = false,
+        val cachedTranslation: com.wxn.reader.util.translation.CachedTranslation? = null,
+    )
+
     data class ChapterTranslationUiState(
         val isSheetVisible: Boolean = false,
         val targetLang: String = "hi",
@@ -1107,6 +1118,12 @@ class MainReadViewModel @Inject constructor(
         val errorMessage: String? = null,
         val cachedTranslation: com.wxn.reader.util.translation.CachedTranslation? = null,
         val isPlayingTranslatedAudio: Boolean = false,
+        val activeChapterIndex: Int = 0,
+        val chapterWindow: List<TranslatedChapterBlock> = emptyList(),
+        val pendingReadyChapterIndex: Int? = null,
+        val pendingReadyLangName: String? = null,
+        val jumpToChapterSeq: Long = 0L,
+        val jumpToChapterIndex: Int? = null,
     )
 
     private val _chapterTranslationState = MutableStateFlow(
@@ -1125,6 +1142,11 @@ class MainReadViewModel @Inject constructor(
 
     private var chapterTranslateJob: Job? = null
     private var translatedAudioJob: Job? = null
+    private var prefetchChapterJob: Job? = null
+    private var prefetchTargetChapterIndex: Int? = null
+    private var windowLoadJob: Job? = null
+    private val pendingReadyByChapter = java.util.concurrent.ConcurrentHashMap<Int, com.wxn.reader.util.translation.CachedTranslation>()
+    private var translatedJumpSeqCounter = 0L
 
     private val _translateStatus = MutableStateFlow(TranslateStatus.IDEL)
     val translateStatus: StateFlow<TranslateStatus> = _translateStatus.asStateFlow()
@@ -2305,6 +2327,8 @@ class MainReadViewModel @Inject constructor(
             Coroutines.scope().launch { readerPrefsUtil.updateScrollType(original) }
         }
         searchJob?.cancel()
+        prefetchChapterJob?.cancel()
+        windowLoadJob?.cancel()
         Logger.i("MainReadViewModel::onCleared:ownerToken=$pageControllerOwnerToken")
         pageController.navigationLoadingListener = null
         if (pageController.clickListener === this) {
@@ -2347,6 +2371,10 @@ class MainReadViewModel @Inject constructor(
     fun onChapterClick(chapter: BookChapter) {
         com.wxn.reader.data.source.local.PerfColorTelemetry.markManualChapterJump()
         pageController.changeChapter(chapter.chapterIndex)
+        if (_chapterTranslationState.value.displayMode != com.wxn.reader.util.translation.TranslationDisplayMode.ORIGINAL) {
+            cancelChapterPrefetch(clearPendingReady = true)
+            loadTranslatedChapterWindow(anchorChapterIndex = chapter.chapterIndex, resetScroll = true)
+        }
     }
 
     /***
@@ -2844,6 +2872,10 @@ class MainReadViewModel @Inject constructor(
                 } else {
                     pageController.changeChapter(targetChapterIndex)
                 }
+                if (_chapterTranslationState.value.displayMode != com.wxn.reader.util.translation.TranslationDisplayMode.ORIGINAL) {
+                    cancelChapterPrefetch(clearPendingReady = true)
+                    loadTranslatedChapterWindow(anchorChapterIndex = targetChapterIndex, resetScroll = true)
+                }
             }
             _readProgression.value = clamped
             _showProgressBar.value = true
@@ -2874,6 +2906,10 @@ class MainReadViewModel @Inject constructor(
         Logger.d("MainReadViewModel::changePageByProgress:newProgress[$newProgress],targetChapterIndex=${targetChapter?.chapterIndex}")
         targetChapter?.chapterIndex?.let { newChapterIndex ->
             pageController.changeChapter(newChapterIndex, newProgress)
+            if (_chapterTranslationState.value.displayMode != com.wxn.reader.util.translation.TranslationDisplayMode.ORIGINAL) {
+                cancelChapterPrefetch(clearPendingReady = true)
+                loadTranslatedChapterWindow(anchorChapterIndex = newChapterIndex, resetScroll = true)
+            }
         }
         return true
     }
@@ -4807,7 +4843,11 @@ class MainReadViewModel @Inject constructor(
                 targetLang = savedTargetLang,
                 engine = savedEngine,
                 cachedTranslation = cachedTr,
+                activeChapterIndex = chIdx,
             )
+        }
+        if (savedDisplayMode != com.wxn.reader.util.translation.TranslationDisplayMode.ORIGINAL && cachedTr != null) {
+            loadTranslatedChapterWindow(anchorChapterIndex = chIdx, resetScroll = false)
         }
         val currentState = pageController.ttsStateHolder.state.value
         if (currentState.ttsPlayerStatus.isPlaying && currentState.bookId > 0L && currentState.bookId != bookId) {
@@ -5231,7 +5271,14 @@ class MainReadViewModel @Inject constructor(
         _showReaderSettings.value = false
         _showReaderUISettings.value = false
         val bookId = _book.value?.id ?: 0L
-        val chapterIdx = pageController.durChapterIndex.coerceAtLeast(0)
+        val currentState = _chapterTranslationState.value
+        val chapterIdx = if (currentState.displayMode != com.wxn.reader.util.translation.TranslationDisplayMode.ORIGINAL &&
+            currentState.chapterWindow.isNotEmpty()
+        ) {
+            currentState.activeChapterIndex.coerceAtLeast(0)
+        } else {
+            pageController.durChapterIndex.coerceAtLeast(0)
+        }
         val savedLang = com.wxn.reader.util.translation.BookTranslationManager.getSavedTargetLang(context)
         val hasKeys = geminiTtsCredentialStore.getApiKeys().isNotEmpty()
         val savedEngine = com.wxn.reader.util.translation.BookTranslationManager.getSavedEngine(context, hasKeys)
@@ -5251,6 +5298,7 @@ class MainReadViewModel @Inject constructor(
                 engine = savedEngine,
                 skipFootnotesInAudio = skipFootnotes,
                 cachedTranslation = cached,
+                activeChapterIndex = chapterIdx,
                 errorMessage = null,
             )
         }
@@ -5262,8 +5310,16 @@ class MainReadViewModel @Inject constructor(
 
     fun setChapterTranslateTargetLang(langCode: String) {
         com.wxn.reader.util.translation.BookTranslationManager.saveTargetLang(context, langCode)
+        cancelChapterPrefetch(clearPendingReady = true)
         val bookId = _book.value?.id ?: 0L
-        val chapterIdx = pageController.durChapterIndex.coerceAtLeast(0)
+        val currentState = _chapterTranslationState.value
+        val chapterIdx = if (currentState.displayMode != com.wxn.reader.util.translation.TranslationDisplayMode.ORIGINAL &&
+            currentState.chapterWindow.isNotEmpty()
+        ) {
+            currentState.activeChapterIndex.coerceAtLeast(0)
+        } else {
+            pageController.durChapterIndex.coerceAtLeast(0)
+        }
         val cached = if (bookId > 0L) {
             com.wxn.reader.util.translation.BookTranslationManager.loadCachedTranslation(
                 context = context,
@@ -5276,8 +5332,12 @@ class MainReadViewModel @Inject constructor(
             it.copy(
                 targetLang = langCode,
                 cachedTranslation = cached,
+                activeChapterIndex = chapterIdx,
                 errorMessage = null,
             )
+        }
+        if (currentState.displayMode != com.wxn.reader.util.translation.TranslationDisplayMode.ORIGINAL) {
+            loadTranslatedChapterWindow(anchorChapterIndex = chapterIdx, forceRebuild = true)
         }
     }
 
@@ -5288,11 +5348,16 @@ class MainReadViewModel @Inject constructor(
 
     fun setChapterTranslateDisplayMode(mode: com.wxn.reader.util.translation.TranslationDisplayMode) {
         if (mode == com.wxn.reader.util.translation.TranslationDisplayMode.ORIGINAL) {
+            cancelChapterPrefetch(clearPendingReady = true)
             stopTranslatedAudioListen()
         }
         val bookId = _book.value?.id ?: _currentBookId.value ?: 0L
         com.wxn.reader.util.translation.BookTranslationManager.saveBookDisplayMode(context, bookId, mode)
         _chapterTranslationState.update { it.copy(displayMode = mode, errorMessage = null) }
+        if (mode != com.wxn.reader.util.translation.TranslationDisplayMode.ORIGINAL) {
+            val anchor = pageController.durChapterIndex.coerceAtLeast(0)
+            loadTranslatedChapterWindow(anchorChapterIndex = anchor, resetScroll = false)
+        }
     }
 
     fun setSkipFootnotesInAudio(skip: Boolean) {
@@ -5307,25 +5372,49 @@ class MainReadViewModel @Inject constructor(
 
     fun setHindiTranslationStyle(style: com.wxn.reader.util.translation.HindiTranslationStyle) {
         com.wxn.reader.util.translation.BookTranslationManager.saveHindiTranslationStyle(context, style)
+        cancelChapterPrefetch(clearPendingReady = true)
         val bookId = _book.value?.id ?: 0L
-        val chapterIdx = pageController.durChapterIndex.coerceAtLeast(0)
+        val currentState = _chapterTranslationState.value
+        val chapterIdx = if (currentState.displayMode != com.wxn.reader.util.translation.TranslationDisplayMode.ORIGINAL &&
+            currentState.chapterWindow.isNotEmpty()
+        ) {
+            currentState.activeChapterIndex.coerceAtLeast(0)
+        } else {
+            pageController.durChapterIndex.coerceAtLeast(0)
+        }
         val cached = if (bookId > 0L) {
             com.wxn.reader.util.translation.BookTranslationManager.loadCachedTranslation(
                 context = context,
                 bookId = bookId,
                 chapterOrPageIndex = chapterIdx,
-                targetLang = _chapterTranslationState.value.targetLang,
+                targetLang = currentState.targetLang,
                 hindiStyle = style,
             )
         } else null
-        _chapterTranslationState.update { it.copy(hindiStyle = style, cachedTranslation = cached, errorMessage = null) }
+        _chapterTranslationState.update {
+            it.copy(
+                hindiStyle = style,
+                cachedTranslation = cached,
+                activeChapterIndex = chapterIdx,
+                errorMessage = null,
+            )
+        }
+        if (currentState.displayMode != com.wxn.reader.util.translation.TranslationDisplayMode.ORIGINAL) {
+            loadTranslatedChapterWindow(anchorChapterIndex = chapterIdx, forceRebuild = true)
+        }
     }
 
-    fun translateCurrentChapter(forceRefresh: Boolean = false) {
+    fun translateCurrentChapter(forceRefresh: Boolean = false, chapterIndexOverride: Int? = null) {
         val currentState = _chapterTranslationState.value
         if (currentState.isTranslating) return
         val bookId = _book.value?.id ?: 0L
-        val chapterIdx = pageController.durChapterIndex.coerceAtLeast(0)
+        val chapterIdx = (chapterIndexOverride ?: if (currentState.displayMode != com.wxn.reader.util.translation.TranslationDisplayMode.ORIGINAL &&
+            currentState.chapterWindow.isNotEmpty()
+        ) {
+            currentState.activeChapterIndex
+        } else {
+            pageController.durChapterIndex
+        }).coerceAtLeast(0)
 
         if (!forceRefresh && currentState.cachedTranslation != null &&
             currentState.cachedTranslation.targetLang.equals(currentState.targetLang, ignoreCase = true) &&
@@ -5343,22 +5432,23 @@ class MainReadViewModel @Inject constructor(
                 it.copy(
                     displayMode = nextMode,
                     isSheetVisible = false,
+                    activeChapterIndex = chapterIdx,
                     errorMessage = null,
                 )
             }
-            return
-        }
-
-        val paragraphs = extractCurrentChapterParagraphs(chapterIdx)
-        if (paragraphs.isEmpty()) {
-            _chapterTranslationState.update {
-                it.copy(errorMessage = "No readable text found in this chapter.")
-            }
+            loadTranslatedChapterWindow(anchorChapterIndex = chapterIdx, resetScroll = false)
             return
         }
 
         chapterTranslateJob?.cancel()
         chapterTranslateJob = viewModelScope.launchIO {
+            val paragraphs = extractChapterParagraphsForTranslation(chapterIdx)
+            if (paragraphs.isEmpty()) {
+                _chapterTranslationState.update {
+                    it.copy(errorMessage = "No readable text found in this chapter.")
+                }
+                return@launchIO
+            }
             _chapterTranslationState.update {
                 it.copy(
                     isTranslating = true,
@@ -5388,6 +5478,7 @@ class MainReadViewModel @Inject constructor(
             )
             result.fold(
                 onSuccess = { cached ->
+                    pendingReadyByChapter.remove(chapterIdx)
                     _chapterTranslationState.update { st ->
                         val nextMode = if (st.displayMode == com.wxn.reader.util.translation.TranslationDisplayMode.ORIGINAL) {
                             com.wxn.reader.util.translation.TranslationDisplayMode.TRANSLATED
@@ -5395,6 +5486,20 @@ class MainReadViewModel @Inject constructor(
                             st.displayMode
                         }
                         com.wxn.reader.util.translation.BookTranslationManager.saveBookDisplayMode(context, bookId, nextMode)
+                        val updatedWindow = st.chapterWindow.map { block ->
+                            if (block.chapterIndex == chapterIdx) {
+                                block.copy(
+                                    targetLang = cached.targetLang,
+                                    originalParagraphs = cached.originalParagraphs,
+                                    translatedParagraphs = cached.translatedParagraphs,
+                                    isTranslated = true,
+                                    isPrefetching = false,
+                                    cachedTranslation = cached,
+                                )
+                            } else {
+                                block
+                            }
+                        }
                         st.copy(
                             isTranslating = false,
                             statusMessage = cached.fallbackNotice,
@@ -5402,8 +5507,13 @@ class MainReadViewModel @Inject constructor(
                             cachedTranslation = cached,
                             displayMode = nextMode,
                             isSheetVisible = false,
+                            activeChapterIndex = chapterIdx,
+                            chapterWindow = updatedWindow,
+                            pendingReadyChapterIndex = if (st.pendingReadyChapterIndex == chapterIdx) null else st.pendingReadyChapterIndex,
+                            pendingReadyLangName = if (st.pendingReadyChapterIndex == chapterIdx) null else st.pendingReadyLangName,
                         )
                     }
+                    loadTranslatedChapterWindow(anchorChapterIndex = chapterIdx, forceRebuild = false)
                     if (!cached.fallbackNotice.isNullOrBlank()) {
                         viewModelScope.launchMain {
                             android.widget.Toast.makeText(
@@ -5445,12 +5555,433 @@ class MainReadViewModel @Inject constructor(
         translateCurrentChapter(forceRefresh = true)
     }
 
-    private fun extractCurrentChapterParagraphs(chapterIndex: Int): List<String> {
+    fun translateChapterFromOverlay(chapterIndex: Int) {
+        val st = _chapterTranslationState.value
+        if (st.displayMode == com.wxn.reader.util.translation.TranslationDisplayMode.ORIGINAL) return
+        if (prefetchChapterJob?.isActive == true && prefetchTargetChapterIndex == chapterIndex) return
+        val bookId = _book.value?.id ?: 0L
+        if (bookId <= 0L) return
+
+        cancelChapterPrefetch(clearPendingReady = false)
+        prefetchTargetChapterIndex = chapterIndex
+        _chapterTranslationState.update { cur ->
+            cur.copy(
+                chapterWindow = cur.chapterWindow.map { block ->
+                    if (block.chapterIndex == chapterIndex) block.copy(isPrefetching = true) else block
+                }
+            )
+        }
+        val reqLang = st.targetLang
+        val reqStyle = st.hindiStyle
+        val reqEngine = st.engine
+        prefetchChapterJob = viewModelScope.launchIO {
+            try {
+                val paragraphs = extractChapterParagraphsForTranslation(chapterIndex)
+                if (paragraphs.isEmpty()) {
+                    clearPrefetchingFlag(chapterIndex)
+                    return@launchIO
+                }
+                val detectedFormat = _book.value?.filePath?.substringAfterLast('.', "")
+                    ?.uppercase(java.util.Locale.US)
+                    ?.ifBlank { "EPUB" }
+                    ?: "EPUB"
+                val result = com.wxn.reader.util.translation.BookTranslationManager.translateParagraphs(
+                    context = context,
+                    bookId = bookId,
+                    chapterOrPageIndex = chapterIndex,
+                    originalParagraphs = paragraphs,
+                    targetLang = reqLang,
+                    engine = reqEngine,
+                    geminiApiKeys = geminiTtsCredentialStore.getApiKeys(),
+                    sourceLang = _book.value?.language ?: "en",
+                    bookFormat = detectedFormat,
+                    forceRefresh = false,
+                    hindiStyle = reqStyle,
+                )
+                result.fold(
+                    onSuccess = { cached ->
+                        applyCompletedChapterTranslation(chapterIndex, cached, reqLang, reqStyle)
+                    },
+                    onFailure = {
+                        clearPrefetchingFlag(chapterIndex)
+                    },
+                )
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                clearPrefetchingFlag(chapterIndex)
+                throw e
+            } finally {
+                if (prefetchTargetChapterIndex == chapterIndex) {
+                    prefetchTargetChapterIndex = null
+                }
+            }
+        }
+    }
+
+    fun onTranslatedActiveChapterChanged(newChapterIndex: Int, inChapterProgress: Float = 0f) {
+        val st = _chapterTranslationState.value
+        if (st.displayMode == com.wxn.reader.util.translation.TranslationDisplayMode.ORIGINAL) return
+        val chaptersSnapshot = allChapters.toList()
+        val pos = chaptersSnapshot.indexOfFirst { it.chapterIndex == newChapterIndex }
+        if (pos >= 0 && chaptersSnapshot.isNotEmpty()) {
+            val ch = chaptersSnapshot[pos]
+            val startP = ch.chapterProgress.toDouble()
+            val endP = if (pos < chaptersSnapshot.lastIndex) {
+                chaptersSnapshot[pos + 1].chapterProgress.toDouble()
+            } else {
+                1.0
+            }
+            val computed = if (endP > startP) {
+                (startP + (endP - startP) * inChapterProgress.coerceIn(0f, 1f)).coerceIn(0.0, 1.0)
+            } else {
+                ((pos + inChapterProgress.coerceIn(0f, 1f)) / chaptersSnapshot.size.coerceAtLeast(1)).coerceIn(0.0, 1.0)
+            }
+            _readProgression.value = computed
+        }
+
+        if (newChapterIndex == st.activeChapterIndex) return
+
+        if (!st.isPlayingTranslatedAudio) {
+            pageController.durChapterIndex = newChapterIndex
+        }
+        _curChapterIndex.value = newChapterIndex
+        _curChapterName.value = getChapterName(newChapterIndex)
+
+        val pendingForNew = pendingReadyByChapter[newChapterIndex]
+        val newCachedInWindow = st.chapterWindow
+            .firstOrNull { it.chapterIndex == newChapterIndex }
+            ?.cachedTranslation
+        val isPaginated = _readerPreferences.value.scroll != 6
+        _chapterTranslationState.update { cur ->
+            cur.copy(
+                activeChapterIndex = newChapterIndex,
+                pendingReadyChapterIndex = pendingForNew?.let { newChapterIndex },
+                pendingReadyLangName = pendingForNew?.let {
+                    com.wxn.reader.util.translation.BookTranslationManager.findLanguage(it.targetLang).displayName
+                },
+                cachedTranslation = newCachedInWindow ?: if (isPaginated && !cur.isSheetVisible) cur.cachedTranslation else null,
+            )
+        }
+        loadTranslatedChapterWindow(anchorChapterIndex = newChapterIndex, forceRebuild = false)
+    }
+
+    fun triggerTranslatedLookaheadPrefetch(fromChapterIndex: Int) {
+        val st = _chapterTranslationState.value
+        if (st.displayMode == com.wxn.reader.util.translation.TranslationDisplayMode.ORIGINAL) return
+        val bookId = _book.value?.id ?: 0L
+        if (bookId <= 0L) return
+
+        val (_, _, nextIdx) = getChapterNeighbors(fromChapterIndex)
+        if (nextIdx == null) return
+
+        // Already translated in window or awaiting Option B switch
+        val existingBlock = st.chapterWindow.firstOrNull { it.chapterIndex == nextIdx }
+        if (existingBlock?.isTranslated == true || pendingReadyByChapter.containsKey(nextIdx)) return
+        // Strictly capped at 1 chapter ahead; don't duplicate if already in flight for nextIdx
+        if (prefetchChapterJob?.isActive == true && prefetchTargetChapterIndex == nextIdx) return
+
+        val reqLang = st.targetLang
+        val reqStyle = st.hindiStyle
+        val reqEngine = st.engine
+
+        cancelChapterPrefetch(clearPendingReady = false)
+        prefetchTargetChapterIndex = nextIdx
+        prefetchChapterJob = viewModelScope.launchIO {
+            try {
+                // Step 1: Check disk cache first (0 API cost)
+                val diskCached = com.wxn.reader.util.translation.BookTranslationManager.loadCachedTranslation(
+                    context = context,
+                    bookId = bookId,
+                    chapterOrPageIndex = nextIdx,
+                    targetLang = reqLang,
+                    hindiStyle = reqStyle,
+                )
+                if (diskCached != null && diskCached.translatedParagraphs.isNotEmpty()) {
+                    applyCompletedChapterTranslation(nextIdx, diskCached, reqLang, reqStyle)
+                    return@launchIO
+                }
+
+                // Step 2: Cache miss -> mark inline status pill & launch 1 background translation
+                _chapterTranslationState.update { cur ->
+                    cur.copy(
+                        chapterWindow = cur.chapterWindow.map { block ->
+                            if (block.chapterIndex == nextIdx) block.copy(isPrefetching = true) else block
+                        }
+                    )
+                }
+                val paragraphs = extractChapterParagraphsForTranslation(nextIdx)
+                if (paragraphs.isEmpty()) {
+                    clearPrefetchingFlag(nextIdx)
+                    return@launchIO
+                }
+                val detectedFormat = _book.value?.filePath?.substringAfterLast('.', "")
+                    ?.uppercase(java.util.Locale.US)
+                    ?.ifBlank { "EPUB" }
+                    ?: "EPUB"
+                val result = com.wxn.reader.util.translation.BookTranslationManager.translateParagraphs(
+                    context = context,
+                    bookId = bookId,
+                    chapterOrPageIndex = nextIdx,
+                    originalParagraphs = paragraphs,
+                    targetLang = reqLang,
+                    engine = reqEngine,
+                    geminiApiKeys = geminiTtsCredentialStore.getApiKeys(),
+                    sourceLang = _book.value?.language ?: "en",
+                    bookFormat = detectedFormat,
+                    forceRefresh = false,
+                    hindiStyle = reqStyle,
+                )
+                result.fold(
+                    onSuccess = { cached ->
+                        applyCompletedChapterTranslation(nextIdx, cached, reqLang, reqStyle)
+                    },
+                    onFailure = {
+                        clearPrefetchingFlag(nextIdx)
+                    },
+                )
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                clearPrefetchingFlag(nextIdx)
+                throw e
+            } finally {
+                if (prefetchTargetChapterIndex == nextIdx) {
+                    prefetchTargetChapterIndex = null
+                }
+            }
+        }
+    }
+
+    fun applyPendingTranslatedChapter(chapterIndex: Int) {
+        val cached = pendingReadyByChapter.remove(chapterIndex) ?: return
+        _chapterTranslationState.update { cur ->
+            val updatedWindow = cur.chapterWindow.map { block ->
+                if (block.chapterIndex == chapterIndex) {
+                    block.copy(
+                        targetLang = cached.targetLang,
+                        originalParagraphs = cached.originalParagraphs,
+                        translatedParagraphs = cached.translatedParagraphs,
+                        isTranslated = true,
+                        isPrefetching = false,
+                        cachedTranslation = cached,
+                    )
+                } else {
+                    block
+                }
+            }
+            cur.copy(
+                chapterWindow = updatedWindow,
+                cachedTranslation = if (cur.activeChapterIndex == chapterIndex) cached else cur.cachedTranslation,
+                pendingReadyChapterIndex = if (cur.pendingReadyChapterIndex == chapterIndex) null else cur.pendingReadyChapterIndex,
+                pendingReadyLangName = if (cur.pendingReadyChapterIndex == chapterIndex) null else cur.pendingReadyLangName,
+            )
+        }
+    }
+
+    private fun applyCompletedChapterTranslation(
+        chapterIndex: Int,
+        cached: com.wxn.reader.util.translation.CachedTranslation,
+        reqLang: String,
+        reqStyle: com.wxn.reader.util.translation.HindiTranslationStyle,
+    ) {
+        _chapterTranslationState.update { cur ->
+            if (cur.displayMode == com.wxn.reader.util.translation.TranslationDisplayMode.ORIGINAL) return@update cur
+            if (!cur.targetLang.equals(reqLang, ignoreCase = true)) return@update cur
+            if (reqLang.equals("hi", ignoreCase = true) && cur.hindiStyle != reqStyle) return@update cur
+
+            val existingBlock = cur.chapterWindow.firstOrNull { it.chapterIndex == chapterIndex }
+            val userReadingThisInEnglish = cur.activeChapterIndex == chapterIndex &&
+                existingBlock != null &&
+                !existingBlock.isTranslated &&
+                existingBlock.originalParagraphs.isNotEmpty()
+
+            if (userReadingThisInEnglish) {
+                // LOCKED Option B: Keep English steady, show quiet 1-tap tonal pill ("Hindi ready · Switch")
+                pendingReadyByChapter[chapterIndex] = cached
+                val langName = com.wxn.reader.util.translation.BookTranslationManager
+                    .findLanguage(cached.targetLang).displayName
+                cur.copy(
+                    chapterWindow = cur.chapterWindow.map { block ->
+                        if (block.chapterIndex == chapterIndex) block.copy(isPrefetching = false) else block
+                    },
+                    pendingReadyChapterIndex = chapterIndex,
+                    pendingReadyLangName = langName,
+                )
+            } else {
+                // Case 1: User is still reading another chapter (e.g. N) -> swap silently in-place
+                pendingReadyByChapter.remove(chapterIndex)
+                val updatedWindow = cur.chapterWindow.map { block ->
+                    if (block.chapterIndex == chapterIndex) {
+                        block.copy(
+                            targetLang = cached.targetLang,
+                            originalParagraphs = cached.originalParagraphs,
+                            translatedParagraphs = cached.translatedParagraphs,
+                            isTranslated = true,
+                            isPrefetching = false,
+                            cachedTranslation = cached,
+                        )
+                    } else {
+                        block
+                    }
+                }
+                cur.copy(
+                    chapterWindow = updatedWindow,
+                    cachedTranslation = if (cur.activeChapterIndex == chapterIndex) cached else cur.cachedTranslation,
+                )
+            }
+        }
+    }
+
+    private fun clearPrefetchingFlag(chapterIndex: Int) {
+        _chapterTranslationState.update { cur ->
+            if (cur.chapterWindow.none { it.chapterIndex == chapterIndex && it.isPrefetching }) cur
+            else cur.copy(
+                chapterWindow = cur.chapterWindow.map { block ->
+                    if (block.chapterIndex == chapterIndex) block.copy(isPrefetching = false) else block
+                }
+            )
+        }
+    }
+
+    private fun cancelChapterPrefetch(clearPendingReady: Boolean = true) {
+        val target = prefetchTargetChapterIndex
+        prefetchChapterJob?.cancel()
+        prefetchChapterJob = null
+        prefetchTargetChapterIndex = null
+        if (target != null) {
+            clearPrefetchingFlag(target)
+        }
+        if (clearPendingReady) {
+            pendingReadyByChapter.clear()
+            _chapterTranslationState.update { cur ->
+                if (cur.pendingReadyChapterIndex == null) cur
+                else cur.copy(pendingReadyChapterIndex = null, pendingReadyLangName = null)
+            }
+        }
+    }
+
+    private fun getChapterNeighbors(chapterIndex: Int): Triple<Int?, Int, Int?> {
+        val chapters = allChapters.toList()
+        if (chapters.isNotEmpty()) {
+            val pos = chapters.indexOfFirst { it.chapterIndex == chapterIndex }
+            if (pos >= 0) {
+                val prev = if (pos > 0) chapters[pos - 1].chapterIndex else null
+                val next = if (pos < chapters.lastIndex) chapters[pos + 1].chapterIndex else null
+                return Triple(prev, chapterIndex, next)
+            }
+        }
+        val total = pageController.chapterSize.coerceAtLeast(1)
+        val clamped = chapterIndex.coerceIn(0, total - 1)
+        val prev = if (clamped > 0) clamped - 1 else null
+        val next = if (clamped < total - 1) clamped + 1 else null
+        return Triple(prev, clamped, next)
+    }
+
+    private fun loadTranslatedChapterWindow(
+        anchorChapterIndex: Int,
+        resetScroll: Boolean = false,
+        forceRebuild: Boolean = false,
+    ) {
+        val st = _chapterTranslationState.value
+        val bookId = _book.value?.id ?: 0L
+        if (bookId <= 0L) return
+
+        val reqLang = st.targetLang
+        val reqStyle = st.hindiStyle
+        val (prevIdx, curIdx, nextIdx) = getChapterNeighbors(anchorChapterIndex)
+        val targetIndices = listOfNotNull(prevIdx, curIdx, nextIdx).distinct().sorted()
+        val preserved = if (forceRebuild) {
+            emptyMap()
+        } else {
+            st.chapterWindow
+                .filter { it.chapterIndex in targetIndices && it.targetLang.equals(reqLang, ignoreCase = true) }
+                .associateBy { it.chapterIndex }
+        }
+
+        windowLoadJob?.cancel()
+        windowLoadJob = viewModelScope.launchIO {
+            val blocks = mutableListOf<TranslatedChapterBlock>()
+            for (idx in targetIndices) {
+                val existing = preserved[idx]
+                if (existing != null && existing.isTranslated) {
+                    blocks.add(existing)
+                    continue
+                }
+                val title = getChapterName(idx).ifBlank { "Chapter ${idx + 1}" }
+                val cached = com.wxn.reader.util.translation.BookTranslationManager.loadCachedTranslation(
+                    context = context,
+                    bookId = bookId,
+                    chapterOrPageIndex = idx,
+                    targetLang = reqLang,
+                    hindiStyle = reqStyle,
+                )
+                if (cached != null && cached.translatedParagraphs.isNotEmpty()) {
+                    pendingReadyByChapter.remove(idx)
+                    blocks.add(
+                        TranslatedChapterBlock(
+                            chapterIndex = idx,
+                            chapterTitle = title,
+                            targetLang = reqLang,
+                            originalParagraphs = cached.originalParagraphs,
+                            translatedParagraphs = cached.translatedParagraphs,
+                            isTranslated = true,
+                            isPrefetching = false,
+                            cachedTranslation = cached,
+                        )
+                    )
+                } else if (existing != null && existing.originalParagraphs.isNotEmpty()) {
+                    blocks.add(
+                        existing.copy(
+                            isPrefetching = (prefetchTargetChapterIndex == idx),
+                        )
+                    )
+                } else {
+                    val originalParas = extractChapterParagraphsForTranslation(idx)
+                    blocks.add(
+                        TranslatedChapterBlock(
+                            chapterIndex = idx,
+                            chapterTitle = title,
+                            targetLang = reqLang,
+                            originalParagraphs = originalParas,
+                            translatedParagraphs = emptyList(),
+                            isTranslated = false,
+                            isPrefetching = (prefetchTargetChapterIndex == idx),
+                            cachedTranslation = null,
+                        )
+                    )
+                }
+            }
+
+            // Prune pendingReady entries outside the sliding window
+            pendingReadyByChapter.keys.retainAll(targetIndices.toSet())
+
+            val jumpSeq = if (resetScroll) ++translatedJumpSeqCounter else null
+            _chapterTranslationState.update { cur ->
+                if (cur.displayMode == com.wxn.reader.util.translation.TranslationDisplayMode.ORIGINAL) return@update cur
+                if (!cur.targetLang.equals(reqLang, ignoreCase = true)) return@update cur
+                if (reqLang.equals("hi", ignoreCase = true) && cur.hindiStyle != reqStyle) return@update cur
+                val anchorBlock = blocks.firstOrNull { it.chapterIndex == curIdx }
+                val isPaginated = _readerPreferences.value.scroll != 6
+                val pendingForAnchor = pendingReadyByChapter[curIdx]
+                cur.copy(
+                    activeChapterIndex = curIdx,
+                    chapterWindow = blocks,
+                    cachedTranslation = anchorBlock?.cachedTranslation
+                        ?: if (isPaginated && !cur.isSheetVisible) cur.cachedTranslation else null,
+                    pendingReadyChapterIndex = pendingForAnchor?.let { curIdx },
+                    pendingReadyLangName = pendingForAnchor?.let {
+                        com.wxn.reader.util.translation.BookTranslationManager.findLanguage(it.targetLang).displayName
+                    },
+                    jumpToChapterSeq = jumpSeq ?: cur.jumpToChapterSeq,
+                    jumpToChapterIndex = if (resetScroll) curIdx else cur.jumpToChapterIndex,
+                )
+            }
+        }
+    }
+
+    private suspend fun extractChapterParagraphsForTranslation(chapterIndex: Int): List<String> = withContext(Dispatchers.IO) {
         val result = mutableListOf<String>()
         val seen = HashSet<Int>()
         val factory = pageController.pageFactory
-        val cached = pageController.getCachedChapter(chapterIndex) ?: pageController.curTextChapter
-        if (cached != null) {
+        val cached = pageController.getCachedChapter(chapterIndex)
+        if (cached != null && cached.position == chapterIndex) {
             for (page in cached.pages) {
                 for (line in page.textLines) {
                     val pIdx = line.paragraphIndex
@@ -5473,7 +6004,28 @@ class MainReadViewModel @Inject constructor(
                 }
             }
         }
-        return if (_book.value?.fileType.equals("pdf", ignoreCase = true)) {
+        if (result.isEmpty()) {
+            val book = _book.value
+            val chapter = allChapters.toList().firstOrNull { it.chapterIndex == chapterIndex }
+            if (book != null && chapter != null) {
+                try {
+                    val rawItems = BookHelper.loadChapterContent(context, book, chapter, textParser)
+                    for (item in rawItems) {
+                        val txt = when (item) {
+                            is ReaderText.Chapter -> item.title
+                            is ReaderText.Text -> if (item.tryParseToImage() != null) "" else item.line
+                            else -> ""
+                        }.trim()
+                        if (txt.isNotEmpty()) result.add(txt)
+                    }
+                } catch (e: kotlinx.coroutines.CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    Logger.w("MainReadViewModel: extractChapterParagraphs($chapterIndex) failed: ${e.message}")
+                }
+            }
+        }
+        if (_book.value?.fileType.equals("pdf", ignoreCase = true)) {
             com.wxn.bookparser.parser.pdf.PdfTextCleaner.cleanPageText(result.joinToString("\n")).paragraphs
         } else {
             result
@@ -5541,7 +6093,7 @@ class MainReadViewModel @Inject constructor(
                 }
             }
             if (cached == null || cached.translatedParagraphs.isEmpty()) {
-                val paragraphs = extractCurrentChapterParagraphs(chIdx)
+                val paragraphs = extractChapterParagraphsForTranslation(chIdx)
                 if (paragraphs.isEmpty()) {
                     _ttsPlayStatus.value = TtsPlaybackStatus.IDLE
                     setTtsPanelStatus(TtsPlayerPanelStatus.PanelClose)
@@ -6008,7 +6560,7 @@ class MainReadViewModel @Inject constructor(
         }
 
         viewModelScope.launchIO {
-            val paragraphs = extractCurrentChapterParagraphs(chapterIndex)
+            val paragraphs = extractChapterParagraphsForTranslation(chapterIndex)
             if (paragraphs.isEmpty()) {
                 ToastUtil.show("No text found in chapter to download.")
                 return@launchIO

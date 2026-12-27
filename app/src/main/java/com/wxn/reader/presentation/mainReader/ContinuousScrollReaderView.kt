@@ -105,8 +105,14 @@ import com.wxn.base.bean.TextTag
 import com.wxn.base.bean.TtsHighlightStyle
 import com.wxn.base.bean.TtsPlaybackStatus
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextIndent
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.em
 import androidx.compose.ui.unit.sp
+import androidx.compose.runtime.derivedStateOf
 import com.wxn.base.ext.isCJKChar
 import com.wxn.base.ext.isPunctuation
 import com.wxn.base.ext.toColor
@@ -134,7 +140,9 @@ import com.wxn.reader.presentation.mainReader.autoread.AutoReadScrollAdapter
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.FlowPreview
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.debounce
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.launch
 import java.io.File
 import java.util.concurrent.atomic.AtomicLong
@@ -497,12 +505,12 @@ fun ContinuousScrollReaderView(viewModel: MainReadViewModel) {
                     )
                 }
 
-                // Translated / Bilingual overlay with status-bar clearance, 4 highlight styles & real TtsPlayer audio
+                // Translated / Bilingual overlay with native typography, [N-1, N, N+1] sliding window & real TtsPlayer audio
                 val translateState by viewModel.chapterTranslationState.collectAsStateWithLifecycle()
                 val activeCached = translateState.cachedTranslation
+                val hasWindow = translateState.chapterWindow.isNotEmpty()
                 if (translateState.displayMode != com.wxn.reader.util.translation.TranslationDisplayMode.ORIGINAL &&
-                    activeCached != null &&
-                    activeCached.translatedParagraphs.isNotEmpty()
+                    (hasWindow || (activeCached != null && activeCached.translatedParagraphs.isNotEmpty()))
                 ) {
                     ChapterTranslatedOverlay(
                         viewModel = viewModel,
@@ -1059,9 +1067,54 @@ fun ContinuousScrollContent(
     }
 }
 
+private sealed interface TranslatedListItem {
+    val key: String
+    val chapterIndex: Int
+
+    data class ChapterHeader(
+        override val key: String,
+        override val chapterIndex: Int,
+        val displayTitle: String,
+        val originalTitleSubtitle: String?,
+        val paragraphIndex: Int, // 0 when heading deduplicates paragraph 0, else -1
+        val isSpoken: Boolean,
+        val isTranslated: Boolean,
+        val isPrefetching: Boolean,
+        val showFallbackTranslatePill: Boolean,
+    ) : TranslatedListItem
+
+    data class Paragraph(
+        override val key: String,
+        override val chapterIndex: Int,
+        val paragraphIndex: Int,
+        val primaryText: String,
+        val secondaryOriginalText: String?,
+        val isTranslated: Boolean,
+        val isSpoken: Boolean,
+    ) : TranslatedListItem
+}
+
+private data class TranslatedAnchorRestore(
+    val chapterIndex: Int,
+    val paragraphIndex: Int, // -1 for header
+    val scrollOffset: Int,
+)
+
+private fun resolveReaderFontFamily(fontPath: String, fallbackTypeface: android.graphics.Typeface): FontFamily {
+    return when (fontPath.trim().lowercase()) {
+        "serif" -> FontFamily.Serif
+        "sans_serif", "sans-serif" -> FontFamily.SansSerif
+        "monospace" -> FontFamily.Monospace
+        "" -> FontFamily.Default
+        else -> runCatching { FontFamily(fallbackTypeface) }.getOrDefault(FontFamily.Default)
+    }
+}
+
 /**
- * Shared Translated / Bilingual chapter reader overlay for BOTH paginated and continuous scroll EPUB/.md/.txt.
- * Respects status bar insets cleanly, supports tap-to-toggle toolbars, progressive TTS auto-follow, and all 4 highlight styles.
+ * Shared Translated / Bilingual continuous chapter reader overlay for EPUB/.md/.txt.
+ * Mirrors native ReaderPreferences typography/colors/AMOLED Black, removes the alien top pill bar,
+ * streams a [N-1, N, N+1] sliding window with 60% dwell-debounced lookahead prefetch,
+ * zero-stall English fallback, and LOCKED Option B anti-jump swap.
  */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -1070,30 +1123,128 @@ internal fun ChapterTranslatedOverlay(
     bgColor: Color,
 ) {
     val translateState by viewModel.chapterTranslationState.collectAsStateWithLifecycle()
-    val activeCached = translateState.cachedTranslation ?: return
-    val areToolbarsVisible by viewModel.showMenu.collectAsStateWithLifecycle()
     val readerPreferences by viewModel.readerPreferences.collectAsStateWithLifecycle()
     val ttsPrefs by viewModel.ttsPrefs.collectAsStateWithLifecycle()
     val ttsState by viewModel.ttsState.collectAsStateWithLifecycle()
     val ttsPlayStatus by viewModel.ttsPlayStatus.collectAsStateWithLifecycle()
     val ttsPanelStatus by viewModel.ttsPanelStatus.collectAsStateWithLifecycle()
     val ttsPlayerDockStage by viewModel.ttsPlayerDockStage.collectAsStateWithLifecycle()
-    val isTtsPlayerMinimized = ttsPlayerDockStage != TtsPlayerDockStage.FULL
+    val configuration = LocalConfiguration.current
     val density = LocalDensity.current
-    val playerOccludedPx = with(density) {
-        when {
-            ttsPanelStatus != com.wxn.reader.presentation.bookReader.util.TtsPlayerPanelStatus.PanelClose &&
-                ttsPlayerDockStage == TtsPlayerDockStage.FULL -> 350.dp.roundToPx()
-            ttsPanelStatus != com.wxn.reader.presentation.bookReader.util.TtsPlayerPanelStatus.PanelClose &&
-                ttsPlayerDockStage == TtsPlayerDockStage.MINI_PILL -> 88.dp.roundToPx()
-            ttsPanelStatus != com.wxn.reader.presentation.bookReader.util.TtsPlayerPanelStatus.PanelClose &&
-                ttsPlayerDockStage == TtsPlayerDockStage.CORNER_CIRCLE -> 64.dp.roundToPx()
-            else -> 0
+
+    // Native Reader colors (exact #000000 AMOLED Black & theme text color parity)
+    val rawPrefBg = remember(readerPreferences.backgroundColor) {
+        readerPreferences.backgroundColor.toComposeColor()
+    }
+    val resolvedBgColor = if (rawPrefBg == Color.Unspecified || rawPrefBg.alpha == 0f) {
+        bgColor
+    } else {
+        rawPrefBg.copy(alpha = 1f)
+    }
+    val rawPrefText = remember(readerPreferences.textColor) {
+        readerPreferences.textColor.toComposeColor()
+    }
+    val resolvedTextColor = if (rawPrefText == Color.Unspecified || rawPrefText.alpha == 0f) {
+        MaterialTheme.colorScheme.onSurface
+    } else {
+        rawPrefText.copy(alpha = 1f)
+    }
+
+    // Native Reader fonts (honors font / fontVariant / headingFont / headingFontVariant)
+    val bodyFontFamily = remember(readerPreferences.font, readerPreferences.fontVariant, ChapterProvider.typeface) {
+        resolveReaderFontFamily(readerPreferences.font, ChapterProvider.typeface)
+    }
+    val headingFontFamily = remember(
+        readerPreferences.headingFont,
+        readerPreferences.headingFontVariant,
+        readerPreferences.font,
+        readerPreferences.fontVariant,
+        ChapterProvider.titleTypeface,
+    ) {
+        if (readerPreferences.headingFont.isBlank()) {
+            bodyFontFamily
+        } else {
+            resolveReaderFontFamily(readerPreferences.headingFont, ChapterProvider.titleTypeface)
         }
     }
 
+    // Exact native Reader typography metrics (matching ChapterProvider.kt formulas)
+    val bodyFontSp = (readerPreferences.fontSize.toFloat().coerceIn(0.5f, 2.2f) * 16f).sp
+    val lineHeightSp = (bodyFontSp.value * readerPreferences.lineHeight.toFloat().coerceIn(1.0f, 3.0f)).sp
+    val letterSpacingEm = readerPreferences.letterSpacing.toFloat().coerceIn(-0.1f, 0.5f).em
+    val horizontalMarginDp = (
+        configuration.screenWidthDp *
+            readerPreferences.pageHorizontalMargins.coerceIn(0.2, 5.0) * 0.05
+        ).dp
+    val paragraphIndentUnits = readerPreferences.paragraphIndent.toFloat().coerceIn(0f, 6f)
+    val bodyTextIndent = remember(bodyFontSp, paragraphIndentUnits) {
+        if (paragraphIndentUnits > 0f) {
+            TextIndent(firstLine = (bodyFontSp.value * paragraphIndentUnits).sp)
+        } else {
+            TextIndent.None
+        }
+    }
+    val paragraphSpacingDp = with(density) {
+        val factor = readerPreferences.paragraphSpacing.toFloat().coerceIn(0f, 3f)
+        if (factor > 0f) {
+            (lineHeightSp.toPx() * factor).toDp()
+        } else {
+            (bodyFontSp.toPx() * 0.55f).toDp()
+        }
+    }
+    val bodyTextAlign = remember(readerPreferences.forceAlignOverride, readerPreferences.userTextAlign) {
+        if (readerPreferences.forceAlignOverride) {
+            when (readerPreferences.userTextAlign) {
+                1 -> TextAlign.Start
+                2 -> TextAlign.End
+                3 -> TextAlign.Center
+                4 -> TextAlign.Justify
+                else -> TextAlign.Justify
+            }
+        } else {
+            when (readerPreferences.userTextAlign) {
+                1 -> TextAlign.Start
+                2 -> TextAlign.End
+                3 -> TextAlign.Center
+                4 -> TextAlign.Justify
+                else -> TextAlign.Start
+            }
+        }
+    }
+    val titleFontSp = (bodyFontSp.value * if (readerPreferences.keepHeadingsDistinct) 1.8f else 1.5f).sp
+    val titleTopSpacingDp = readerPreferences.titleTopSpacing.toFloat().coerceAtLeast(18f).dp
+    val titleBottomSpacingDp = readerPreferences.titleBottomSpacing.toFloat().coerceAtLeast(14f).dp
+
+    // Build effective sliding window (falls back cleanly to cachedTranslation on the very first frame)
+    val effectiveWindow = remember(translateState.chapterWindow, translateState.cachedTranslation) {
+        if (translateState.chapterWindow.isNotEmpty()) {
+            translateState.chapterWindow
+        } else {
+            val cached = translateState.cachedTranslation
+            if (cached != null && cached.translatedParagraphs.isNotEmpty()) {
+                listOf(
+                    MainReadViewModel.TranslatedChapterBlock(
+                        chapterIndex = cached.chapterOrPageIndex,
+                        chapterTitle = viewModel.getChapterName(cached.chapterOrPageIndex)
+                            .ifBlank { "Chapter ${cached.chapterOrPageIndex + 1}" },
+                        targetLang = cached.targetLang,
+                        originalParagraphs = cached.originalParagraphs,
+                        translatedParagraphs = cached.translatedParagraphs,
+                        isTranslated = true,
+                        isPrefetching = false,
+                        cachedTranslation = cached,
+                    )
+                )
+            } else {
+                emptyList()
+            }
+        }
+    }
+    if (effectiveWindow.isEmpty()) return
+
     val isPlaying = ttsPlayStatus == TtsPlaybackStatus.PLAYING || ttsState.ttsPlayerStatus == TtsPlaybackStatus.PLAYING
     val highlightStyle = ttsPrefs?.highlightStyle ?: TtsHighlightStyle.EXPRESSIVE_TYPE
+    val activeTtsChapterIdx = ttsState.currentLocator?.chapterIndex ?: translateState.activeChapterIndex
     val activeParaIndex = ttsState.currentLocator?.startParagraphIndex ?: -1
     val isBilingual = translateState.displayMode == com.wxn.reader.util.translation.TranslationDisplayMode.BILINGUAL
     val bilingualBothAudio = isBilingual &&
@@ -1105,11 +1256,258 @@ internal fun ChapterTranslatedOverlay(
         else activeParaIndex
     }
 
+    // Flatten [N-1, N, N+1] into stable-keyed items for a single uninterrupted LazyColumn
+    val flatItems = remember(
+        effectiveWindow,
+        isBilingual,
+        isPlaying,
+        activeTtsChapterIdx,
+        mappedActiveParaIdx,
+        translateState.pendingReadyChapterIndex,
+    ) {
+        buildList {
+            effectiveWindow.forEach { block ->
+                val primaryList = if (block.isTranslated && block.translatedParagraphs.isNotEmpty()) {
+                    block.translatedParagraphs
+                } else {
+                    block.originalParagraphs
+                }
+                val firstOrig = block.originalParagraphs.firstOrNull()?.trim().orEmpty()
+                val rawTitle = block.chapterTitle.trim()
+                val firstMatchesTitle = rawTitle.isNotEmpty() && firstOrig.isNotEmpty() && (
+                    firstOrig.equals(rawTitle, ignoreCase = true) ||
+                        (firstOrig.length <= 120 && rawTitle.contains(firstOrig, ignoreCase = true)) ||
+                        (firstOrig.length <= 120 && firstOrig.contains(rawTitle, ignoreCase = true))
+                    )
+                val headerDisplayTitle = when {
+                    firstMatchesTitle && primaryList.isNotEmpty() -> primaryList[0]
+                    rawTitle.isNotEmpty() -> rawTitle
+                    else -> "Chapter ${block.chapterIndex + 1}"
+                }
+                val headerOrigSubtitle = if (isBilingual && block.isTranslated && firstMatchesTitle && firstOrig.isNotBlank()) {
+                    firstOrig
+                } else {
+                    null
+                }
+                val headerParaIdx = if (firstMatchesTitle) 0 else -1
+                val headerSpoken = isPlaying &&
+                    block.chapterIndex == activeTtsChapterIdx &&
+                    headerParaIdx >= 0 &&
+                    mappedActiveParaIdx == headerParaIdx
+
+                add(
+                    TranslatedListItem.ChapterHeader(
+                        key = "ch_${block.chapterIndex}_header",
+                        chapterIndex = block.chapterIndex,
+                        displayTitle = headerDisplayTitle,
+                        originalTitleSubtitle = headerOrigSubtitle,
+                        paragraphIndex = headerParaIdx,
+                        isSpoken = headerSpoken,
+                        isTranslated = block.isTranslated,
+                        isPrefetching = block.isPrefetching,
+                        showFallbackTranslatePill = !block.isTranslated &&
+                            !block.isPrefetching &&
+                            translateState.pendingReadyChapterIndex != block.chapterIndex &&
+                            block.originalParagraphs.isNotEmpty(),
+                    )
+                )
+
+                val bodyStartIdx = if (firstMatchesTitle && primaryList.isNotEmpty()) 1 else 0
+                for (pIdx in bodyStartIdx until primaryList.size) {
+                    val primaryText = primaryList[pIdx]
+                    val origText = if (isBilingual && block.isTranslated) {
+                        block.originalParagraphs.getOrNull(pIdx)?.takeIf { it.isNotBlank() }
+                    } else {
+                        null
+                    }
+                    val spoken = isPlaying &&
+                        block.chapterIndex == activeTtsChapterIdx &&
+                        pIdx == mappedActiveParaIdx
+                    add(
+                        TranslatedListItem.Paragraph(
+                            key = "ch_${block.chapterIndex}_p_$pIdx",
+                            chapterIndex = block.chapterIndex,
+                            paragraphIndex = pIdx,
+                            primaryText = primaryText,
+                            secondaryOriginalText = origText,
+                            isTranslated = block.isTranslated,
+                            isSpoken = spoken,
+                        )
+                    )
+                }
+            }
+        }
+    }
+
+    val chapterItemRanges = remember(flatItems) {
+        val ranges = mutableMapOf<Int, IntRange>()
+        var start = 0
+        while (start < flatItems.size) {
+            val ch = flatItems[start].chapterIndex
+            var end = start
+            while (end + 1 < flatItems.size && flatItems[end + 1].chapterIndex == ch) {
+                end++
+            }
+            ranges[ch] = start..end
+            start = end + 1
+        }
+        ranges
+    }
+
+    val spokenFlatItemIndex = remember(flatItems, isPlaying, activeTtsChapterIdx, mappedActiveParaIdx) {
+        if (!isPlaying || mappedActiveParaIdx < 0) -1
+        else flatItems.indexOfFirst { item ->
+            item.chapterIndex == activeTtsChapterIdx && when (item) {
+                is TranslatedListItem.Paragraph -> item.paragraphIndex == mappedActiveParaIdx
+                is TranslatedListItem.ChapterHeader -> item.paragraphIndex == mappedActiveParaIdx
+            }
+        }
+    }
+
     val listState = rememberLazyListState()
+    var initialAnchorApplied by remember { mutableStateOf(false) }
     var autoScrollPausedByUser by remember { mutableStateOf(false) }
     var isProgrammaticScroll by remember { mutableStateOf(false) }
     var offscreenDirection by remember { mutableIntStateOf(0) }
+    var pendingAnchorRestore by remember { mutableStateOf<TranslatedAnchorRestore?>(null) }
     val coroutineScope = rememberCoroutineScope()
+    val latestFlatItems by rememberUpdatedState(flatItems)
+    val latestChapterRanges by rememberUpdatedState(chapterItemRanges)
+
+    // Position on the active chapter's heading once when the multi-chapter window first loads
+    LaunchedEffect(effectiveWindow.isNotEmpty(), translateState.activeChapterIndex) {
+        if (!initialAnchorApplied && flatItems.isNotEmpty()) {
+            val targetIdx = flatItems.indexOfFirst {
+                it is TranslatedListItem.ChapterHeader && it.chapterIndex == translateState.activeChapterIndex
+            }.coerceAtLeast(0)
+            isProgrammaticScroll = true
+            try {
+                listState.scrollToItem(targetIdx)
+            } finally {
+                isProgrammaticScroll = false
+            }
+            initialAnchorApplied = true
+        }
+    }
+
+    // Handle explicit TOC / progress slider chapter jumps
+    var handledJumpSeq by remember { mutableLongStateOf(translateState.jumpToChapterSeq) }
+    LaunchedEffect(translateState.jumpToChapterSeq, flatItems) {
+        val targetCh = translateState.jumpToChapterIndex ?: return@LaunchedEffect
+        if (translateState.jumpToChapterSeq <= handledJumpSeq) return@LaunchedEffect
+        val targetIdx = flatItems.indexOfFirst {
+            it is TranslatedListItem.ChapterHeader && it.chapterIndex == targetCh
+        }
+        if (targetIdx >= 0) {
+            handledJumpSeq = translateState.jumpToChapterSeq
+            isProgrammaticScroll = true
+            try {
+                listState.scrollToItem(targetIdx)
+            } finally {
+                isProgrammaticScroll = false
+            }
+        }
+    }
+
+    // Restore exact (chapterIndex, paragraphIndex) scroll anchor after Option B 1-tap swap
+    LaunchedEffect(flatItems, pendingAnchorRestore) {
+        val anchor = pendingAnchorRestore ?: return@LaunchedEffect
+        val matchingIdx = flatItems.indexOfFirst { item ->
+            item.chapterIndex == anchor.chapterIndex && when (item) {
+                is TranslatedListItem.Paragraph -> item.paragraphIndex == anchor.paragraphIndex
+                is TranslatedListItem.ChapterHeader -> anchor.paragraphIndex == -1 || item.paragraphIndex == anchor.paragraphIndex
+            }
+        }
+        val fallbackIdx = if (matchingIdx >= 0) {
+            matchingIdx
+        } else {
+            val range = chapterItemRanges[anchor.chapterIndex]
+            if (range != null) {
+                (range.first + anchor.paragraphIndex.coerceAtLeast(0)).coerceIn(range.first, range.last)
+            } else {
+                -1
+            }
+        }
+        if (fallbackIdx >= 0) {
+            isProgrammaticScroll = true
+            try {
+                listState.scrollToItem(fallbackIdx, anchor.scrollOffset)
+            } finally {
+                isProgrammaticScroll = false
+            }
+        }
+        pendingAnchorRestore = null
+    }
+
+    // Track active visible chapter & in-chapter scroll progress continuously
+    val viewportChapterProgress by remember {
+        derivedStateOf {
+            val layoutInfo = listState.layoutInfo
+            val visible = layoutInfo.visibleItemsInfo
+            val items = latestFlatItems
+            val ranges = latestChapterRanges
+            if (visible.isEmpty() || items.isEmpty()) {
+                null
+            } else {
+                val viewportStart = layoutInfo.viewportStartOffset
+                val viewportEnd = layoutInfo.viewportEndOffset
+                val focusY = viewportStart + ((viewportEnd - viewportStart) * 0.35f).toInt()
+                val focusInfo = visible.firstOrNull { focusY in it.offset..(it.offset + it.size) }
+                    ?: visible.first()
+                val focusItem = items.getOrNull(focusInfo.index)
+                if (focusItem == null) {
+                    null
+                } else {
+                    val ch = focusItem.chapterIndex
+                    val range = ranges[ch]
+                    val progress = if (range != null && !range.isEmpty()) {
+                        val total = (range.last - range.first + 1).coerceAtLeast(1)
+                        val lastVisInCh = visible
+                            .lastOrNull { items.getOrNull(it.index)?.chapterIndex == ch }
+                            ?: focusInfo
+                        val localPos = (lastVisInCh.index - range.first).coerceIn(0, total - 1)
+                        ((localPos + 1).toFloat() / total.toFloat()).coerceIn(0f, 1f)
+                    } else {
+                        0f
+                    }
+                    ch to progress
+                }
+            }
+        }
+    }
+
+    val activeVisibleChapter = viewportChapterProgress?.first ?: translateState.activeChapterIndex
+
+    LaunchedEffect(listState) {
+        snapshotFlow { viewportChapterProgress }
+            .collect { pair ->
+                if (pair == null || !initialAnchorApplied) return@collect
+                viewModel.onTranslatedActiveChapterChanged(
+                    newChapterIndex = pair.first,
+                    inChapterProgress = pair.second,
+                )
+            }
+    }
+
+    // 60% dwell-debounced lookahead prefetch (1,500 ms dwell prevents API calls while fast-scrubbing)
+    LaunchedEffect(
+        activeVisibleChapter,
+        translateState.targetLang,
+        translateState.hindiStyle,
+        translateState.displayMode,
+    ) {
+        snapshotFlow {
+            val pair = viewportChapterProgress
+            pair != null && pair.first == activeVisibleChapter && pair.second >= 0.60f
+        }
+            .distinctUntilChanged()
+            .collectLatest { pastSixty ->
+                if (pastSixty) {
+                    delay(1500L)
+                    viewModel.triggerTranslatedLookaheadPrefetch(activeVisibleChapter)
+                }
+            }
+    }
 
     LaunchedEffect(listState) {
         snapshotFlow { listState.isScrollInProgress }
@@ -1179,19 +1577,31 @@ internal fun ChapterTranslatedOverlay(
         }
     }
 
-    LaunchedEffect(mappedActiveParaIdx, isPlaying, autoScrollPausedByUser, playerOccludedPx) {
+    val playerOccludedPx = with(density) {
+        when {
+            ttsPanelStatus != com.wxn.reader.presentation.bookReader.util.TtsPlayerPanelStatus.PanelClose &&
+                ttsPlayerDockStage == TtsPlayerDockStage.FULL -> 350.dp.roundToPx()
+            ttsPanelStatus != com.wxn.reader.presentation.bookReader.util.TtsPlayerPanelStatus.PanelClose &&
+                ttsPlayerDockStage == TtsPlayerDockStage.MINI_PILL -> 88.dp.roundToPx()
+            ttsPanelStatus != com.wxn.reader.presentation.bookReader.util.TtsPlayerPanelStatus.PanelClose &&
+                ttsPlayerDockStage == TtsPlayerDockStage.CORNER_CIRCLE -> 64.dp.roundToPx()
+            else -> 0
+        }
+    }
+
+    LaunchedEffect(spokenFlatItemIndex, isPlaying, autoScrollPausedByUser, playerOccludedPx) {
         if (!isPlaying) {
             autoScrollPausedByUser = false
             offscreenDirection = 0
             return@LaunchedEffect
         }
-        if (mappedActiveParaIdx < 0) return@LaunchedEffect
+        if (spokenFlatItemIndex < 0) return@LaunchedEffect
         val layoutInfo = listState.layoutInfo
         val viewportHeight = (layoutInfo.viewportEndOffset - layoutInfo.viewportStartOffset).coerceAtLeast(1)
         val readableHeight = (viewportHeight - playerOccludedPx).coerceAtLeast((viewportHeight * 0.35f).toInt())
         val desiredViewportY = (readableHeight * 0.36f).toInt()
         val vis = layoutInfo.visibleItemsInfo
-        val visibleItem = vis.firstOrNull { it.index == mappedActiveParaIdx }
+        val visibleItem = vis.firstOrNull { it.index == spokenFlatItemIndex }
         if (autoScrollPausedByUser) {
             offscreenDirection = when {
                 visibleItem != null -> when {
@@ -1199,7 +1609,7 @@ internal fun ChapterTranslatedOverlay(
                     visibleItem.offset > (readableHeight - 60).coerceAtLeast(0) -> 1
                     else -> 0
                 }
-                vis.isNotEmpty() && mappedActiveParaIdx < vis.first().index -> -1
+                vis.isNotEmpty() && spokenFlatItemIndex < vis.first().index -> -1
                 vis.isNotEmpty() -> 1
                 else -> 0
             }
@@ -1215,7 +1625,7 @@ internal fun ChapterTranslatedOverlay(
         }
         isProgrammaticScroll = true
         try {
-            listState.animateScrollToItem(index = mappedActiveParaIdx, scrollOffset = -desiredViewportY)
+            listState.animateScrollToItem(index = spokenFlatItemIndex, scrollOffset = -desiredViewportY)
         } finally {
             isProgrammaticScroll = false
         }
@@ -1229,11 +1639,6 @@ internal fun ChapterTranslatedOverlay(
         .union(WindowInsets.displayCutout)
         .asPaddingValues()
         .calculateBottomPadding()
-    val topBarClearance by animateDpAsState(
-        targetValue = topSafeInset + if (areToolbarsVisible) 60.dp else 8.dp,
-        animationSpec = tween(220),
-        label = "translateTopInset",
-    )
     val bottomClearance by animateDpAsState(
         targetValue = bottomSafeInset + when {
             ttsPlayStatus == TtsPlaybackStatus.IDLE -> 24.dp
@@ -1244,22 +1649,31 @@ internal fun ChapterTranslatedOverlay(
         animationSpec = tween(220),
         label = "translateBottomPad",
     )
-    val bodyFontSp = (readerPreferences.fontSize.toFloat().coerceIn(0.6f, 2.2f) * 18f).sp
+
+    val pendingChapterIdx = translateState.pendingReadyChapterIndex
+    val showOptionBReadyPill = pendingChapterIdx != null &&
+        pendingChapterIdx == activeVisibleChapter &&
+        !translateState.pendingReadyLangName.isNullOrBlank()
 
     Surface(
-        color = bgColor,
+        color = resolvedBgColor,
+        contentColor = resolvedTextColor,
         modifier = Modifier
             .fillMaxSize()
             .pointerInput(Unit) {
                 awaitEachGesture {
                     val down = awaitFirstDown(requireUnconsumed = false)
                     var moved = false
+                    var consumedByChild = false
                     while (true) {
                         val event = awaitPointerEvent()
                         val change = event.changes.firstOrNull { it.id == down.id } ?: break
+                        if (change.isConsumed) consumedByChild = true
                         if ((change.position - down.position).getDistance() > 24f) moved = true
                         if (change.changedToUpIgnoreConsumed()) {
-                            if (!moved) { if (viewModel.showMenu.value) viewModel.hideMenu() else viewModel.showMenu() }
+                            if (!moved && !consumedByChild) {
+                                if (viewModel.showMenu.value) viewModel.hideMenu() else viewModel.showMenu()
+                            }
                             break
                         }
                     }
@@ -1267,172 +1681,203 @@ internal fun ChapterTranslatedOverlay(
             },
     ) {
         Box(modifier = Modifier.fillMaxSize()) {
-            Column(
+            // Uninterrupted full-bleed continuous reading canvas (alien top pill bar removed)
+            LazyColumn(
+                state = listState,
                 modifier = Modifier
                     .fillMaxSize()
-                    .padding(top = topBarClearance),
+                    .displayCutoutPadding(),
+                contentPadding = PaddingValues(
+                    start = horizontalMarginDp,
+                    end = horizontalMarginDp,
+                    top = topSafeInset + 12.dp,
+                    bottom = bottomClearance,
+                ),
             ) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .displayCutoutPadding()
-                        .padding(horizontal = 16.dp, vertical = 6.dp),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Surface(
-                        onClick = {
-                            viewModel.setChapterTranslateDisplayMode(
-                                com.wxn.reader.util.translation.TranslationDisplayMode.ORIGINAL
-                            )
-                        },
-                        shape = CircleShape,
-                        color = MaterialTheme.colorScheme.surfaceContainerHighest,
-                        contentColor = MaterialTheme.colorScheme.onSurfaceVariant,
-                    ) {
-                        Text(
-                            text = "Original",
-                            style = MaterialTheme.typography.labelMedium,
-                            fontWeight = FontWeight.Medium,
-                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
-                        )
-                    }
-                    Surface(
-                        onClick = { viewModel.openChapterTranslateSheet() },
-                        shape = RoundedCornerShape(12.dp),
-                        color = MaterialTheme.colorScheme.primaryContainer,
-                        contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
-                    ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(5.dp),
-                        ) {
-                            Icon(
-                                imageVector = Icons.Rounded.Translate,
-                                contentDescription = null,
-                                modifier = Modifier.size(14.dp),
-                            )
-                            Text(
-                                text = "${translateState.displayMode.label} · ${
-                                    com.wxn.reader.util.translation.BookTranslationManager
-                                        .findLanguage(activeCached.targetLang).displayName
-                                }",
-                                style = MaterialTheme.typography.labelMedium,
-                                fontWeight = FontWeight.SemiBold,
-                            )
+                itemsIndexed(
+                    items = flatItems,
+                    key = { _, item -> item.key },
+                    contentType = { _, item ->
+                        when (item) {
+                            is TranslatedListItem.ChapterHeader -> "chapterHeader"
+                            is TranslatedListItem.Paragraph -> "paragraph"
                         }
-                    }
-                    Spacer(modifier = Modifier.weight(1f))
-                    Surface(
-                        onClick = { viewModel.toggleTranslatedAudioListen() },
-                        shape = CircleShape,
-                        color = if (isPlaying) {
-                            MaterialTheme.colorScheme.primary
-                        } else {
-                            MaterialTheme.colorScheme.secondaryContainer
-                        },
-                        contentColor = if (isPlaying) {
-                            MaterialTheme.colorScheme.onPrimary
-                        } else {
-                            MaterialTheme.colorScheme.onSecondaryContainer
-                        },
-                    ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(5.dp),
-                        ) {
-                            Icon(
-                                imageVector = Icons.AutoMirrored.Rounded.VolumeUp,
-                                contentDescription = null,
-                                modifier = Modifier.size(15.dp),
-                            )
-                            Text(
-                                text = if (isPlaying) "Stop" else "Listen",
-                                style = MaterialTheme.typography.labelMedium,
-                                fontWeight = FontWeight.SemiBold,
-                            )
-                        }
-                    }
-                }
-
-                LazyColumn(
-                    state = listState,
-                    modifier = Modifier.fillMaxSize(),
-                    contentPadding = PaddingValues(
-                        start = 20.dp,
-                        end = 20.dp,
-                        top = 8.dp,
-                        bottom = bottomClearance,
-                    ),
-                    verticalArrangement = Arrangement.spacedBy(14.dp),
-                ) {
-                    itemsIndexed(activeCached.translatedParagraphs) { idx, translatedPara ->
-                        val originalPara = activeCached.originalParagraphs.getOrNull(idx).orEmpty()
-                        val isSpoken = isPlaying && idx == mappedActiveParaIdx
-                        val dimAlpha = if (isPlaying && highlightStyle == TtsHighlightStyle.FOCUS_DIMMING && !isSpoken) {
-                            0.42f
-                        } else 1f
-                        val containerColor = when {
-                            isSpoken && highlightStyle == TtsHighlightStyle.SOFT_TONAL_PILL ->
-                                MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.65f)
-                            isSpoken && highlightStyle == TtsHighlightStyle.LEFT_ACCENT_BAR ->
-                                MaterialTheme.colorScheme.primary.copy(alpha = 0.08f)
-                            else -> Color.Transparent
-                        }
-
-                        Surface(
-                            shape = RoundedCornerShape(14.dp),
-                            color = containerColor,
-                            modifier = Modifier.fillMaxWidth(),
-                        ) {
-                            Row(
+                    },
+                ) { _, item ->
+                    when (item) {
+                        is TranslatedListItem.ChapterHeader -> {
+                            val dimAlpha = if (isPlaying && highlightStyle == TtsHighlightStyle.FOCUS_DIMMING && !item.isSpoken) {
+                                0.42f
+                            } else 1f
+                            Column(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .height(IntrinsicSize.Min)
-                                    .padding(
-                                        horizontal = if (isSpoken && highlightStyle != TtsHighlightStyle.EXPRESSIVE_TYPE) 10.dp else 2.dp,
-                                        vertical = 4.dp,
-                                    ),
+                                    .padding(top = titleTopSpacingDp, bottom = titleBottomSpacingDp),
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.spacedBy(8.dp),
                             ) {
-                                if (isSpoken && highlightStyle == TtsHighlightStyle.LEFT_ACCENT_BAR) {
-                                    Box(
-                                        modifier = Modifier
-                                            .width(3.5.dp)
-                                            .fillMaxHeight()
-                                            .background(MaterialTheme.colorScheme.primary, CircleShape),
-                                    )
-                                    Spacer(modifier = Modifier.width(10.dp))
-                                }
-                                Column(
-                                    verticalArrangement = Arrangement.spacedBy(5.dp),
-                                    modifier = Modifier.weight(1f),
-                                ) {
-                                    if (isBilingual && originalPara.isNotBlank()) {
-                                        Text(
-                                            text = originalPara,
-                                            style = MaterialTheme.typography.bodyMedium.copy(
-                                                lineHeight = bodyFontSp * 1.35f,
-                                            ),
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = dimAlpha),
-                                        )
-                                    }
+                                if (item.originalTitleSubtitle != null) {
                                     Text(
-                                        text = translatedPara,
-                                        style = MaterialTheme.typography.bodyLarge.copy(
+                                        text = item.originalTitleSubtitle,
+                                        fontFamily = headingFontFamily,
+                                        fontSize = (bodyFontSp.value * 0.95f).sp,
+                                        lineHeight = (bodyFontSp.value * 1.25f).sp,
+                                        letterSpacing = letterSpacingEm,
+                                        fontWeight = FontWeight.Medium,
+                                        textAlign = TextAlign.Center,
+                                        color = resolvedTextColor.copy(alpha = 0.62f * dimAlpha),
+                                        modifier = Modifier.fillMaxWidth(),
+                                    )
+                                }
+                                Text(
+                                    text = item.displayTitle,
+                                    fontFamily = headingFontFamily,
+                                    fontSize = titleFontSp,
+                                    lineHeight = (titleFontSp.value * 1.25f).sp,
+                                    letterSpacing = letterSpacingEm,
+                                    fontWeight = FontWeight.Bold,
+                                    textAlign = TextAlign.Center,
+                                    color = if (item.isSpoken && highlightStyle == TtsHighlightStyle.EXPRESSIVE_TYPE) {
+                                        MaterialTheme.colorScheme.primary
+                                    } else {
+                                        resolvedTextColor.copy(alpha = dimAlpha)
+                                    },
+                                    modifier = Modifier.fillMaxWidth(),
+                                )
+                                if (item.isPrefetching) {
+                                    Surface(
+                                        shape = CircleShape,
+                                        color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.72f),
+                                        contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
+                                    ) {
+                                        Row(
+                                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                        ) {
+                                            ExpressiveLoadingIndicator(
+                                                modifier = Modifier.size(16.dp),
+                                                color = MaterialTheme.colorScheme.onSecondaryContainer,
+                                                strokeWidth = 2.dp,
+                                            )
+                                            Text(
+                                                text = "Translating…",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                fontWeight = FontWeight.Medium,
+                                                maxLines = 1,
+                                                softWrap = false,
+                                            )
+                                        }
+                                    }
+                                } else if (item.showFallbackTranslatePill) {
+                                    Surface(
+                                        onClick = { viewModel.translateChapterFromOverlay(item.chapterIndex) },
+                                        shape = CircleShape,
+                                        color = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.85f),
+                                        contentColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    ) {
+                                        Row(
+                                            modifier = Modifier.padding(horizontal = 11.dp, vertical = 5.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(5.dp),
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Rounded.Translate,
+                                                contentDescription = null,
+                                                modifier = Modifier.size(13.dp),
+                                            )
+                                            Text(
+                                                text = "Original · Translate",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                fontWeight = FontWeight.Medium,
+                                                maxLines = 1,
+                                                softWrap = false,
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        is TranslatedListItem.Paragraph -> {
+                            val isSpoken = item.isSpoken
+                            val dimAlpha = if (isPlaying && highlightStyle == TtsHighlightStyle.FOCUS_DIMMING && !isSpoken) {
+                                0.42f
+                            } else 1f
+                            val containerColor = when {
+                                isSpoken && highlightStyle == TtsHighlightStyle.SOFT_TONAL_PILL ->
+                                    MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.65f)
+                                isSpoken && highlightStyle == TtsHighlightStyle.LEFT_ACCENT_BAR ->
+                                    MaterialTheme.colorScheme.primary.copy(alpha = 0.08f)
+                                else -> Color.Transparent
+                            }
+                            Surface(
+                                shape = RoundedCornerShape(12.dp),
+                                color = containerColor,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(bottom = paragraphSpacingDp),
+                            ) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .height(IntrinsicSize.Min)
+                                        .padding(
+                                            horizontal = if (isSpoken && highlightStyle != TtsHighlightStyle.EXPRESSIVE_TYPE) 8.dp else 0.dp,
+                                            vertical = if (isSpoken && highlightStyle != TtsHighlightStyle.EXPRESSIVE_TYPE) 3.dp else 0.dp,
+                                        ),
+                                ) {
+                                    if (isSpoken && highlightStyle == TtsHighlightStyle.LEFT_ACCENT_BAR) {
+                                        Box(
+                                            modifier = Modifier
+                                                .width(3.5.dp)
+                                                .fillMaxHeight()
+                                                .background(MaterialTheme.colorScheme.primary, CircleShape),
+                                        )
+                                        Spacer(modifier = Modifier.width(10.dp))
+                                    }
+                                    Column(
+                                        verticalArrangement = Arrangement.spacedBy(5.dp),
+                                        modifier = Modifier.weight(1f),
+                                    ) {
+                                        if (item.secondaryOriginalText != null) {
+                                            Text(
+                                                text = item.secondaryOriginalText,
+                                                fontFamily = bodyFontFamily,
+                                                fontSize = (bodyFontSp.value * 0.90f).sp,
+                                                lineHeight = (lineHeightSp.value * 0.90f).sp,
+                                                letterSpacing = letterSpacingEm,
+                                                textAlign = bodyTextAlign,
+                                                style = MaterialTheme.typography.bodyMedium.copy(
+                                                    textIndent = bodyTextIndent,
+                                                ),
+                                                color = resolvedTextColor.copy(alpha = 0.64f * dimAlpha),
+                                                modifier = Modifier.fillMaxWidth(),
+                                            )
+                                        }
+                                        Text(
+                                            text = item.primaryText,
+                                            fontFamily = bodyFontFamily,
                                             fontSize = bodyFontSp,
-                                            lineHeight = bodyFontSp * 1.48f,
+                                            lineHeight = lineHeightSp,
+                                            letterSpacing = letterSpacingEm,
+                                            textAlign = bodyTextAlign,
                                             fontWeight = if (isSpoken && highlightStyle == TtsHighlightStyle.EXPRESSIVE_TYPE) {
                                                 FontWeight.SemiBold
-                                            } else FontWeight.Normal,
-                                        ),
-                                        color = if (isSpoken && highlightStyle == TtsHighlightStyle.EXPRESSIVE_TYPE) {
-                                            MaterialTheme.colorScheme.primary
-                                        } else {
-                                            MaterialTheme.colorScheme.onSurface.copy(alpha = dimAlpha)
-                                        },
-                                    )
+                                            } else {
+                                                FontWeight.Normal
+                                            },
+                                            style = MaterialTheme.typography.bodyLarge.copy(
+                                                textIndent = bodyTextIndent,
+                                            ),
+                                            color = if (isSpoken && highlightStyle == TtsHighlightStyle.EXPRESSIVE_TYPE) {
+                                                MaterialTheme.colorScheme.primary
+                                            } else {
+                                                resolvedTextColor.copy(alpha = dimAlpha)
+                                            },
+                                            modifier = Modifier.fillMaxWidth(),
+                                        )
+                                    }
                                 }
                             }
                         }
@@ -1440,8 +1885,76 @@ internal fun ChapterTranslatedOverlay(
                 }
             }
 
-            AnimatedVisibility(
-                visible = isPlaying && autoScrollPausedByUser && offscreenDirection != 0 && mappedActiveParaIdx >= 0,
+            val showRecenterPill = isPlaying && autoScrollPausedByUser && offscreenDirection != 0 && spokenFlatItemIndex >= 0
+            // LOCKED Option B: Quiet floating 1-tap tonal pill when N+1 translation arrives while reading N+1 in English
+            androidx.compose.animation.AnimatedVisibility(
+                visible = showOptionBReadyPill,
+                enter = fadeIn(tween(220)),
+                exit = fadeOut(tween(160)),
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .displayCutoutPadding()
+                    .padding(bottom = bottomClearance + if (showRecenterPill) 56.dp else 12.dp),
+            ) {
+                val targetCh = pendingChapterIdx
+                val langLabel = translateState.pendingReadyLangName.orEmpty()
+                Surface(
+                    onClick = {
+                        if (targetCh != null) {
+                            val anchorInfo = listState.layoutInfo.visibleItemsInfo.firstOrNull { info ->
+                                flatItems.getOrNull(info.index)?.chapterIndex == targetCh
+                            } ?: listState.layoutInfo.visibleItemsInfo.firstOrNull()
+                            val anchorItem = anchorInfo?.let { flatItems.getOrNull(it.index) }
+                            if (anchorInfo != null && anchorItem != null) {
+                                val anchorPara = when (anchorItem) {
+                                    is TranslatedListItem.Paragraph -> anchorItem.paragraphIndex
+                                    is TranslatedListItem.ChapterHeader -> anchorItem.paragraphIndex
+                                }
+                                val savedOffset = if (anchorInfo.index == listState.firstVisibleItemIndex) {
+                                    listState.firstVisibleItemScrollOffset
+                                } else {
+                                    (-anchorInfo.offset).coerceAtLeast(0)
+                                }
+                                pendingAnchorRestore = TranslatedAnchorRestore(
+                                    chapterIndex = anchorItem.chapterIndex,
+                                    paragraphIndex = anchorPara,
+                                    scrollOffset = savedOffset,
+                                )
+                            }
+                            viewModel.applyPendingTranslatedChapter(targetCh)
+                        }
+                    },
+                    shape = CircleShape,
+                    color = MaterialTheme.colorScheme.secondaryContainer,
+                    contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
+                    tonalElevation = 4.dp,
+                    shadowElevation = 4.dp,
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 9.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(7.dp),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Translate,
+                            contentDescription = null,
+                            modifier = Modifier.size(16.dp),
+                        )
+                        Text(
+                            text = "$langLabel ready · Switch",
+                            style = MaterialTheme.typography.labelLarge,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1,
+                            softWrap = false,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                }
+            }
+
+            // Smart Auto-Follow recenter pill when user scrolled away during active playback
+            androidx.compose.animation.AnimatedVisibility(
+                visible = isPlaying && autoScrollPausedByUser && offscreenDirection != 0 && spokenFlatItemIndex >= 0,
                 enter = fadeIn(tween(180)),
                 exit = fadeOut(tween(140)),
                 modifier = Modifier
@@ -1460,7 +1973,7 @@ internal fun ChapterTranslatedOverlay(
                                 val viewportHeight = (layoutInfo.viewportEndOffset - layoutInfo.viewportStartOffset).coerceAtLeast(1)
                                 val readableHeight = (viewportHeight - playerOccludedPx).coerceAtLeast((viewportHeight * 0.35f).toInt())
                                 val desiredViewportY = (readableHeight * 0.36f).toInt()
-                                listState.animateScrollToItem(index = mappedActiveParaIdx, scrollOffset = -desiredViewportY)
+                                listState.animateScrollToItem(index = spokenFlatItemIndex, scrollOffset = -desiredViewportY)
                             } finally {
                                 isProgrammaticScroll = false
                             }
