@@ -3017,6 +3017,8 @@ internal fun EngineQuickSwitcherPanel(
                         Triple(GeminiTtsClient.MODEL_FLASH, "Flash", Icons.Rounded.AutoAwesome),
                     )
                     val modelInteractions = remember { List(modelOptions.size) { MutableInteractionSource() } }
+                    val modelLeadingShapes = ButtonGroupDefaults.connectedLeadingButtonShapes()
+                    val modelTrailingShapes = ButtonGroupDefaults.connectedTrailingButtonShapes()
                     ButtonGroup(
                         overflowIndicator = {},
                         horizontalArrangement = Arrangement.spacedBy(ButtonGroupDefaults.ConnectedSpaceBetween),
@@ -3028,9 +3030,9 @@ internal fun EngineQuickSwitcherPanel(
                             val isLive = liveGeminiModel == modelId
                             val interaction = modelInteractions[index]
                             val shapes = if (index == 0) {
-                                ButtonGroupDefaults.connectedLeadingButtonShapes()
+                                modelLeadingShapes
                             } else {
-                                ButtonGroupDefaults.connectedTrailingButtonShapes()
+                                modelTrailingShapes
                             }
                             customItem(
                                 buttonGroupContent = {
