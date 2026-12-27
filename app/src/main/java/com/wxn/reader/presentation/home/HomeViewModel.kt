@@ -69,6 +69,7 @@ import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
@@ -126,6 +127,31 @@ class HomeViewModel
 
     val ttsState: StateFlow<TtsState> = ttsStateHolder.state
 
+    private val geminiCredentialStore by lazy {
+        com.wxn.reader.util.tts.GeminiTtsCredentialStore(context)
+    }
+
+    val ttsPreferences: StateFlow<com.wxn.bookread.data.model.preference.TtsPreferences> =
+        ttsPreferencesUtil.ttsPreferencesFlow
+            .stateIn(
+                scope = viewModelScope,
+                started = kotlinx.coroutines.flow.SharingStarted.WhileSubscribed(5_000L),
+                initialValue = TtsPreferencesUtil.defaultPreferences,
+            )
+
+    val hasGeminiKeys: StateFlow<Boolean> = geminiCredentialStore.apiKeysFlow
+        .map { keys -> keys.any { it.isNotBlank() } }
+        .stateIn(
+            scope = viewModelScope,
+            started = kotlinx.coroutines.flow.SharingStarted.WhileSubscribed(5_000L),
+            initialValue = geminiCredentialStore.hasApiKey(),
+        )
+
+    private val _endOfChapterSleepArmed = MutableStateFlow(false)
+    val endOfChapterSleepArmed: StateFlow<Boolean> = _endOfChapterSleepArmed.asStateFlow()
+    private var endOfChapterArmedAtChapter: Int = -1
+    private var endOfChapterWatchJob: Job? = null
+
     @OptIn(UnstableApi::class)
     fun toggleTtsPlayPause() {
         val st = ttsStateHolder.state.value
@@ -138,6 +164,7 @@ class HomeViewModel
 
     @OptIn(UnstableApi::class)
     fun stopTtsFromMiniBar() {
+        disarmEndOfChapterSleep()
         ttsServiceController.stop(context)
     }
 
@@ -181,6 +208,155 @@ class HomeViewModel
             if (prefs.nowPlayingLastSheetMode != modeName) {
                 ttsPreferencesUtil.updatePreferences(prefs.copy(nowPlayingLastSheetMode = modeName))
             }
+        }
+    }
+
+    @OptIn(UnstableApi::class)
+    fun setOuterPlayerSleepMinutes(minutes: Int) {
+        disarmEndOfChapterSleep()
+        val hours = if (minutes <= 0) 0f else minutes / 60f
+        ttsServiceController.setPlayTime(context, hours)
+    }
+
+    @OptIn(UnstableApi::class)
+    fun setOuterPlayerSleepEndOfChapter() {
+        ttsServiceController.setPlayTime(context, 0f)
+        val currentCh = ttsStateHolder.state.value.currentChapterIndex
+        endOfChapterArmedAtChapter = currentCh
+        _endOfChapterSleepArmed.value = true
+        endOfChapterWatchJob?.cancel()
+        endOfChapterWatchJob = viewModelScope.launch {
+            ttsStateHolder.state.collect { st ->
+                if (!_endOfChapterSleepArmed.value) return@collect
+                if (st.ttsPlayerStatus == TtsPlaybackStatus.IDLE) {
+                    disarmEndOfChapterSleep()
+                } else if (st.currentChapterIndex != endOfChapterArmedAtChapter && st.ttsPlayerStatus.isPlaying) {
+                    disarmEndOfChapterSleep()
+                    ttsServiceController.pause(context)
+                }
+            }
+        }
+    }
+
+    private fun disarmEndOfChapterSleep() {
+        _endOfChapterSleepArmed.value = false
+        endOfChapterArmedAtChapter = -1
+        endOfChapterWatchJob?.cancel()
+        endOfChapterWatchJob = null
+    }
+
+    @OptIn(UnstableApi::class)
+    fun setOuterPlayerEngine(engine: com.wxn.base.bean.TTSEngineType) {
+        viewModelScope.launchIO {
+            val prefs = ttsPreferencesUtil.ttsPreferencesFlow.firstOrNull() ?: return@launchIO
+            val updated = prefs.copy(ttsEngineType = engine)
+            ttsPreferencesUtil.updatePreferences(updated)
+            hotSwapOuterPlayerConfig(updated)
+        }
+    }
+
+    @OptIn(UnstableApi::class)
+    fun setOuterPlayerGeminiModel(modelId: String) {
+        viewModelScope.launchIO {
+            val prefs = ttsPreferencesUtil.ttsPreferencesFlow.firstOrNull() ?: return@launchIO
+            val updated = prefs.copy(
+                ttsEngineType = com.wxn.base.bean.TTSEngineType.GEMINI,
+                geminiModel = modelId,
+            )
+            ttsPreferencesUtil.updatePreferences(updated)
+            hotSwapOuterPlayerConfig(updated)
+        }
+    }
+
+    @OptIn(UnstableApi::class)
+    fun setOuterPlayerGeminiVoice(voiceId: String) {
+        viewModelScope.launchIO {
+            val prefs = ttsPreferencesUtil.ttsPreferencesFlow.firstOrNull() ?: return@launchIO
+            val clean = com.wxn.reader.util.tts.GeminiTtsClient.sanitizeCoreVoiceName(voiceId)
+            val updated = prefs.copy(
+                ttsEngineType = com.wxn.base.bean.TTSEngineType.GEMINI,
+                geminiVoice = clean,
+            )
+            ttsPreferencesUtil.updatePreferences(updated)
+            hotSwapOuterPlayerConfig(updated)
+        }
+    }
+
+    @OptIn(UnstableApi::class)
+    fun setOuterPlayerEdgeVoice(voiceShortName: String) {
+        viewModelScope.launchIO {
+            val prefs = ttsPreferencesUtil.ttsPreferencesFlow.firstOrNull() ?: return@launchIO
+            val updated = prefs.copy(
+                ttsEngineType = com.wxn.base.bean.TTSEngineType.EDGE_TTS,
+                edgeVoice = voiceShortName,
+            )
+            ttsPreferencesUtil.updatePreferences(updated)
+            hotSwapOuterPlayerConfig(updated)
+        }
+    }
+
+    @OptIn(UnstableApi::class)
+    private fun hotSwapOuterPlayerConfig(prefs: com.wxn.bookread.data.model.preference.TtsPreferences) {
+        val st = ttsStateHolder.state.value
+        val engineCode = prefs.ttsEngineType.engineCode
+        ttsStateHolder.update {
+            it.copy(
+                engineType = engineCode,
+                activeEngineType = engineCode,
+                geminiModel = prefs.geminiModel,
+                activeGeminiModel = prefs.geminiModel,
+                geminiVoice = prefs.geminiVoice,
+                edgeVoice = prefs.edgeVoice,
+                dualVoiceHindiDialogue = if (prefs.ttsEngineType == com.wxn.base.bean.TTSEngineType.GEMINI) {
+                    prefs.dualVoiceHindiDialogue
+                } else {
+                    false
+                },
+                hindiDialogueVoice = prefs.hindiDialogueVoice,
+                fallbackPolicy = prefs.fallbackPolicy,
+            )
+        }
+        if (st.ttsPlayerStatus == TtsPlaybackStatus.IDLE || st.speakingSentences.isEmpty()) return
+        val cfg = com.wxn.base.bean.TtsConfig(
+            engineType = engineCode,
+            engineModel = st.engineModel,
+            modelType = st.modelType,
+            modelDir = "",
+            baseDatas = st.baseModelDatas,
+            speakerNum = st.speakerNum,
+            speaker = st.modelSpeaker,
+            speed = st.speed,
+            pitch = st.pitch,
+            language = st.language.toLanguageTag(),
+            geminiApiKey = geminiCredentialStore.getApiKey(),
+            geminiModel = prefs.geminiModel,
+            geminiVoice = com.wxn.reader.util.tts.GeminiTtsClient.sanitizeCoreVoiceName(prefs.geminiVoice),
+            geminiStylePrompt = prefs.geminiStylePrompt,
+            edgeVoice = prefs.edgeVoice,
+            bookId = st.bookId,
+            fallbackPolicy = prefs.fallbackPolicy,
+            dualVoiceHindiDialogue = prefs.ttsEngineType == com.wxn.base.bean.TTSEngineType.GEMINI &&
+                prefs.dualVoiceHindiDialogue,
+            hindiDialogueVoice = prefs.hindiDialogueVoice,
+            geminiApiKeys = geminiCredentialStore.getApiKeys(),
+            devanagariHinglishAudio = prefs.devanagariHinglishAudio,
+            customPronunciationsJson = prefs.customPronunciationsJson,
+            audioPoolMaxMb = prefs.audioPoolMaxMb,
+            highlightSyncOffsetMs = kotlin.math.round(prefs.highlightSyncOffsetSec * 1000f).toLong(),
+            studioVoicePolish = prefs.studioVoicePolish,
+        )
+        runCatching {
+            val intent = android.content.Intent(context, com.wxn.reader.service.TtsPlaybackService::class.java).apply {
+                action = com.wxn.reader.service.TtsPlaybackService.ACTION_SET_CONFIG
+                putExtra(com.wxn.reader.service.TtsPlaybackService.EXTRA_CONFIG, cfg)
+            }
+            if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.O) {
+                context.startForegroundService(intent)
+            } else {
+                context.startService(intent)
+            }
+        }.onFailure { err ->
+            Logger.w("HomeViewModel: hotSwapOuterPlayerConfig failed: ${err.message}")
         }
     }
 

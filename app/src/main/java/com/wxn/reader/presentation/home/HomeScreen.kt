@@ -548,6 +548,9 @@ fun HomeScreen(
         var miniBarHeightPx by remember { mutableIntStateOf(0) }
         val density = LocalDensity.current
         val ttsState by viewModel.ttsState.collectAsStateWithLifecycle()
+        val ttsPreferences by viewModel.ttsPreferences.collectAsStateWithLifecycle()
+        val hasGeminiKeys by viewModel.hasGeminiKeys.collectAsStateWithLifecycle()
+        val endOfChapterSleepArmed by viewModel.endOfChapterSleepArmed.collectAsStateWithLifecycle()
         val isMiniBarVisible = !selectionMode &&
             selectedTabRow in 0..2 &&
             ttsState.ttsPlayerStatus != TtsPlaybackStatus.IDLE &&
@@ -1000,6 +1003,15 @@ fun HomeScreen(
                     onScrubFinished = { viewModel.seekTtsToProgress(it) },
                     onSeekToSentence = { viewModel.seekTtsToSentence(it) },
                     onRememberSheetMode = { viewModel.updateNowPlayingLastSheetMode(it) },
+                    playerButtonStyle = ttsPreferences.playerButtonStyle,
+                    hasGeminiKeys = hasGeminiKeys,
+                    endOfChapterSleepArmed = endOfChapterSleepArmed,
+                    onSelectEngine = { viewModel.setOuterPlayerEngine(it) },
+                    onSelectGeminiModel = { viewModel.setOuterPlayerGeminiModel(it) },
+                    onSelectGeminiVoice = { viewModel.setOuterPlayerGeminiVoice(it) },
+                    onSelectEdgeVoice = { viewModel.setOuterPlayerEdgeVoice(it) },
+                    onSelectSleepMinutes = { viewModel.setOuterPlayerSleepMinutes(it) },
+                    onSelectSleepEndOfChapter = { viewModel.setOuterPlayerSleepEndOfChapter() },
                     onReadAlong = {
                         viewModel.openReadAlongBook { route ->
                             navController.navigate(route)

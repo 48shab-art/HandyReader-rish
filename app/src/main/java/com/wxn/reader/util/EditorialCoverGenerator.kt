@@ -2,6 +2,7 @@ package com.wxn.reader.util
 
 import android.content.Context
 import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.LinearGradient
@@ -15,6 +16,7 @@ import android.text.TextPaint
 import android.text.TextUtils
 import com.wxn.base.bean.Book
 import java.io.File
+import java.util.concurrent.ConcurrentHashMap
 import kotlin.math.abs
 
 /**
@@ -22,6 +24,10 @@ import kotlin.math.abs
  * for coverless books (including .epub, .pdf, .mobi, .txt, .md) and MediaSession artwork fallback.
  */
 object EditorialCoverGenerator {
+
+    private const val REGISTRY_PREFS = "handyreader_editorial_cover_registry"
+    private const val KEY_AUTO_COVERS = "auto_generated_cover_names"
+    private val autoCoverCache = ConcurrentHashMap<String, Boolean>()
 
     private data class GradientPalette(
         val topColor: Int,
@@ -38,6 +44,19 @@ object EditorialCoverGenerator {
         GradientPalette(0xFF2D3A2E.toInt(), 0xFF162017.toInt(), 0xFFDCE8DC.toInt()), // Moss Folio
         GradientPalette(0xFF3C3226.toInt(), 0xFF1F1912.toInt(), 0xFFF0DFC8.toInt()), // Warm Umber
     )
+
+    /**
+     * Exposes the deterministic hash palette (`topColor, bottomColor, accentColor`) so Compose
+     * 1:1 square auto-covers match [EditorialCoverGenerator] bitmaps exactly.
+     */
+    fun resolvePaletteColors(
+        title: String,
+        themeStartColor: Int? = null,
+        themeEndColor: Int? = null,
+    ): Triple<Int, Int, Int> {
+        val p = pickPalette(title, themeStartColor, themeEndColor)
+        return Triple(p.topColor, p.bottomColor, p.accentColor)
+    }
 
     fun generateCoverBitmap(
         title: String,
@@ -183,6 +202,134 @@ object EditorialCoverGenerator {
         return bitmap
     }
 
+    /**
+     * Dedicated 1:1 square centered-title editorial cover for Outer Player & Mini-Bar masking.
+     * Reserves >=20% safe padding on all 4 sides so scalloped shapes (SoftBurst, Clover, Cookie)
+     * never clip or slice the title text.
+     */
+    fun generateSquareCoverBitmap(
+        title: String,
+        author: String = "",
+        fileType: String = "",
+        themeStartColor: Int? = null,
+        themeEndColor: Int? = null,
+        size: Int = 600,
+    ): Bitmap {
+        val safeSize = size.coerceAtLeast(240)
+        val bitmap = Bitmap.createBitmap(safeSize, safeSize, Bitmap.Config.ARGB_8888)
+        val canvas = Canvas(bitmap)
+        val palette = pickPalette(title, themeStartColor, themeEndColor)
+
+        val bgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            shader = LinearGradient(
+                0f,
+                0f,
+                safeSize.toFloat() * 0.7f,
+                safeSize.toFloat(),
+                palette.topColor,
+                palette.bottomColor,
+                Shader.TileMode.CLAMP,
+            )
+        }
+        canvas.drawRect(0f, 0f, safeSize.toFloat(), safeSize.toFloat(), bgPaint)
+
+        val glowPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            shader = LinearGradient(
+                safeSize.toFloat(),
+                0f,
+                0f,
+                safeSize * 0.75f,
+                Color.argb(44, 255, 255, 255),
+                Color.TRANSPARENT,
+                Shader.TileMode.CLAMP,
+            )
+        }
+        canvas.drawRect(0f, 0f, safeSize.toFloat(), safeSize.toFloat(), glowPaint)
+
+        val ringPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            style = Paint.Style.STROKE
+            strokeWidth = (safeSize * 0.004f).coerceAtLeast(1.5f)
+            color = Color.argb(
+                64,
+                Color.red(palette.accentColor),
+                Color.green(palette.accentColor),
+                Color.blue(palette.accentColor),
+            )
+        }
+        canvas.drawCircle(safeSize * 0.5f, safeSize * 0.5f, safeSize * 0.36f, ringPaint)
+
+        // Safe zone >= 20% padding on all sides
+        val pad = safeSize * 0.20f
+        val contentWidth = (safeSize - pad * 2f).toInt().coerceAtLeast(80)
+
+        val displayTitle = title.trim().ifEmpty { "Untitled" }
+        val titleSize = when {
+            displayTitle.length <= 14 -> safeSize * 0.095f
+            displayTitle.length <= 32 -> safeSize * 0.076f
+            else -> safeSize * 0.062f
+        }
+        val titlePaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.rgb(248, 246, 240)
+            textSize = titleSize
+            typeface = Typeface.create(Typeface.SERIF, Typeface.BOLD)
+            setShadowLayer(safeSize * 0.01f, 0f, safeSize * 0.004f, Color.argb(95, 0, 0, 0))
+        }
+        val titleLayout = StaticLayout.Builder
+            .obtain(displayTitle, 0, displayTitle.length, titlePaint, contentWidth)
+            .setAlignment(Layout.Alignment.ALIGN_CENTER)
+            .setLineSpacing(0f, 1.15f)
+            .setMaxLines(4)
+            .setEllipsize(TextUtils.TruncateAt.END)
+            .build()
+
+        val subtitleText = author.trim().ifEmpty { fileType.trim().uppercase() }
+        val subtitleHeight = if (subtitleText.isNotEmpty()) safeSize * 0.068f else 0f
+        val blockHeight = titleLayout.height + subtitleHeight
+        val startY = ((safeSize - blockHeight) * 0.5f).coerceAtLeast(pad)
+
+        canvas.save()
+        canvas.translate(pad, startY)
+        titleLayout.draw(canvas)
+        canvas.restore()
+
+        if (subtitleText.isNotEmpty()) {
+            val ruleY = startY + titleLayout.height + safeSize * 0.024f
+            val rulePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                color = Color.argb(
+                    115,
+                    Color.red(palette.accentColor),
+                    Color.green(palette.accentColor),
+                    Color.blue(palette.accentColor),
+                )
+                strokeWidth = (safeSize * 0.0045f).coerceAtLeast(1.5f)
+            }
+            canvas.drawLine(safeSize * 0.42f, ruleY, safeSize * 0.58f, ruleY, rulePaint)
+
+            val subPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
+                color = Color.argb(
+                    205,
+                    Color.red(palette.accentColor),
+                    Color.green(palette.accentColor),
+                    Color.blue(palette.accentColor),
+                )
+                textSize = safeSize * 0.034f
+                typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.NORMAL)
+            }
+            val subLayout = StaticLayout.Builder
+                .obtain(subtitleText, 0, subtitleText.length, subPaint, contentWidth)
+                .setAlignment(Layout.Alignment.ALIGN_CENTER)
+                .setMaxLines(1)
+                .setEllipsize(TextUtils.TruncateAt.END)
+                .build()
+            canvas.save()
+            canvas.translate(pad, ruleY + safeSize * 0.018f)
+            subLayout.draw(canvas)
+            canvas.restore()
+        }
+
+        return bitmap
+    }
+
     fun needsGeneratedCover(coverImage: String?): Boolean {
         val trimmed = coverImage?.trim().orEmpty()
         if (trimmed.isEmpty()) return true
@@ -195,6 +342,58 @@ object EditorialCoverGenerator {
         val path = if (trimmed.startsWith("file://")) trimmed.removePrefix("file://") else trimmed
         val file = File(path)
         return !file.exists() || file.length() <= 0L
+    }
+
+    /**
+     * Detects whether [coverImage] is missing or was auto-generated by [EditorialCoverGenerator]
+     * (including pre-Stage-3 600x900 editorial covers inside `filesDir/covers/`).
+     */
+    fun isAutoGeneratedCover(
+        context: Context,
+        coverImage: String?,
+        fileType: String = "",
+    ): Boolean {
+        if (needsGeneratedCover(coverImage)) return true
+        val trimmed = coverImage!!.trim()
+        if (trimmed.startsWith("http://", ignoreCase = true) ||
+            trimmed.startsWith("https://", ignoreCase = true) ||
+            trimmed.startsWith("content://", ignoreCase = true)
+        ) {
+            return false
+        }
+        val path = if (trimmed.startsWith("file://")) trimmed.removePrefix("file://") else trimmed
+        val cacheKey = "$path|${fileType.lowercase()}"
+        autoCoverCache[cacheKey]?.let { return it }
+
+        val file = File(path)
+        val name = file.name
+        val prefs = context.applicationContext.getSharedPreferences(REGISTRY_PREFS, Context.MODE_PRIVATE)
+        val registered = prefs.getStringSet(KEY_AUTO_COVERS, emptySet()).orEmpty()
+        val ext = fileType.trim().lowercase()
+        val inCoversDir = path.contains("/covers/")
+        val detected = when {
+            name in registered -> true
+            inCoversDir && ext in setOf("txt", "md", "markdown") -> true
+            inCoversDir -> runCatching {
+                val opts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                BitmapFactory.decodeFile(path, opts)
+                opts.outWidth == 600 && opts.outHeight == 900
+            }.getOrDefault(false)
+            else -> false
+        }
+        autoCoverCache[cacheKey] = detected
+        return detected
+    }
+
+    private fun recordAutoGeneratedCover(context: Context, savedPath: String) {
+        val name = File(savedPath).name
+        if (name.isBlank()) return
+        val prefs = context.applicationContext.getSharedPreferences(REGISTRY_PREFS, Context.MODE_PRIVATE)
+        val existing = prefs.getStringSet(KEY_AUTO_COVERS, emptySet()).orEmpty().toMutableSet()
+        if (existing.add(name)) {
+            prefs.edit().putStringSet(KEY_AUTO_COVERS, existing).apply()
+        }
+        autoCoverCache.keys.removeAll { it.startsWith("$savedPath|") }
     }
 
     /**
@@ -221,7 +420,9 @@ object EditorialCoverGenerator {
             themeEndColor = themeEndColor,
         )
         return try {
-            ImageUtils.saveCoverImage(bmp, book.filePath, context)
+            ImageUtils.saveCoverImage(bmp, book.filePath, context)?.also { savedPath ->
+                recordAutoGeneratedCover(context, savedPath)
+            }
         } finally {
             bmp.recycle()
         }
