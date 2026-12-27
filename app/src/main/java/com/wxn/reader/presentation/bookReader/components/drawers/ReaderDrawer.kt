@@ -2,7 +2,6 @@ package com.wxn.reader.presentation.bookReader.components.drawers
 
 import android.net.Uri
 import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -42,7 +41,6 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilledTonalButton
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -83,6 +81,7 @@ import com.wxn.reader.presentation.bookReader.components.OfflineChapterQualityDi
 import com.wxn.reader.presentation.bookReader.components.formatOfflineBytesCompact
 import com.wxn.reader.presentation.mainReader.MainReadViewModel
 import com.wxn.reader.presentation.sharedComponents.FloatingMenuCard
+import com.wxn.reader.ui.theme.LocalAmoledBlack
 import com.wxn.reader.util.tts.offline.OfflineChapterDownloadState
 import com.wxn.reader.util.tts.offline.OfflineTtsMode
 import com.wxn.reader.util.tts.offline.SavedChapterVoiceInfo
@@ -129,6 +128,9 @@ fun ReaderDrawer(
 
     val pagerHeight = (LocalConfiguration.current.screenHeightDp * 0.44f).dp.coerceIn(240.dp, 380.dp)
 
+    val isAmoled = LocalAmoledBlack.current || MaterialTheme.colorScheme.background == Color.Black
+    val idleControlBg = if (isAmoled) Color(0xFF141418) else MaterialTheme.colorScheme.surfaceContainerHigh
+
     FloatingMenuCard(
         visible = isOpen,
         onDismiss = onClose,
@@ -167,8 +169,9 @@ fun ReaderDrawer(
                                 )
                             },
                             shape = CircleShape,
-                            color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                            color = idleControlBg,
                             contentColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                            tonalElevation = if (isAmoled) 0.dp else 1.dp,
                             modifier = Modifier.size(34.dp),
                         ) {
                             Box(contentAlignment = Alignment.Center) {
@@ -183,8 +186,9 @@ fun ReaderDrawer(
                     Surface(
                         onClick = onClose,
                         shape = CircleShape,
-                        color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                        color = idleControlBg,
                         contentColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                        tonalElevation = if (isAmoled) 0.dp else 1.dp,
                         modifier = Modifier.size(34.dp),
                     ) {
                         Box(contentAlignment = Alignment.Center) {
@@ -203,8 +207,8 @@ fun ReaderDrawer(
             LazyRow(
                 state = tabListState,
                 modifier = Modifier.fillMaxWidth(),
-                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 2.dp),
-                horizontalArrangement = Arrangement.spacedBy(5.dp),
+                contentPadding = PaddingValues(horizontal = 16.dp, vertical = 4.dp),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 itemsIndexed(tabTitles) { index, title ->
@@ -219,17 +223,14 @@ fun ReaderDrawer(
                         color = if (isSelected) {
                             MaterialTheme.colorScheme.secondaryContainer
                         } else {
-                            MaterialTheme.colorScheme.surfaceContainerHigh
+                            idleControlBg
                         },
                         contentColor = if (isSelected) {
                             MaterialTheme.colorScheme.onSecondaryContainer
                         } else {
                             MaterialTheme.colorScheme.onSurfaceVariant
                         },
-                        border = if (isSelected) null else BorderStroke(
-                            width = 1.dp,
-                            color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.25f),
-                        ),
+                        tonalElevation = 0.dp,
                     ) {
                         Text(
                             text = title,
@@ -237,17 +238,13 @@ fun ReaderDrawer(
                             fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Medium,
                             maxLines = 1,
                             softWrap = false,
-                            modifier = Modifier.padding(horizontal = 9.dp, vertical = 6.dp),
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
                         )
                     }
                 }
             }
 
-            Spacer(modifier = Modifier.height(10.dp))
-
-            HorizontalDivider(
-                color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f),
-            )
+            Spacer(modifier = Modifier.height(8.dp))
         },
     ) {
         HorizontalPager(
@@ -473,6 +470,9 @@ fun PdfChaptersDrawer(
     val navController = LocalNavController.current
     val screenHeightDp = LocalConfiguration.current.screenHeightDp.dp
 
+    val isAmoled = LocalAmoledBlack.current || MaterialTheme.colorScheme.background == Color.Black
+    val idleControlBg = if (isAmoled) Color(0xFF141418) else MaterialTheme.colorScheme.surfaceContainerHigh
+
     FloatingMenuCard(
         visible = isOpen,
         onDismiss = onClose,
@@ -510,8 +510,9 @@ fun PdfChaptersDrawer(
                                 )
                             },
                             shape = CircleShape,
-                            color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                            color = idleControlBg,
                             contentColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                            tonalElevation = if (isAmoled) 0.dp else 1.dp,
                             modifier = Modifier.size(34.dp),
                         ) {
                             Box(contentAlignment = Alignment.Center) {
@@ -526,8 +527,9 @@ fun PdfChaptersDrawer(
                     Surface(
                         onClick = onClose,
                         shape = CircleShape,
-                        color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                        color = idleControlBg,
                         contentColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                        tonalElevation = if (isAmoled) 0.dp else 1.dp,
                         modifier = Modifier.size(34.dp),
                     ) {
                         Box(contentAlignment = Alignment.Center) {
@@ -540,10 +542,7 @@ fun PdfChaptersDrawer(
                     }
                 }
             }
-            Spacer(modifier = Modifier.height(8.dp))
-            HorizontalDivider(
-                color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f),
-            )
+            Spacer(modifier = Modifier.height(6.dp))
         },
     ) {
         val isExpanded = com.wxn.reader.presentation.sharedComponents.LocalFloatingMenuExpanded.current

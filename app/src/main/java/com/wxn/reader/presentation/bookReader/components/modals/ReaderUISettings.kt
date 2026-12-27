@@ -7,7 +7,13 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
@@ -25,6 +31,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
@@ -41,6 +48,7 @@ import androidx.compose.material.icons.filled.FileDownload
 import androidx.compose.material.icons.filled.PhotoSizeSelectActual
 import androidx.compose.material.icons.filled.Public
 import androidx.compose.material.icons.filled.PublicOff
+import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material3.ButtonDefaults
@@ -51,18 +59,12 @@ import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.ListItem
 import androidx.compose.material3.ListItemDefaults
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.SegmentedButton
-import androidx.compose.material3.SegmentedButtonDefaults
-import androidx.compose.material3.SingleChoiceSegmentedButtonRow
 import androidx.compose.material3.Surface
-import androidx.compose.material3.Switch
-import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.minimumInteractiveComponentSize
@@ -108,6 +110,9 @@ import com.wxn.reader.navigation.Screens
 import com.wxn.reader.presentation.mainReader.MainReadViewModel
 import com.wxn.reader.presentation.sharedComponents.FloatingMenuCard
 import com.wxn.reader.presentation.sharedComponents.LocalFloatingMenuExpanded
+import com.wxn.reader.ui.theme.LocalAmoledBlack
+import com.wxn.reader.ui.theme.ReaderThemeEntry
+import com.wxn.reader.ui.theme.ReaderThemePresets
 import com.wxn.reader.util.ColorPicker
 import com.wxn.reader.util.PermissionHandler
 import com.wxn.reader.util.LoadingPanel
@@ -194,10 +199,13 @@ fun ReaderUISettings(
             viewModel.applyAutoModeSwitch(systemInDarkTheme)
         }
     }
-    // 面板打开时刷新 * 号标识
+    // 面板打开时刷新 * 号标识；关闭时重置子页面回 Appearance 根页
     LaunchedEffect(visible) {
         if (visible) {
             viewModel.refreshModifiedThemeIds()
+        } else {
+            showDialog = false
+            pagerState.scrollToPage(0)
         }
     }
 
@@ -301,9 +309,7 @@ fun ReaderUISettings(
         val pagerMaxHeight = (LocalConfiguration.current.screenHeightDp * (if (isSheetExpanded) 0.62f else 0.30f))
             .dp.coerceIn(210.dp, 540.dp)
         Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 16.dp),
+            modifier = Modifier.fillMaxWidth(),
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
             Spacer(modifier = Modifier.height(8.dp))
@@ -331,77 +337,51 @@ fun ReaderUISettings(
                                 .verticalScroll(rememberScrollState()),
                             horizontalAlignment = Alignment.CenterHorizontally
                         ) {
-
-
-
-
-                            // 阅读主题模式切换器（borderless tonal pill morph）
-                            Surface(
-                                shape = CircleShape,
-                                color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(horizontal = 24.dp),
-                            ) {
-                                Row(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .padding(4.dp),
-                                    horizontalArrangement = Arrangement.spacedBy(4.dp),
-                                ) {
-                                    val modes = listOf(
-                                        com.wxn.bookread.data.model.preference.ReaderThemeMode.LIGHT to R.string.reader_theme_mode_light,
-                                        com.wxn.bookread.data.model.preference.ReaderThemeMode.DARK to R.string.reader_theme_mode_dark,
-                                        com.wxn.bookread.data.model.preference.ReaderThemeMode.AUTO to R.string.reader_theme_mode_auto,
-                                    )
-                                    modes.forEach { (mode, labelRes) ->
-                                        val selected = readerThemeMode == mode
-                                        Surface(
-                                            onClick = { viewModel.updateReaderThemeMode(mode) },
-                                            shape = if (selected) CircleShape else RoundedCornerShape(12.dp),
-                                            color = if (selected) {
-                                                MaterialTheme.colorScheme.primary
-                                            } else {
-                                                Color.Transparent
-                                            },
-                                            contentColor = if (selected) {
-                                                MaterialTheme.colorScheme.onPrimary
-                                            } else {
-                                                MaterialTheme.colorScheme.onSurfaceVariant
-                                            },
-                                            modifier = Modifier.weight(1f),
-                                        ) {
-                                            Box(
-                                                modifier = Modifier
-                                                    .fillMaxWidth()
-                                                    .padding(vertical = 8.dp),
-                                                contentAlignment = Alignment.Center,
-                                            ) {
-                                                Text(
-                                                    text = stringResource(labelRes),
-                                                    style = MaterialTheme.typography.labelMedium,
-                                                    fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
-                                                    maxLines = 1,
-                                                    softWrap = false,
-                                                )
-                                            }
+                            // 阅读主题模式切换器（M3 1.5.0 Connected ButtonGroup）
+                            ConnectedOptionButtonGroup(
+                                options = listOf(
+                                    com.wxn.bookread.data.model.preference.ReaderThemeMode.LIGHT,
+                                    com.wxn.bookread.data.model.preference.ReaderThemeMode.DARK,
+                                    com.wxn.bookread.data.model.preference.ReaderThemeMode.AUTO,
+                                ),
+                                selectedOption = readerThemeMode,
+                                labelProvider = { mode ->
+                                    stringResource(
+                                        when (mode) {
+                                            com.wxn.bookread.data.model.preference.ReaderThemeMode.LIGHT -> R.string.reader_theme_mode_light
+                                            com.wxn.bookread.data.model.preference.ReaderThemeMode.DARK -> R.string.reader_theme_mode_dark
+                                            com.wxn.bookread.data.model.preference.ReaderThemeMode.AUTO -> R.string.reader_theme_mode_auto
                                         }
-                                    }
+                                    )
+                                },
+                                onSelect = { mode -> viewModel.updateReaderThemeMode(mode) },
+                                horizontalPadding = 24.dp,
+                            )
+
+                            Spacer(modifier = Modifier.height(12.dp))
+
+                            // Edge-to-edge Theme cards carousel (contentPadding prevents mid-word clipping)
+                            val themeEntries = if (effectiveIsDark) {
+                                ReaderThemePresets.DARK_THEMES
+                            } else {
+                                ReaderThemePresets.LIGHT_THEMES
+                            }
+                            LazyRow(
+                                modifier = Modifier.fillMaxWidth(),
+                                contentPadding = PaddingValues(horizontal = 24.dp),
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            ) {
+                                items(themeEntries, key = { it.themeId }) { entry ->
+                                    ReaderThemeCarouselCard(
+                                        entry = entry,
+                                        isSelected = entry.themeId == readerPreferences.readerThemeId,
+                                        isModified = entry.themeId in modifiedThemeIds,
+                                        onSelect = { viewModel.switchTheme(entry.themeId) },
+                                    )
                                 }
                             }
 
-                            Spacer(modifier = Modifier.height(8.dp))
-
-                            // 阅读主题选择器（置顶，先选主题再细调排版）
-                            ReaderThemeSelector(
-                                selectedThemeId = readerPreferences.readerThemeId,
-                                onSelectTheme = { viewModel.switchTheme(it) },
-                                isDarkMode = effectiveIsDark,
-                                modifiedThemeIds = modifiedThemeIds
-                            )
-                            Spacer(modifier = Modifier.height(8.dp))
-                            HorizontalDivider()
-                            Spacer(modifier = Modifier.height(8.dp))
+                            Spacer(modifier = Modifier.height(16.dp))
 
                             SectionHeader(title = stringResource(R.string.font_settings))
 
@@ -457,8 +437,9 @@ fun ReaderUISettings(
                                 },
                             )
 
-                            // 「书籍字体颜色」三态开关（AS-1 P2：智能对比 / 跟随主题 / 跟随书籍）。
-                            // 紧随文字颜色色板（色板=用户色本体，开关=作者色策略，从属关系由紧邻排版表达）
+                            Spacer(modifier = Modifier.height(12.dp))
+
+                            // 「书籍字体颜色」三态开关（M3 1.5.0 Connected ButtonGroup）
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
@@ -468,67 +449,31 @@ fun ReaderUISettings(
                             ) {
                                 Text(
                                     text = stringResource(R.string.book_color_mode),
-                                    style = MaterialTheme.typography.bodyMedium
+                                    style = MaterialTheme.typography.bodyMedium,
                                 )
                             }
-                            Surface(
-                                shape = CircleShape,
-                                color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(horizontal = 24.dp),
-                            ) {
-                                Row(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .padding(4.dp),
-                                    horizontalArrangement = Arrangement.spacedBy(4.dp),
-                                ) {
-                                    val colorModes = listOf(
-                                        BookColorMode.SMART to R.string.book_color_mode_smart,
-                                        BookColorMode.THEME to R.string.book_color_mode_theme,
-                                        BookColorMode.BOOK to R.string.book_color_mode_book,
-                                    )
-                                    colorModes.forEach { (mode, labelRes) ->
-                                        val selected = readerPreferences.bookColorMode == mode
-                                        Surface(
-                                            onClick = { viewModel.updateBookColorMode(mode) },
-                                            shape = if (selected) CircleShape else RoundedCornerShape(12.dp),
-                                            color = if (selected) {
-                                                MaterialTheme.colorScheme.primary
-                                            } else {
-                                                Color.Transparent
-                                            },
-                                            contentColor = if (selected) {
-                                                MaterialTheme.colorScheme.onPrimary
-                                            } else {
-                                                MaterialTheme.colorScheme.onSurfaceVariant
-                                            },
-                                            modifier = Modifier.weight(1f),
-                                        ) {
-                                            Box(
-                                                modifier = Modifier
-                                                    .fillMaxWidth()
-                                                    .padding(vertical = 8.dp, horizontal = 4.dp),
-                                                contentAlignment = Alignment.Center,
-                                            ) {
-                                                Text(
-                                                    text = stringResource(labelRes),
-                                                    style = MaterialTheme.typography.labelMedium,
-                                                    fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
-                                                    maxLines = 1,
-                                                    softWrap = false,
-                                                    overflow = TextOverflow.Ellipsis,
-                                                )
-                                            }
+                            Spacer(modifier = Modifier.height(6.dp))
+                            ConnectedOptionButtonGroup(
+                                options = listOf(
+                                    BookColorMode.SMART,
+                                    BookColorMode.THEME,
+                                    BookColorMode.BOOK,
+                                ),
+                                selectedOption = readerPreferences.bookColorMode,
+                                labelProvider = { mode ->
+                                    stringResource(
+                                        when (mode) {
+                                            BookColorMode.SMART -> R.string.book_color_mode_smart
+                                            BookColorMode.THEME -> R.string.book_color_mode_theme
+                                            BookColorMode.BOOK -> R.string.book_color_mode_book
                                         }
-                                    }
-                                }
-                            }
+                                    )
+                                },
+                                onSelect = { mode -> viewModel.updateBookColorMode(mode) },
+                                horizontalPadding = 24.dp,
+                            )
 
-                            Spacer(modifier = Modifier.height(8.dp))
-                            HorizontalDivider()
-                            Spacer(modifier = Modifier.height(8.dp))
+                            Spacer(modifier = Modifier.height(16.dp))
 
                             FontSelectorRow(
                                 label = stringResource(R.string.body_font),
@@ -552,43 +497,13 @@ fun ReaderUISettings(
                                 }
                             )
 
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .clickable {
-                                        viewModel.updateKeepHeadingsDistinct(!readerPreferences.keepHeadingsDistinct)
-                                    }
-                                    .padding(horizontal = 16.dp, vertical = 10.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                            ) {
-                                Column(
-                                    modifier = Modifier
-                                        .weight(1f)
-                                        .padding(end = 12.dp)
-                                ) {
-                                    Text(
-                                        text = stringResource(R.string.keep_headings_distinct),
-                                        style = MaterialTheme.typography.bodyMedium,
-                                    )
-                                    Text(
-                                        text = stringResource(R.string.keep_headings_distinct_desc),
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    )
-                                }
-                                Switch(
-                                    checked = readerPreferences.keepHeadingsDistinct,
-                                    onCheckedChange = { viewModel.updateKeepHeadingsDistinct(it) },
-                                    thumbContent = {
-                                        Icon(
-                                            imageVector = if (readerPreferences.keepHeadingsDistinct) Icons.Rounded.Check else Icons.Rounded.Close,
-                                            contentDescription = null,
-                                            modifier = Modifier.size(SwitchDefaults.IconSize),
-                                        )
-                                    },
-                                )
-                            }
+                            SettingsSwitch(
+                                title = stringResource(R.string.keep_headings_distinct),
+                                subtitle = stringResource(R.string.keep_headings_distinct_desc),
+                                checked = readerPreferences.keepHeadingsDistinct,
+                                onCheckedChange = { viewModel.updateKeepHeadingsDistinct(it) },
+                                modifier = Modifier.padding(horizontal = 24.dp),
+                            )
 
                             SettingsSlider(
                                 title = stringResource(R.string.heading_size),
@@ -601,94 +516,41 @@ fun ReaderUISettings(
                                 modifier = Modifier.fillMaxWidth().padding(horizontal = 24.dp),
                             )
 
-                            Spacer(modifier = Modifier.height(8.dp))
-                            HorizontalDivider()
-                            Spacer(modifier = Modifier.height(8.dp))
+                            Spacer(modifier = Modifier.height(16.dp))
 
                             SectionHeader(title = stringResource(R.string.page_settings))
 
                             // --- Text Alignment Override ---
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(horizontal = 16.dp),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Text(
-                                    text = stringResource(R.string.text_align_override),
-                                    style = MaterialTheme.typography.bodyMedium
-                                )
-                                Switch(
-                                    checked = readerPreferences.forceAlignOverride,
-                                    onCheckedChange = { viewModel.updateTextAlign(it, readerPreferences.userTextAlign) },
-                                    thumbContent = {
-                                        Icon(
-                                            imageVector = if (readerPreferences.forceAlignOverride) Icons.Rounded.Check else Icons.Rounded.Close,
-                                            contentDescription = null,
-                                            modifier = Modifier.size(SwitchDefaults.IconSize),
-                                        )
-                                    },
-                                )
-                            }
+                            SettingsSwitch(
+                                title = stringResource(R.string.text_align_override),
+                                checked = readerPreferences.forceAlignOverride,
+                                onCheckedChange = { viewModel.updateTextAlign(it, readerPreferences.userTextAlign) },
+                                modifier = Modifier.padding(horizontal = 24.dp),
+                            )
 
-                            Surface(
-                                shape = CircleShape,
-                                color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(horizontal = 16.dp),
-                            ) {
-                                Row(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .padding(4.dp),
-                                    horizontalArrangement = Arrangement.spacedBy(4.dp),
-                                ) {
-                                    val alignOptions = listOf(
-                                        1 to R.string.text_align_left,
-                                        2 to R.string.text_align_right,
-                                        3 to R.string.text_align_center,
-                                        4 to R.string.text_align_justify,
-                                    )
-                                    alignOptions.forEach { (value, labelRes) ->
-                                        val selected = readerPreferences.userTextAlign == value
-                                        Surface(
-                                            onClick = { viewModel.updateTextAlign(readerPreferences.forceAlignOverride, value) },
-                                            shape = if (selected) CircleShape else RoundedCornerShape(12.dp),
-                                            color = if (selected) {
-                                                MaterialTheme.colorScheme.primary
-                                            } else {
-                                                Color.Transparent
-                                            },
-                                            contentColor = if (selected) {
-                                                MaterialTheme.colorScheme.onPrimary
-                                            } else {
-                                                MaterialTheme.colorScheme.onSurfaceVariant
-                                            },
-                                            modifier = Modifier.weight(1f),
-                                        ) {
-                                            Box(
-                                                modifier = Modifier
-                                                    .fillMaxWidth()
-                                                    .padding(vertical = 8.dp, horizontal = 2.dp),
-                                                contentAlignment = Alignment.Center,
-                                            ) {
-                                                Text(
-                                                    text = stringResource(labelRes),
-                                                    style = MaterialTheme.typography.labelMedium,
-                                                    fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
-                                                    maxLines = 1,
-                                                    softWrap = false,
-                                                    overflow = TextOverflow.Ellipsis,
-                                                )
-                                            }
+                            Spacer(modifier = Modifier.height(4.dp))
+
+                            ConnectedOptionButtonGroup(
+                                options = listOf(1, 2, 3, 4),
+                                selectedOption = readerPreferences.userTextAlign,
+                                labelProvider = { value ->
+                                    stringResource(
+                                        when (value) {
+                                            1 -> R.string.text_align_left
+                                            2 -> R.string.text_align_right
+                                            3 -> R.string.text_align_center
+                                            else -> R.string.text_align_justify
                                         }
-                                    }
-                                }
-                            }
+                                    )
+                                },
+                                onSelect = { value ->
+                                    viewModel.updateTextAlign(readerPreferences.forceAlignOverride, value)
+                                },
+                                showSelectedCheck = false,
+                                horizontalPadding = 24.dp,
+                            )
 
-                            Spacer(modifier = Modifier.height(8.dp))
+                            Spacer(modifier = Modifier.height(12.dp))
 
                             SettingsSlider(
                                 title = stringResource(R.string.page_horizontal_margins),
@@ -752,6 +614,7 @@ fun ReaderUISettings(
                                     }
                                 },
                             )
+                            Spacer(modifier = Modifier.height(6.dp))
                             // 背景图片独立设置项（需求 5：从 ColorSection 剥离，提升可发现性）
                             ListItem(
                                 headlineContent = { Text(stringResource(R.string.background_image)) },
@@ -783,62 +646,72 @@ fun ReaderUISettings(
                                 colors = ListItemDefaults.colors(
                                     containerColor = ComposeColor.Transparent
                                 ),
-                                modifier = Modifier.clickable { showDialog = true }
+                                modifier = Modifier
+                                    .padding(horizontal = 8.dp)
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .clickable { showDialog = true }
                             )
 
-                            Spacer(modifier = Modifier.height(8.dp))
-                            HorizontalDivider()
-                            Spacer(modifier = Modifier.height(8.dp))
+                            Spacer(modifier = Modifier.height(16.dp))
 
                             SectionHeader(title = stringResource(R.string.reader_info_bar))
-                            InfoBarSettingsGroup(
-                                tip = tipPreferences,
-                                onUpdate = { hideHeader, hideFooter, headerSlots, footerSlots ->
-                                    viewModel.updateInfoBarConfig(hideHeader, hideFooter, headerSlots, footerSlots)
-                                }
-                            )
+                            Box(modifier = Modifier.padding(horizontal = 24.dp)) {
+                                InfoBarSettingsGroup(
+                                    tip = tipPreferences,
+                                    onUpdate = { hideHeader, hideFooter, headerSlots, footerSlots ->
+                                        viewModel.updateInfoBarConfig(hideHeader, hideFooter, headerSlots, footerSlots)
+                                    }
+                                )
+                            }
+                            Spacer(modifier = Modifier.height(12.dp))
                         }
                     }
 
                     1 -> {
-                        if (readUiEditType != ReadUiEditType.FontType &&
-                            readUiEditType != ReadUiEditType.HeadingFontType
-                        ) { //颜色卡片
-                            ColorPicker(
-                                defaultColor = when (readUiEditType) {
-                                    ReadUiEditType.ColorType_BACKGROUND -> readerPreferences.backgroundColor.toComposeColor()
-                                    ReadUiEditType.ColorType_TEXT -> readerPreferences.textColor.toComposeColor()
-                                    else -> readerPreferences.backgroundColor.toComposeColor()
-                                },
-                                buttonSize = 70.dp,
-                                swatches = Presets.material(),
-                                innerRadius = 200f,
-                                strokeWidth = 80f,
-                                spacerRotation = 0f,
-                                spacerOutward = 3f,
-                                verticalAlignment = VerticalAlignment.Bottom,
-                                horizontalAlignment = HorizontalAlignment.End,
-                                onColorSelected = { color ->
-                                    when (readUiEditType) {
-                                        ReadUiEditType.ColorType_BACKGROUND ->
-                                            viewModel.updateBgColorWithNonImage(color.toArgb())
+                        Box(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .padding(horizontal = 16.dp),
+                        ) {
+                            if (readUiEditType != ReadUiEditType.FontType &&
+                                readUiEditType != ReadUiEditType.HeadingFontType
+                            ) { //颜色卡片
+                                ColorPicker(
+                                    defaultColor = when (readUiEditType) {
+                                        ReadUiEditType.ColorType_BACKGROUND -> readerPreferences.backgroundColor.toComposeColor()
+                                        ReadUiEditType.ColorType_TEXT -> readerPreferences.textColor.toComposeColor()
+                                        else -> readerPreferences.backgroundColor.toComposeColor()
+                                    },
+                                    buttonSize = 70.dp,
+                                    swatches = Presets.material(),
+                                    innerRadius = 200f,
+                                    strokeWidth = 80f,
+                                    spacerRotation = 0f,
+                                    spacerOutward = 3f,
+                                    verticalAlignment = VerticalAlignment.Bottom,
+                                    horizontalAlignment = HorizontalAlignment.End,
+                                    onColorSelected = { color ->
+                                        when (readUiEditType) {
+                                            ReadUiEditType.ColorType_BACKGROUND ->
+                                                viewModel.updateBgColorWithNonImage(color.toArgb())
 
-                                        ReadUiEditType.ColorType_TEXT ->
-                                            viewModel.updateTextColor(color.toArgb())
+                                            ReadUiEditType.ColorType_TEXT ->
+                                                viewModel.updateTextColor(color.toArgb())
 
-                                        else ->
-                                            viewModel.updateBgColor(color.toArgb())
+                                            else ->
+                                                viewModel.updateBgColor(color.toArgb())
+                                        }
+                                        uiScope.launch {
+                                            pagerState.animateScrollToPage(1)
+                                        }
                                     }
-                                    uiScope.launch {
-                                        pagerState.animateScrollToPage(1)
-                                    }
-                                }
-                            )
-                        } else {  //选择字体卡片（正文 / 标题）
-                            FontSelectionPanel(
-                                viewModel = viewModel,
-                                isHeadingFont = readUiEditType == ReadUiEditType.HeadingFontType,
-                            )
+                                )
+                            } else {  //选择字体卡片（正文 / 标题）
+                                FontSelectionPanel(
+                                    viewModel = viewModel,
+                                    isHeadingFont = readUiEditType == ReadUiEditType.HeadingFontType,
+                                )
+                            }
                         }
                     }
                 }
@@ -865,6 +738,97 @@ fun ReaderUISettings(
                             PermissionHandler.requestPermissions(permissionLauncher)
                         }
                     }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ReaderThemeCarouselCard(
+    entry: ReaderThemeEntry,
+    isSelected: Boolean,
+    isModified: Boolean,
+    onSelect: () -> Unit,
+) {
+    val bgColor = ComposeColor(entry.preset.backgroundColor)
+    val textColor = ComposeColor(entry.preset.textColor)
+    val cardCorner by animateDpAsState(
+        targetValue = if (isSelected) 16.dp else 22.dp,
+        animationSpec = spring(
+            dampingRatio = 0.78f,
+            stiffness = Spring.StiffnessMediumLow,
+        ),
+        label = "readerThemeCarouselCorner",
+    )
+    val shape = RoundedCornerShape(cardCorner)
+
+    Card(
+        modifier = Modifier
+            .width(122.dp)
+            .height(92.dp)
+            .border(
+                width = if (isSelected) 2.5.dp else 0.dp,
+                color = if (isSelected) MaterialTheme.colorScheme.primary else ComposeColor.Transparent,
+                shape = shape,
+            ),
+        shape = shape,
+        colors = CardDefaults.cardColors(containerColor = bgColor),
+        onClick = onSelect,
+        elevation = CardDefaults.cardElevation(defaultElevation = if (isSelected) 3.dp else 1.dp),
+    ) {
+        Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+            Text(
+                text = stringResource(entry.displayNameRes),
+                style = MaterialTheme.typography.labelLarge,
+                fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
+                color = textColor,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.padding(horizontal = 8.dp),
+            )
+            AnimatedVisibility(
+                visible = isSelected,
+                modifier = Modifier.align(Alignment.TopStart),
+                enter = fadeIn(),
+                exit = fadeOut(),
+            ) {
+                Box(
+                    modifier = Modifier
+                        .padding(start = 6.dp, top = 6.dp)
+                        .size(20.dp)
+                        .clip(CircleShape)
+                        .background(MaterialTheme.colorScheme.primary),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Check,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.onPrimary,
+                        modifier = Modifier.size(13.dp),
+                    )
+                }
+            }
+            AnimatedVisibility(
+                visible = isModified,
+                modifier = Modifier.align(Alignment.TopEnd),
+                enter = fadeIn(),
+                exit = fadeOut(),
+            ) {
+                Box(
+                    modifier = Modifier
+                        .padding(end = 6.dp, top = 6.dp)
+                        .size(18.dp)
+                        .clip(CircleShape)
+                        .background(textColor.copy(alpha = 0.22f)),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.Edit,
+                        contentDescription = stringResource(R.string.reader_theme_modified),
+                        tint = textColor,
+                        modifier = Modifier.size(12.dp),
+                    )
                 }
             }
         }
@@ -909,7 +873,10 @@ private fun FontSelectorRow(
         colors = ListItemDefaults.colors(
             containerColor = ComposeColor.Transparent
         ),
-        modifier = Modifier.clickable(onClick = onClick),
+        modifier = Modifier
+            .padding(horizontal = 8.dp)
+            .clip(RoundedCornerShape(12.dp))
+            .clickable(onClick = onClick),
     )
 }
 
@@ -1164,6 +1131,8 @@ private fun SystemFontCard(
     onSelect: () -> Unit,
     badgeText: String = stringResource(R.string.system_default),
 ) {
+    val isAmoled = LocalAmoledBlack.current || MaterialTheme.colorScheme.background == ComposeColor.Black
+    val unselectedBg = if (isAmoled) ComposeColor(0xFF141418) else MaterialTheme.colorScheme.surfaceContainerHigh
     Card(
         modifier = Modifier
             .fillMaxWidth()
@@ -1172,7 +1141,7 @@ private fun SystemFontCard(
             containerColor = if (isSelected)
                 MaterialTheme.colorScheme.primaryContainer
             else
-                MaterialTheme.colorScheme.surface
+                unselectedBg
         ),
         shape = RoundedCornerShape(16.dp)
     ) {
@@ -1223,13 +1192,15 @@ private fun DownloadedFontCard(
     onSelect: (String) -> Unit,
     onToggleExpand: () -> Unit,
 ) {
+    val isAmoled = LocalAmoledBlack.current || MaterialTheme.colorScheme.background == ComposeColor.Black
+    val unselectedBg = if (isAmoled) ComposeColor(0xFF141418) else MaterialTheme.colorScheme.surfaceContainerHigh
     Card(
         modifier = Modifier.fillMaxWidth(),
         colors = CardDefaults.cardColors(
             containerColor = if (isSelected)
                 MaterialTheme.colorScheme.primaryContainer
             else
-                MaterialTheme.colorScheme.surface
+                unselectedBg
         ),
         shape = RoundedCornerShape(16.dp)
     ) {
@@ -1319,7 +1290,7 @@ private fun DownloadedFontCard(
                             .fillMaxWidth()
                             .padding(horizontal = 16.dp, vertical = 8.dp)
                     ) {
-                        HorizontalDivider(modifier = Modifier.padding(bottom = 8.dp))
+                        Spacer(modifier = Modifier.height(4.dp))
                         FlowRow(
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
                             modifier = Modifier.fillMaxWidth()
@@ -1537,9 +1508,7 @@ private fun InfoBarSlotRow(
     val selectedOption = options.firstOrNull { it.code == selected } ?: options.first()
     val selectedLabel = stringResource(selectedOption.labelRes)
     Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(horizontal = 16.dp),
+        modifier = Modifier.fillMaxWidth(),
         verticalAlignment = Alignment.CenterVertically
     ) {
         Text(

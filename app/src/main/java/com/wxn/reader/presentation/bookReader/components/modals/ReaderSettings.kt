@@ -22,8 +22,9 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.layout.wrapContentWidth
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
@@ -32,11 +33,13 @@ import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
+import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import com.wxn.reader.ui.theme.Slider
 import androidx.compose.material3.TextButton
@@ -51,8 +54,12 @@ import com.wxn.reader.presentation.mainReader.autoread.AutoReadStatus
 import com.wxn.reader.presentation.mainReader.autoread.AutoReadViewPolicy
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
@@ -66,8 +73,13 @@ import com.wxn.reader.presentation.bookReader.components.DictionaryPickerSheet
 import com.wxn.reader.presentation.bookReader.components.TranslatePickerSheet
 import com.wxn.reader.presentation.mainReader.MainReadViewModel
 import com.wxn.reader.presentation.sharedComponents.FloatingMenuCard
+import com.wxn.reader.ui.theme.LocalAmoledBlack
 
-@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
+@OptIn(
+    ExperimentalMaterial3Api::class,
+    ExperimentalLayoutApi::class,
+    ExperimentalMaterial3ExpressiveApi::class,
+)
 @Composable
 fun ReaderSettings(
     visible: Boolean,
@@ -280,12 +292,14 @@ fun ReaderSettings(
                                     }
                                 }
                             }
-                            val topCorner = if (index == 0) 16.dp else 4.dp
-                            val bottomCorner = if (index == scrollOptions.lastIndex) 16.dp else 4.dp
+                            val topCorner = if (index == 0) 20.dp else 6.dp
+                            val bottomCorner = if (index == scrollOptions.lastIndex) 20.dp else 6.dp
                             Surface(
                                 onClick = { viewModel.updateScrollType(scrollType = id) },
                                 enabled = !isDisabled,
-                                modifier = Modifier.fillMaxWidth(),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .heightIn(min = 46.dp),
                                 shape = RoundedCornerShape(
                                     topStart = topCorner,
                                     topEnd = topCorner,
@@ -306,7 +320,7 @@ fun ReaderSettings(
                                 Row(
                                     modifier = Modifier
                                         .fillMaxWidth()
-                                        .padding(horizontal = 16.dp, vertical = 12.dp),
+                                        .padding(horizontal = 16.dp, vertical = 10.dp),
                                     verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.SpaceBetween,
                                 ) {
@@ -315,6 +329,7 @@ fun ReaderSettings(
                                         style = MaterialTheme.typography.bodyMedium,
                                         fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Medium,
                                         maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
                                     )
                                     if (isSelected) {
                                         Icon(
@@ -346,119 +361,32 @@ fun ReaderSettings(
                     )
                 }
 
-                // Click Area Mode
-                    Column(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.Top
-                    ) {
-                        Text(
-                            text = stringResource(R.string.click_area_mode),
-                            style = MaterialTheme.typography.titleMedium,
-                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp)
-                        )
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 16.dp),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            val isCenterSelected = readerPreferences.clickAreaMode == 0
-                            val centerCorner by animateDpAsState(
-                                targetValue = if (isCenterSelected) 12.dp else 50.dp,
-                                animationSpec = spring(
-                                    dampingRatio = 0.78f,
-                                    stiffness = Spring.StiffnessMediumLow,
-                                ),
-                                label = "centerClickCorner",
+                // Click Area Mode (M3 1.5.0 Connected ButtonGroup)
+                Column(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.Top
+                ) {
+                    Text(
+                        text = stringResource(R.string.click_area_mode),
+                        style = MaterialTheme.typography.titleMedium,
+                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp)
+                    )
+                    ConnectedOptionButtonGroup(
+                        options = listOf(0, 1),
+                        selectedOption = readerPreferences.clickAreaMode,
+                        labelProvider = { mode ->
+                            stringResource(
+                                if (mode == 0) R.string.click_area_center else R.string.click_area_top
                             )
-                            Surface(
-                                onClick = {
-                                    viewModel.updateClickAreaMode(0)
-                                    viewModel.showClickAreaMode(0)
-                                },
-                                modifier = Modifier.weight(1f),
-                                shape = RoundedCornerShape(centerCorner),
-                                color = if (isCenterSelected) {
-                                    MaterialTheme.colorScheme.primary
-                                } else {
-                                    MaterialTheme.colorScheme.surfaceContainerHigh
-                                },
-                                contentColor = if (isCenterSelected) {
-                                    MaterialTheme.colorScheme.onPrimary
-                                } else {
-                                    MaterialTheme.colorScheme.onSurface
-                                },
-                            ) {
-                                Row(
-                                    modifier = Modifier.padding(vertical = 10.dp, horizontal = 10.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(5.dp, Alignment.CenterHorizontally),
-                                ) {
-                                    if (isCenterSelected) {
-                                        Icon(
-                                            imageVector = Icons.Rounded.Check,
-                                            contentDescription = null,
-                                            modifier = Modifier.size(15.dp),
-                                        )
-                                    }
-                                    Text(
-                                        text = stringResource(R.string.click_area_center),
-                                        style = MaterialTheme.typography.bodySmall,
-                                        fontWeight = if (isCenterSelected) FontWeight.SemiBold else FontWeight.Medium,
-                                        maxLines = 1,
-                                    )
-                                }
-                            }
-                            val isTopSelected = readerPreferences.clickAreaMode == 1
-                            val topCorner by animateDpAsState(
-                                targetValue = if (isTopSelected) 12.dp else 50.dp,
-                                animationSpec = spring(
-                                    dampingRatio = 0.78f,
-                                    stiffness = Spring.StiffnessMediumLow,
-                                ),
-                                label = "topClickCorner",
-                            )
-                            Surface(
-                                onClick = {
-                                    viewModel.updateClickAreaMode(1)
-                                    viewModel.showClickAreaMode(1)
-                                },
-                                modifier = Modifier.weight(1f),
-                                shape = RoundedCornerShape(topCorner),
-                                color = if (isTopSelected) {
-                                    MaterialTheme.colorScheme.primary
-                                } else {
-                                    MaterialTheme.colorScheme.surfaceContainerHigh
-                                },
-                                contentColor = if (isTopSelected) {
-                                    MaterialTheme.colorScheme.onPrimary
-                                } else {
-                                    MaterialTheme.colorScheme.onSurface
-                                },
-                            ) {
-                                Row(
-                                    modifier = Modifier.padding(vertical = 10.dp, horizontal = 10.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(5.dp, Alignment.CenterHorizontally),
-                                ) {
-                                    if (isTopSelected) {
-                                        Icon(
-                                            imageVector = Icons.Rounded.Check,
-                                            contentDescription = null,
-                                            modifier = Modifier.size(15.dp),
-                                        )
-                                    }
-                                    Text(
-                                        text = stringResource(R.string.click_area_top),
-                                        style = MaterialTheme.typography.bodySmall,
-                                        fontWeight = if (isTopSelected) FontWeight.SemiBold else FontWeight.Medium,
-                                        maxLines = 1,
-                                    )
-                                }
-                            }
-                        }
-                    }
+                        },
+                        onSelect = { mode ->
+                            viewModel.updateClickAreaMode(mode)
+                            viewModel.showClickAreaMode(mode)
+                        },
+                        horizontalPadding = 8.dp,
+                    )
+                }
 
                 if (readerPreferences.scroll != 6) {
                     Spacer(modifier = Modifier.height(12.dp))
@@ -683,29 +611,55 @@ fun SettingsSwitch(
     title: String,
     checked: Boolean,
     onCheckedChange: (Boolean) -> Unit,
-    enabled: Boolean = true   // v5：新增 enabled 参数，参照 SettingsSlider 的 disabled 写法
+    enabled: Boolean = true,   // v5：新增 enabled 参数，参照 SettingsSlider 的 disabled 写法
+    subtitle: String? = null,
+    modifier: Modifier = Modifier,
 ) {
     Row(
-        modifier = Modifier.fillMaxWidth(),
+        modifier = modifier
+            .fillMaxWidth()
+            .heightIn(min = 48.dp)
+            .clip(RoundedCornerShape(12.dp))
+            .toggleable(
+                value = checked,
+                enabled = enabled,
+                role = Role.Switch,
+                onValueChange = onCheckedChange,
+            )
+            .padding(vertical = 6.dp),
         horizontalArrangement = Arrangement.SpaceBetween,
         verticalAlignment = Alignment.CenterVertically
     ) {
-        Text(
-            title,
-            style = MaterialTheme.typography.titleMedium,
-            // v5：对齐 SettingsSlider:569 的 disabled 文本色
-            color = if (enabled) MaterialTheme.colorScheme.onSurface
-                    else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.38f)
-        )
+        Column(
+            modifier = Modifier
+                .weight(1f)
+                .padding(end = 12.dp),
+        ) {
+            Text(
+                title,
+                style = MaterialTheme.typography.titleMedium,
+                // v5：对齐 SettingsSlider:569 的 disabled 文本色
+                color = if (enabled) MaterialTheme.colorScheme.onSurface
+                        else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.38f)
+            )
+            if (!subtitle.isNullOrBlank()) {
+                Text(
+                    text = subtitle,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = if (enabled) MaterialTheme.colorScheme.onSurfaceVariant
+                            else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.32f),
+                )
+            }
+        }
         Switch(
             checked = checked,
-            onCheckedChange = onCheckedChange,
+            onCheckedChange = null,
             enabled = enabled,
             thumbContent = {
                 Icon(
                     imageVector = if (checked) Icons.Rounded.Check else Icons.Rounded.Close,
                     contentDescription = null,
-                    modifier = Modifier.size(androidx.compose.material3.SwitchDefaults.IconSize),
+                    modifier = Modifier.size(SwitchDefaults.IconSize),
                 )
             },
         )
@@ -771,9 +725,10 @@ fun SettingsSlider(
             Text(
                 text = valueDisplay(sliderValue),
                 style = MaterialTheme.typography.bodyMedium,
-                modifier = Modifier.wrapContentWidth(),
-                textAlign = TextAlign.Center,
+                modifier = Modifier.widthIn(min = 48.dp),
+                textAlign = TextAlign.End,
                 maxLines = 1,
+                softWrap = false,
                 color = if (enabled) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.38f)
             )
         }

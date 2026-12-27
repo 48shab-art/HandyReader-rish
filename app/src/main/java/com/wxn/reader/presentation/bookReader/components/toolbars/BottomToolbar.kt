@@ -84,6 +84,7 @@ import com.wxn.reader.R
 import com.wxn.reader.presentation.mainReader.MainReadViewModel
 import com.wxn.reader.presentation.sharedComponents.ReaderTranslateBottomSheet
 import com.wxn.reader.ui.theme.ExpressiveLoadingIndicator
+import com.wxn.reader.ui.theme.LocalAmoledBlack
 import com.wxn.reader.ui.theme.M3Motion
 import com.wxn.reader.ui.theme.Slider
 import com.wxn.reader.util.OnLaunchFlow
@@ -132,6 +133,9 @@ fun BottomToolbar(
     }
 
     val anyMenuOpen = isDrawerOpen || showReaderSettings || showReaderUISettings || translateState.isSheetVisible
+    val isAmoled = LocalAmoledBlack.current || MaterialTheme.colorScheme.background == Color.Black
+    val barContainerColor = if (isAmoled) Color(0xFF0E0E11) else MaterialTheme.colorScheme.surfaceContainerHigh
+    val barTonalElevation = if (isAmoled) 0.dp else 4.dp
 
     AnimatedVisibility(
         visible = showToolbar,
@@ -163,7 +167,7 @@ fun BottomToolbar(
                     WindowInsets.navigationBarsIgnoringVisibility
                         .only(WindowInsetsSides.Bottom + WindowInsetsSides.Horizontal)
                 )
-                .padding(horizontal = 12.dp, vertical = 10.dp)
+                .padding(horizontal = 8.dp, vertical = 6.dp)
                 .consumeClick(),
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
@@ -175,6 +179,7 @@ fun BottomToolbar(
                         stiffness = Spring.StiffnessMediumLow,
                     ),
                     expandFrom = Alignment.Bottom,
+                    clip = false,
                 ),
                 exit = fadeOut(tween(140)) + shrinkVertically(
                     animationSpec = spring(
@@ -182,20 +187,23 @@ fun BottomToolbar(
                         stiffness = Spring.StiffnessMedium,
                     ),
                     shrinkTowards = Alignment.Bottom,
+                    clip = false,
                 ),
             ) {
                 Column(modifier = Modifier.fillMaxWidth()) {
                     Row(
-                        modifier = Modifier.fillMaxWidth(),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 4.dp, vertical = 6.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(10.dp),
                     ) {
                         Surface(
                             onClick = { textPageFactory?.moveToPrev(true) },
                             shape = CircleShape,
-                            color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                            color = barContainerColor,
                             contentColor = MaterialTheme.colorScheme.onSurface,
-                            tonalElevation = 4.dp,
+                            tonalElevation = barTonalElevation,
                             shadowElevation = 4.dp,
                             modifier = Modifier.size(42.dp),
                         ) {
@@ -210,8 +218,8 @@ fun BottomToolbar(
 
                         Surface(
                             shape = CircleShape,
-                            color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                            tonalElevation = 4.dp,
+                            color = barContainerColor,
+                            tonalElevation = barTonalElevation,
                             shadowElevation = 4.dp,
                             modifier = Modifier
                                 .weight(1f)
@@ -252,7 +260,11 @@ fun BottomToolbar(
                                         colors = SliderDefaults.colors(
                                             thumbColor = MaterialTheme.colorScheme.primary,
                                             activeTrackColor = MaterialTheme.colorScheme.primary,
-                                            inactiveTrackColor = MaterialTheme.colorScheme.surfaceContainerHighest,
+                                            inactiveTrackColor = if (isAmoled) {
+                                                Color(0xFF1F1F24)
+                                            } else {
+                                                MaterialTheme.colorScheme.surfaceContainerHighest
+                                            },
                                         ),
                                         modifier = Modifier
                                             .weight(1f)
@@ -281,9 +293,9 @@ fun BottomToolbar(
                         Surface(
                             onClick = { textPageFactory?.moveToNext(true) },
                             shape = CircleShape,
-                            color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                            color = barContainerColor,
                             contentColor = MaterialTheme.colorScheme.onSurface,
-                            tonalElevation = 4.dp,
+                            tonalElevation = barTonalElevation,
                             shadowElevation = 4.dp,
                             modifier = Modifier.size(42.dp),
                         ) {
@@ -297,7 +309,7 @@ fun BottomToolbar(
                         }
                     }
 
-                    Spacer(modifier = Modifier.height(10.dp))
+                    Spacer(modifier = Modifier.height(6.dp))
                 }
             }
 
@@ -307,14 +319,15 @@ fun BottomToolbar(
             Row(
                 modifier = Modifier
                     .widthIn(max = 560.dp)
-                    .fillMaxWidth(),
+                    .fillMaxWidth()
+                    .padding(horizontal = 4.dp, vertical = 4.dp),
                 horizontalArrangement = Arrangement.spacedBy(10.dp, Alignment.CenterHorizontally),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Surface(
                     shape = CircleShape,
-                    color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                    tonalElevation = 4.dp,
+                    color = barContainerColor,
+                    tonalElevation = barTonalElevation,
                     shadowElevation = 6.dp,
                     modifier = Modifier.weight(1f),
                 ) {
@@ -395,9 +408,9 @@ fun BottomToolbar(
                     Surface(
                         onClick = onEditClick,
                         shape = CircleShape,
-                        color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                        color = barContainerColor,
                         contentColor = MaterialTheme.colorScheme.onSurface,
-                        tonalElevation = 4.dp,
+                        tonalElevation = barTonalElevation,
                         shadowElevation = 6.dp,
                         modifier = Modifier.size(60.dp),
                     ) {

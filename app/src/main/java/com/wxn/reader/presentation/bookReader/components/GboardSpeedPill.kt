@@ -34,6 +34,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.scale
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
@@ -246,6 +247,7 @@ fun GboardSpeedPill(
         ) {
             Row(
                 modifier = (if (fillTile) Modifier.fillMaxSize() else Modifier)
+                    .clip(shape)
                     .indication(interactionSource, ripple())
                     .padding(horizontal = 12.dp, vertical = 10.dp),
                 verticalAlignment = Alignment.CenterVertically,

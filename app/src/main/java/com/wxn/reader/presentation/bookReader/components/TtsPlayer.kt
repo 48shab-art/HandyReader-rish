@@ -20,9 +20,11 @@ import androidx.compose.animation.scaleOut
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
@@ -121,6 +123,7 @@ import androidx.compose.runtime.setValue
 import kotlinx.coroutines.launch
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.scale
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
@@ -134,6 +137,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextAlign
@@ -163,6 +167,7 @@ import com.wxn.reader.presentation.bookReader.util.TtsPlayerPanelStatus
 import com.wxn.reader.presentation.mainReader.MainReadViewModel
 import com.wxn.reader.presentation.mainReader.TtsPlayerDockStage
 import com.wxn.reader.ui.theme.ExpressiveLoadingIndicator
+import com.wxn.reader.ui.theme.LocalAmoledBlack
 import com.wxn.reader.ui.theme.M3Motion
 import com.wxn.reader.ui.theme.Slider
 import com.wxn.reader.util.LanguageInfo
@@ -802,8 +807,14 @@ fun TtsPlayerContent(
                         )
                     }
                     TtsPlayerDockStage.MINI_PILL -> {
-                        // Stage 2: Compact translucent 2-Zone Corner Mini-Pill (swipe up or tap body to expand; tap circle for Play/Pause)
-                        StudyCornerMiniPill(
+                        // Stage 2: Sleek horizontal Mini-Pill matching Outer Player mini-bar proportions
+                        val miniPillTitle = ttsState.chapterTitle.trim().takeUnless {
+                            it.isBlank() || it.equals("untitled", ignoreCase = true)
+                        } ?: engineBadgeLabel
+                        val miniPillSubtitle = if (miniPillTitle != engineBadgeLabel) engineBadgeLabel else null
+                        HorizontalMiniPill(
+                            title = miniPillTitle,
+                            subtitle = miniPillSubtitle,
                             isPlaying = ttsPlayStatus.isPlaying,
                             isBuffering = ttsPlayStatus == TtsPlaybackStatus.PENDING_PLAYING || ttsState.isBuffering,
                             progressProvider = chapterProgressProvider,
@@ -813,7 +824,7 @@ fun TtsPlayerContent(
                             },
                             onExpand = { setDockStage(TtsPlayerDockStage.FULL) },
                             modifier = Modifier
-                                .align(Alignment.BottomEnd)
+                                .align(Alignment.BottomCenter)
                                 .displayCutoutPadding(),
                         )
                     }
@@ -1010,45 +1021,27 @@ fun TtsPlayerContent(
     if (isExpandedPanel) {
         lastExpandedPanel = ttsPanelStatus
     }
-    var isPeekingHighlight by remember { mutableStateOf(false) }
-    var peekTrigger by remember { mutableIntStateOf(0) }
-    var lastPeekedStyle by remember { mutableStateOf<TtsHighlightStyle?>(null) }
     LaunchedEffect(isExpandedPanel) {
         if (!isExpandedPanel) {
-            isPeekingHighlight = false
             sheetDismissAnim.snapTo(0f)
         }
     }
-    LaunchedEffect(peekTrigger) {
-        if (peekTrigger > 0) {
-            isPeekingHighlight = true
-            delay(1500L)
-            isPeekingHighlight = false
-        }
-    }
     val scrimAlpha by animateFloatAsState(
-        targetValue = if (!isExpandedPanel || isPeekingHighlight) 0f else 0.32f,
+        targetValue = if (!isExpandedPanel) 0f else 0.32f,
         animationSpec = M3Motion.effectsDefault(),
-        label = "audioControlsPeekScrimAlpha",
-    )
-    val sheetAlpha by animateFloatAsState(
-        targetValue = if (isPeekingHighlight) 0.12f else 1f,
-        animationSpec = tween(durationMillis = if (isPeekingHighlight) 180 else 240),
-        label = "audioControlsPeekSheetAlpha",
+        label = "audioControlsScrimAlpha",
     )
 
     Box(modifier = Modifier.fillMaxSize()) {
-        // Opaque-tinted scrim covering the entire reader behind the sheet (fades to 0f during Live Book Peek)
+        // Standard scrim covering the reader behind the solid sheet
         if (isExpandedPanel || scrimAlpha > 0.004f) {
             Box(
                 modifier = Modifier
                     .fillMaxSize()
                     .background(MaterialTheme.colorScheme.scrim.copy(alpha = scrimAlpha))
-                    .pointerInput(isExpandedPanel, isPeekingHighlight) {
+                    .pointerInput(isExpandedPanel) {
                         detectTapGestures {
-                            if (isPeekingHighlight) {
-                                isPeekingHighlight = false
-                            } else if (isExpandedPanel) {
+                            if (isExpandedPanel) {
                                 onSetTtsPanelStatus(TtsPlayerPanelStatus.PanelShowPlayer)
                             }
                         }
@@ -1077,7 +1070,6 @@ fun TtsPlayerContent(
                 modifier = Modifier
                     .fillMaxWidth()
                     .graphicsLayer {
-                        alpha = sheetAlpha
                         translationY = sheetDismissAnim.value.coerceAtLeast(0f)
                     }
                     .pointerInput(Unit) {
@@ -1222,6 +1214,7 @@ fun TtsPlayerContent(
                                     speed = speed,
                                     playTimes = playTimes,
                                     language = language,
+                                    pageBackgroundColor = purePageBg,
                                     activeChapterOfflineState = activeChapterOfflineState,
                                     isDownloadsPaused = isDownloadsPaused,
                                     onDownloadChapterClick = {
@@ -1252,15 +1245,7 @@ fun TtsPlayerContent(
                                     onEngineSelect = onEngineSelect,
                                     onGeminiModelSelect = onGeminiModelSelect,
                                     onPlayerButtonStyleChange = onPlayerButtonStyleChange,
-                                    onHighlightStyleChange = { style ->
-                                        onHighlightStyleChange(style)
-                                        if (isPeekingHighlight && lastPeekedStyle == style) {
-                                            isPeekingHighlight = false
-                                        } else {
-                                            lastPeekedStyle = style
-                                            peekTrigger++
-                                        }
-                                    },
+                                    onHighlightStyleChange = onHighlightStyleChange,
                                     onAutoScrollChange = onAutoScrollChange,
                                     onHighlightSyncOffsetChange = onHighlightSyncOffsetChange,
                                     onSpeedChange = onSpeedChange,
@@ -2234,7 +2219,9 @@ private fun TtsScrubberWithTimestamps(
 }
 
 @Composable
-private fun StudyCornerMiniPill(
+private fun HorizontalMiniPill(
+    title: String,
+    subtitle: String?,
     isPlaying: Boolean,
     isBuffering: Boolean,
     progressProvider: () -> Float,
@@ -2247,88 +2234,135 @@ private fun StudyCornerMiniPill(
     val density = LocalDensity.current
     val expandThresholdPx = with(density) { 28.dp.toPx() }
     var dragAccum by remember { mutableFloatStateOf(0f) }
+    val isAmoled = LocalAmoledBlack.current || MaterialTheme.colorScheme.background == Color.Black
+    val tintedSurfaces = rememberTintedSurfaceTokens()
+    val containerColor = if (isAmoled) Color(0xFF0E0E11) else tintedSurfaces.dockOuter
+    val tonalElev = if (isAmoled) 0.dp else 4.dp
 
-    Surface(
-        onClick = onExpand,
-        shape = CircleShape,
-        color = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.94f),
-        contentColor = MaterialTheme.colorScheme.onSurface,
-        tonalElevation = 4.dp,
-        shadowElevation = 4.dp,
+    Box(
         modifier = modifier
-            .padding(end = 16.dp, bottom = bottomClearance)
-            .pointerInput(onExpand) {
-                detectVerticalDragGestures(
-                    onDragStart = { dragAccum = 0f },
-                    onDragEnd = {
-                        if (dragAccum <= -expandThresholdPx) {
-                            onExpand()
-                        }
-                        dragAccum = 0f
-                    },
-                    onDragCancel = { dragAccum = 0f },
-                    onVerticalDrag = { change, dragAmount ->
-                        if (dragAmount < 0f || dragAccum < 0f) {
-                            change.consume()
-                            dragAccum += dragAmount
-                        }
-                    },
-                )
-            },
+            .fillMaxWidth()
+            .padding(
+                start = 16.dp,
+                end = 16.dp,
+                top = 6.dp,
+                bottom = bottomClearance + 4.dp,
+            ),
+        contentAlignment = Alignment.BottomCenter,
     ) {
-        Row(
-            modifier = Modifier.padding(horizontal = 6.dp, vertical = 5.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(2.dp),
-        ) {
-            // Zone 1: Play/Pause inside scalloped wavy progress/loading ring
-            Box(
-                modifier = Modifier
-                    .size(40.dp)
-                    .clickable(onClick = onTogglePlayPause),
-                contentAlignment = Alignment.Center,
-            ) {
-                if (showLoadingRing) {
-                    ExpressiveLoadingIndicator(
-                        modifier = Modifier.size(36.dp),
-                        strokeWidth = 2.6.dp,
-                        color = MaterialTheme.colorScheme.primary,
-                        trackColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.30f),
-                    )
-                } else {
-                    ExpressiveLoadingIndicator(
-                        progress = { progressProvider().coerceIn(0f, 1f) },
-                        modifier = Modifier.size(36.dp),
-                        strokeWidth = 2.5.dp,
-                        color = MaterialTheme.colorScheme.primary,
-                        trackColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.30f),
-                    )
-                    Icon(
-                        imageVector = if (isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
-                        contentDescription = if (isPlaying) {
-                            stringResource(R.string.tts_action_pause)
-                        } else {
-                            stringResource(R.string.tts_action_play)
+        Surface(
+            onClick = onExpand,
+            shape = CircleShape,
+            color = containerColor,
+            contentColor = MaterialTheme.colorScheme.onSurface,
+            tonalElevation = tonalElev,
+            shadowElevation = 6.dp,
+            modifier = Modifier
+                .widthIn(max = 520.dp)
+                .fillMaxWidth()
+                .height(56.dp)
+                .pointerInput(onExpand) {
+                    detectVerticalDragGestures(
+                        onDragStart = { dragAccum = 0f },
+                        onDragEnd = {
+                            if (dragAccum <= -expandThresholdPx) {
+                                onExpand()
+                            }
+                            dragAccum = 0f
                         },
-                        tint = MaterialTheme.colorScheme.primary,
-                        modifier = Modifier.size(18.dp),
+                        onDragCancel = { dragAccum = 0f },
+                        onVerticalDrag = { change, dragAmount ->
+                            if (dragAmount < 0f || dragAccum < 0f) {
+                                change.consume()
+                                dragAccum += dragAmount
+                            }
+                        },
+                    )
+                },
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(horizontal = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                // Left: 40dp Play/Pause circle with outer wavy progress/loading ring
+                Box(
+                    modifier = Modifier
+                        .size(40.dp)
+                        .clip(CircleShape)
+                        .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.10f))
+                        .clickable(onClick = onTogglePlayPause),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    if (showLoadingRing) {
+                        ExpressiveLoadingIndicator(
+                            modifier = Modifier.size(38.dp),
+                            strokeWidth = 2.6.dp,
+                            color = MaterialTheme.colorScheme.primary,
+                            trackColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.30f),
+                        )
+                    } else {
+                        ExpressiveLoadingIndicator(
+                            progress = { progressProvider().coerceIn(0f, 1f) },
+                            modifier = Modifier.size(38.dp),
+                            strokeWidth = 2.4.dp,
+                            color = MaterialTheme.colorScheme.primary,
+                            trackColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.30f),
+                        )
+                        Icon(
+                            imageVector = if (isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
+                            contentDescription = if (isPlaying) {
+                                stringResource(R.string.tts_action_pause)
+                            } else {
+                                stringResource(R.string.tts_action_play)
+                            },
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(20.dp),
+                        )
+                    }
+                }
+
+                // Center: Short chapter/voice title
+                Column(
+                    modifier = Modifier.weight(1f),
+                    verticalArrangement = Arrangement.Center,
+                ) {
+                    Text(
+                        text = title,
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.SemiBold,
+                        color = MaterialTheme.colorScheme.onSurface,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    if (!subtitle.isNullOrBlank()) {
+                        Text(
+                            text = subtitle,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                }
+
+                // Right: Compact expand chevron-up button
+                Box(
+                    modifier = Modifier
+                        .size(40.dp)
+                        .clip(CircleShape)
+                        .clickable(onClick = onExpand),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.KeyboardArrowUp,
+                        contentDescription = "Expand player",
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.size(22.dp),
                     )
                 }
-            }
-
-            // Zone 2: Expand arrow
-            Box(
-                modifier = Modifier
-                    .size(width = 32.dp, height = 36.dp)
-                    .clickable(onClick = onExpand),
-                contentAlignment = Alignment.Center,
-            ) {
-                Icon(
-                    imageVector = Icons.Rounded.KeyboardArrowUp,
-                    contentDescription = "Expand player",
-                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.size(20.dp),
-                )
             }
         }
     }
@@ -2355,64 +2389,74 @@ private fun CornerCirclePlayButton(
         animationSpec = M3Motion.spatialFast(),
         label = "cornerCirclePressScale",
     )
+    val isAmoled = LocalAmoledBlack.current || MaterialTheme.colorScheme.background == Color.Black
 
-    Surface(
-        onClick = onTogglePlayPause,
-        interactionSource = interactionSource,
-        shape = CircleShape,
-        color = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.95f),
-        contentColor = MaterialTheme.colorScheme.primary,
-        tonalElevation = 4.dp,
-        shadowElevation = 6.dp,
-        modifier = modifier
-            .padding(end = 16.dp, bottom = bottomClearance)
-            .size(52.dp)
-            .scale(pressScale)
-            .pointerInput(onSwipeUpRestore) {
-                detectVerticalDragGestures(
-                    onDragStart = { dragAccum = 0f },
-                    onDragEnd = {
-                        if (dragAccum <= -restoreThresholdPx) {
-                            onSwipeUpRestore()
-                        }
-                        dragAccum = 0f
-                    },
-                    onDragCancel = { dragAccum = 0f },
-                    onVerticalDrag = { change, dragAmount ->
-                        if (dragAmount < 0f || dragAccum < 0f) {
-                            change.consume()
-                            dragAccum += dragAmount
-                        }
-                    },
-                )
-            },
+    Box(
+        modifier = modifier.padding(
+            end = 16.dp,
+            bottom = bottomClearance,
+            start = 6.dp,
+            top = 6.dp,
+        ),
+        contentAlignment = Alignment.Center,
     ) {
-        Box(contentAlignment = Alignment.Center) {
-            if (showLoadingRing) {
-                ExpressiveLoadingIndicator(
-                    modifier = Modifier.size(46.dp),
-                    strokeWidth = 2.8.dp,
-                    color = MaterialTheme.colorScheme.primary,
-                    trackColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.30f),
-                )
-            } else {
-                ExpressiveLoadingIndicator(
-                    progress = { progressProvider().coerceIn(0f, 1f) },
-                    modifier = Modifier.size(46.dp),
-                    strokeWidth = 2.6.dp,
-                    color = MaterialTheme.colorScheme.primary,
-                    trackColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.30f),
-                )
-                Icon(
-                    imageVector = if (isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
-                    contentDescription = if (isPlaying) {
-                        stringResource(R.string.tts_action_pause)
-                    } else {
-                        stringResource(R.string.tts_action_play)
-                    },
-                    tint = MaterialTheme.colorScheme.primary,
-                    modifier = Modifier.size(22.dp),
-                )
+        Surface(
+            onClick = onTogglePlayPause,
+            interactionSource = interactionSource,
+            shape = CircleShape,
+            color = if (isAmoled) Color(0xFF0E0E11) else MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.95f),
+            contentColor = MaterialTheme.colorScheme.primary,
+            tonalElevation = if (isAmoled) 0.dp else 4.dp,
+            shadowElevation = 6.dp,
+            modifier = Modifier
+                .size(52.dp)
+                .scale(pressScale)
+                .pointerInput(onSwipeUpRestore) {
+                    detectVerticalDragGestures(
+                        onDragStart = { dragAccum = 0f },
+                        onDragEnd = {
+                            if (dragAccum <= -restoreThresholdPx) {
+                                onSwipeUpRestore()
+                            }
+                            dragAccum = 0f
+                        },
+                        onDragCancel = { dragAccum = 0f },
+                        onVerticalDrag = { change, dragAmount ->
+                            if (dragAmount < 0f || dragAccum < 0f) {
+                                change.consume()
+                                dragAccum += dragAmount
+                            }
+                        },
+                    )
+                },
+        ) {
+            Box(contentAlignment = Alignment.Center) {
+                if (showLoadingRing) {
+                    ExpressiveLoadingIndicator(
+                        modifier = Modifier.size(46.dp),
+                        strokeWidth = 2.8.dp,
+                        color = MaterialTheme.colorScheme.primary,
+                        trackColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.30f),
+                    )
+                } else {
+                    ExpressiveLoadingIndicator(
+                        progress = { progressProvider().coerceIn(0f, 1f) },
+                        modifier = Modifier.size(46.dp),
+                        strokeWidth = 2.6.dp,
+                        color = MaterialTheme.colorScheme.primary,
+                        trackColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.30f),
+                    )
+                    Icon(
+                        imageVector = if (isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
+                        contentDescription = if (isPlaying) {
+                            stringResource(R.string.tts_action_pause)
+                        } else {
+                            stringResource(R.string.tts_action_play)
+                        },
+                        tint = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(22.dp),
+                    )
+                }
             }
         }
     }
@@ -3709,6 +3753,7 @@ internal fun TtsSettingsCardContent(
     speed: Float,
     playTimes: Float,
     language: LanguageInfo? = null,
+    pageBackgroundColor: Color = Color.Unspecified,
     activeChapterOfflineState: OfflineChapterDownloadState = OfflineChapterDownloadState.NotDownloaded,
     isDownloadsPaused: Boolean = false,
     onDownloadChapterClick: () -> Unit = {},
@@ -3852,9 +3897,19 @@ internal fun TtsSettingsCardContent(
                         )
                     }
 
-                    // Auto-Scroll with Narration toggle (concise 1-line subtitle, zero ellipsis)
+                    // Auto-Scroll with Narration toggle (full-row hit target, concise 1-line subtitle)
+                    val autoScrollOn = ttsPrefs?.autoScrollWithNarration ?: true
                     Row(
-                        modifier = Modifier.fillMaxWidth(),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 48.dp)
+                            .clip(RoundedCornerShape(12.dp))
+                            .toggleable(
+                                value = autoScrollOn,
+                                role = Role.Switch,
+                                onValueChange = onAutoScrollChange,
+                            )
+                            .padding(vertical = 4.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(12.dp),
                     ) {
@@ -3875,12 +3930,11 @@ internal fun TtsSettingsCardContent(
                             )
                         }
                         Switch(
-                            checked = ttsPrefs?.autoScrollWithNarration ?: true,
-                            onCheckedChange = onAutoScrollChange,
+                            checked = autoScrollOn,
+                            onCheckedChange = null,
                             thumbContent = {
-                                val isOn = ttsPrefs?.autoScrollWithNarration ?: true
                                 Icon(
-                                    imageVector = if (isOn) Icons.Rounded.Check else Icons.Rounded.Close,
+                                    imageVector = if (autoScrollOn) Icons.Rounded.Check else Icons.Rounded.Close,
                                     contentDescription = null,
                                     modifier = Modifier.size(SwitchDefaults.IconSize),
                                 )
@@ -3890,7 +3944,7 @@ internal fun TtsSettingsCardContent(
                 }
             }
 
-            // Bento Card 2: 2x2 Borderless Tonal Highlight Style Selector Chips (triggers Live Real-Book Peek)
+            // Bento Card 2: Option B inline Mini Live Preview Card + 2x2 Highlight Style Selector Chips
             Surface(
                 shape = bentoCardShape,
                 color = bentoCardColor,
@@ -3907,6 +3961,11 @@ internal fun TtsSettingsCardContent(
                         color = MaterialTheme.colorScheme.onSurface,
                         fontWeight = FontWeight.Bold,
                         letterSpacing = (-0.25).sp,
+                    )
+
+                    HighlightStyleMiniPreviewCard(
+                        activeStyle = activeHighlight,
+                        pageBackgroundColor = pageBackgroundColor,
                     )
 
                     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -4074,6 +4133,131 @@ internal fun TtsSettingsCardContent(
                         modifier = Modifier.size(18.dp),
                     )
                 }
+            }
+        }
+    }
+}
+
+@Composable
+private fun HighlightStyleMiniPreviewCard(
+    activeStyle: TtsHighlightStyle,
+    pageBackgroundColor: Color,
+    modifier: Modifier = Modifier,
+) {
+    val resolvedPageBg = if (pageBackgroundColor == Color.Unspecified || pageBackgroundColor.alpha == 0f) {
+        MaterialTheme.colorScheme.surfaceContainerLowest
+    } else {
+        pageBackgroundColor.copy(alpha = 1f)
+    }
+    val isLightPage = resolvedPageBg.luminance() > 0.5f
+    val baseInk = if (isLightPage) Color(0xFF1C1B1F) else Color(0xFFECECEE)
+
+    val contextAlpha by animateFloatAsState(
+        targetValue = when (activeStyle) {
+            TtsHighlightStyle.FOCUS_DIMMING -> 0.30f
+            TtsHighlightStyle.EXPRESSIVE_TYPE -> 0.58f
+            TtsHighlightStyle.SOFT_TONAL_PILL -> 0.62f
+            TtsHighlightStyle.LEFT_ACCENT_BAR -> 0.60f
+        },
+        animationSpec = M3Motion.effectsDefault(),
+        label = "previewContextAlpha",
+    )
+    val activeBg by animateColorAsState(
+        targetValue = when (activeStyle) {
+            TtsHighlightStyle.SOFT_TONAL_PILL -> MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.72f)
+            TtsHighlightStyle.LEFT_ACCENT_BAR -> MaterialTheme.colorScheme.primary.copy(alpha = 0.08f)
+            TtsHighlightStyle.EXPRESSIVE_TYPE -> MaterialTheme.colorScheme.primary.copy(alpha = 0.10f)
+            TtsHighlightStyle.FOCUS_DIMMING -> Color.Transparent
+        },
+        animationSpec = M3Motion.effectsDefault(),
+        label = "previewActiveBg",
+    )
+    val activeInk by animateColorAsState(
+        targetValue = when (activeStyle) {
+            TtsHighlightStyle.EXPRESSIVE_TYPE -> lerp(baseInk, MaterialTheme.colorScheme.primary, 0.55f)
+            TtsHighlightStyle.SOFT_TONAL_PILL -> MaterialTheme.colorScheme.onPrimaryContainer
+            TtsHighlightStyle.FOCUS_DIMMING -> baseInk
+            TtsHighlightStyle.LEFT_ACCENT_BAR -> baseInk
+        },
+        animationSpec = M3Motion.effectsDefault(),
+        label = "previewActiveInk",
+    )
+    val barWidth by animateDpAsState(
+        targetValue = if (activeStyle == TtsHighlightStyle.LEFT_ACCENT_BAR) 3.dp else 0.dp,
+        animationSpec = M3Motion.spatialFast(),
+        label = "previewLeftBarWidth",
+    )
+    val pillCorner by animateDpAsState(
+        targetValue = if (activeStyle == TtsHighlightStyle.SOFT_TONAL_PILL) 10.dp else 6.dp,
+        animationSpec = M3Motion.spatialFast(),
+        label = "previewPillCorner",
+    )
+    val activeStartPad by animateDpAsState(
+        targetValue = if (activeStyle == TtsHighlightStyle.LEFT_ACCENT_BAR) 10.dp else 6.dp,
+        animationSpec = M3Motion.spatialFast(),
+        label = "previewActiveStartPad",
+    )
+
+    Surface(
+        shape = RoundedCornerShape(16.dp),
+        color = resolvedPageBg,
+        border = BorderStroke(
+            width = 1.dp,
+            color = baseInk.copy(alpha = 0.10f),
+        ),
+        modifier = modifier.fillMaxWidth(),
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 12.dp, vertical = 10.dp),
+            verticalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+            Text(
+                text = "Morning light drifted softly across the quiet desk.",
+                style = MaterialTheme.typography.bodySmall.copy(lineHeight = 16.sp),
+                color = baseInk.copy(alpha = contextAlpha),
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.padding(horizontal = 6.dp),
+            )
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(pillCorner))
+                    .background(activeBg),
+            ) {
+                if (barWidth > 0.1.dp) {
+                    Box(
+                        modifier = Modifier
+                            .align(Alignment.CenterStart)
+                            .width(barWidth)
+                            .height(22.dp)
+                            .clip(CircleShape)
+                            .background(MaterialTheme.colorScheme.primary),
+                    )
+                }
+                Text(
+                    text = "Every spoken word glides cleanly with the page.",
+                    style = MaterialTheme.typography.bodySmall.copy(
+                        fontWeight = if (activeStyle == TtsHighlightStyle.EXPRESSIVE_TYPE) {
+                            FontWeight.Bold
+                        } else {
+                            FontWeight.SemiBold
+                        },
+                        lineHeight = 17.sp,
+                    ),
+                    color = activeInk,
+                    maxLines = 2,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(
+                            start = activeStartPad,
+                            end = 6.dp,
+                            top = 3.dp,
+                            bottom = 3.dp,
+                        ),
+                )
             }
         }
     }

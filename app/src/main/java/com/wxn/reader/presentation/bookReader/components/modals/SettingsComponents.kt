@@ -9,9 +9,11 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -29,20 +31,30 @@ import androidx.compose.material.icons.filled.PhotoSizeSelectActual
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonGroup
+import androidx.compose.material3.ButtonGroupDefaults
+import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
+import androidx.compose.material3.ToggleButton
+import androidx.compose.material3.ToggleButtonDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import coil3.compose.rememberAsyncImagePainter
 import com.wxn.base.bean.DownloadFileType
@@ -50,6 +62,7 @@ import com.wxn.base.util.PathUtil
 import com.wxn.reader.R
 import com.wxn.reader.navigation.LocalNavController
 import com.wxn.reader.navigation.Screens
+import com.wxn.reader.ui.theme.LocalAmoledBlack
 import com.wxn.reader.ui.theme.visibleIn
 
 enum class ReadUiEditType {
@@ -175,20 +188,29 @@ fun ColorSection(
     }
     // 色名反查：在可见色中按色值匹配，取 nameRes（响应式 stringResource，切语言刷新）
     val matchedNameRes = visibleColors.firstOrNull { it.value == currentColor }?.nameRes
-    Text(
-        title,
-        style = MaterialTheme.typography.titleMedium,
-        textAlign = androidx.compose.ui.text.style.TextAlign.Center
-    )
-    Spacer(modifier = Modifier.height(6.dp))
-    Text(
-        text = matchedNameRes?.let { stringResource(it) } ?: "",
-        style = MaterialTheme.typography.titleMedium,
-        textAlign = androidx.compose.ui.text.style.TextAlign.Center
-    )
-    Spacer(modifier = Modifier.height(6.dp))
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 24.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+    ) {
+        Text(
+            title,
+            style = MaterialTheme.typography.titleMedium,
+            textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+        )
+        Spacer(modifier = Modifier.height(6.dp))
+        Text(
+            text = matchedNameRes?.let { stringResource(it) } ?: "",
+            style = MaterialTheme.typography.labelLarge,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+        )
+    }
+    Spacer(modifier = Modifier.height(8.dp))
     LazyRow(
         modifier = Modifier.fillMaxWidth(),
+        contentPadding = PaddingValues(horizontal = 24.dp),
         horizontalArrangement = Arrangement.spacedBy(8.dp)
     ) {
         visibleColors.forEach { pc ->
@@ -207,6 +229,110 @@ fun ColorSection(
                 isSelected = visibleColors.none { it.value == currentColor },
                 onClick = onCustomColorClicked,
                 isCustomColor = true
+            )
+        }
+    }
+}
+
+/**
+ * Reusable M3 1.5.0 Connected ButtonGroup with hoisted connected*ButtonShapes(),
+ * push-bounce animateWidth(interaction), and AMOLED Black #000000 parity.
+ */
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
+@Composable
+fun <T> ConnectedOptionButtonGroup(
+    options: List<T>,
+    selectedOption: T,
+    labelProvider: @Composable (T) -> String,
+    onSelect: (T) -> Unit,
+    modifier: Modifier = Modifier,
+    leadingIconProvider: ((T) -> ImageVector?)? = null,
+    showSelectedCheck: Boolean = true,
+    enabledProvider: (T) -> Boolean = { true },
+    horizontalPadding: Dp = 0.dp,
+) {
+    if (options.isEmpty()) return
+    val isAmoled = LocalAmoledBlack.current || MaterialTheme.colorScheme.background == Color.Black
+    val isLight = MaterialTheme.colorScheme.surface.luminance() > 0.5f
+    val unselectedContainer = when {
+        isAmoled -> Color(0xFF141418)
+        isLight -> MaterialTheme.colorScheme.surfaceContainerHigh
+        else -> MaterialTheme.colorScheme.surfaceContainerHighest
+    }
+    val interactions = remember(options.size) { List(options.size) { MutableInteractionSource() } }
+    // CRITICAL M3 1.5.0 guard: hoist ALL @Composable connected*ButtonShapes() calls ABOVE ButtonGroup { ... }
+    val leadingShapes = ButtonGroupDefaults.connectedLeadingButtonShapes()
+    val middleShapes = ButtonGroupDefaults.connectedMiddleButtonShapes()
+    val trailingShapes = ButtonGroupDefaults.connectedTrailingButtonShapes()
+    val buttonColors = ToggleButtonDefaults.colors(
+        containerColor = unselectedContainer,
+        contentColor = MaterialTheme.colorScheme.onSurfaceVariant,
+        checkedContainerColor = MaterialTheme.colorScheme.primary,
+        checkedContentColor = MaterialTheme.colorScheme.onPrimary,
+    )
+
+    ButtonGroup(
+        overflowIndicator = {},
+        horizontalArrangement = Arrangement.spacedBy(ButtonGroupDefaults.ConnectedSpaceBetween),
+        modifier = modifier
+            .fillMaxWidth()
+            .padding(horizontal = horizontalPadding),
+    ) {
+        options.forEachIndexed { index, option ->
+            val selected = option == selectedOption
+            val enabled = enabledProvider(option)
+            val interaction = interactions[index]
+            val shapes = when {
+                options.size == 1 -> leadingShapes
+                index == 0 -> leadingShapes
+                index == options.lastIndex -> trailingShapes
+                else -> middleShapes
+            }
+            val leadingIcon = leadingIconProvider?.invoke(option)
+            customItem(
+                buttonGroupContent = {
+                    val labelText = labelProvider(option)
+                    ToggleButton(
+                        checked = selected,
+                        onCheckedChange = { if (enabled) onSelect(option) },
+                        enabled = enabled,
+                        interactionSource = interaction,
+                        shapes = shapes,
+                        colors = buttonColors,
+                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 10.dp),
+                        modifier = Modifier
+                            .weight(1f)
+                            .animateWidth(interaction),
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp, Alignment.CenterHorizontally),
+                        ) {
+                            if (selected && showSelectedCheck) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Check,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(15.dp),
+                                )
+                            } else if (leadingIcon != null) {
+                                Icon(
+                                    imageVector = leadingIcon,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(15.dp),
+                                )
+                            }
+                            Text(
+                                text = labelText,
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                                maxLines = 1,
+                                softWrap = false,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                    }
+                },
+                menuContent = {},
             )
         }
     }
