@@ -1,10 +1,16 @@
 package com.wxn.reader.presentation.bookReader.components
 
 import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.indication
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.PressInteraction
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Row
@@ -18,7 +24,9 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.ripple
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -26,10 +34,13 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.scale
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shape
+import androidx.compose.ui.graphics.TransformOrigin
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.changedToUpIgnoreConsumed
@@ -48,6 +59,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Popup
 import androidx.compose.ui.window.PopupPositionProvider
 import androidx.compose.ui.window.PopupProperties
+import com.wxn.reader.ui.theme.M3Motion
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlin.math.abs
 import kotlin.math.round
@@ -86,6 +98,7 @@ fun GboardSpeedPill(
     showIcon: Boolean = true,
     shape: Shape = CircleShape,
     fillTile: Boolean = false,
+    interactionSource: MutableInteractionSource = remember { MutableInteractionSource() },
 ) {
     val haptics = LocalHapticFeedback.current
     val density = LocalDensity.current
@@ -96,6 +109,13 @@ fun GboardSpeedPill(
     var hoveredIdx by remember { mutableIntStateOf(nearestPresetIndex(speed)) }
     var pillPosInRoot by remember { mutableStateOf(Offset.Zero) }
     var stripBoundsInRoot by remember { mutableStateOf(Rect.Zero) }
+
+    val isPressed by interactionSource.collectIsPressedAsState()
+    val pressScale by animateFloatAsState(
+        targetValue = if (isPressed || showStrip) 0.94f else 1f,
+        animationSpec = M3Motion.spatialFast(),
+        label = "speedPillPressScale",
+    )
 
     val resolvedBg = when {
         showStrip -> MaterialTheme.colorScheme.primaryContainer
@@ -131,87 +151,103 @@ fun GboardSpeedPill(
             color = resolvedBg,
             contentColor = resolvedFg,
             modifier = (if (fillTile) Modifier.fillMaxSize() else Modifier)
+                .scale(pressScale)
                 .onGloballyPositioned { coords ->
                     pillPosInRoot = coords.positionInRoot()
                 }
-                .pointerInput(speed) {
+                .pointerInput(speed, interactionSource) {
                     val longPressTimeout = viewConfiguration.longPressTimeoutMillis
                     val slop = viewConfiguration.touchSlop
                     awaitEachGesture {
                         val down = awaitFirstDown(requireUnconsumed = false)
                         val downPos = down.position
+                        val press = PressInteraction.Press(downPos)
+                        interactionSource.tryEmit(press)
+                        var releasedOrCanceled = false
                         var liftedEarly = false
                         var movedTooFar = false
 
-                        val timedOut = withTimeoutOrNull(longPressTimeout) {
-                            while (true) {
-                                val event = awaitPointerEvent(PointerEventPass.Main)
-                                val change = event.changes.firstOrNull { it.id == down.id }
-                                    ?: event.changes.firstOrNull()
-                                    ?: break
-                                if (change.changedToUpIgnoreConsumed()) {
-                                    change.consume()
-                                    liftedEarly = true
-                                    break
-                                }
-                                if ((change.position - downPos).getDistance() > slop * 1.5f) {
-                                    movedTooFar = true
-                                    break
-                                }
-                            }
-                        }
-
-                        if (liftedEarly) {
-                            val currentIdx = TTS_SPEED_PRESETS.indexOfFirst { abs(it - speed) < 0.06f }
-                            val nextSpeed = if (currentIdx >= 0) {
-                                TTS_SPEED_PRESETS[(currentIdx + 1) % TTS_SPEED_PRESETS.size]
-                            } else {
-                                1.0f
-                            }
-                            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                            onSpeedChange(nextSpeed)
-                            return@awaitEachGesture
-                        }
-
-                        if (timedOut == null && !movedTooFar) {
-                            hoveredIdx = nearestPresetIndex(speed)
-                            showStrip = true
-                            haptics.performHapticFeedback(HapticFeedbackType.LongPress)
-                            try {
+                        try {
+                            val timedOut = withTimeoutOrNull(longPressTimeout) {
                                 while (true) {
                                     val event = awaitPointerEvent(PointerEventPass.Main)
                                     val change = event.changes.firstOrNull { it.id == down.id }
                                         ?: event.changes.firstOrNull()
                                         ?: break
-                                    change.consume()
                                     if (change.changedToUpIgnoreConsumed()) {
-                                        val chosen = TTS_SPEED_PRESETS[hoveredIdx]
-                                        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                        onSpeedChange(chosen)
+                                        change.consume()
+                                        liftedEarly = true
                                         break
                                     }
-                                    val pointerXInRoot = pillPosInRoot.x + change.position.x
-                                    if (stripBoundsInRoot.width > 1f) {
-                                        val fraction = ((pointerXInRoot - stripBoundsInRoot.left) / stripBoundsInRoot.width)
-                                            .coerceIn(0f, 0.999f)
-                                        val nextIdx = (fraction * TTS_SPEED_PRESETS.size)
-                                            .toInt()
-                                            .coerceIn(0, TTS_SPEED_PRESETS.lastIndex)
-                                        if (nextIdx != hoveredIdx) {
-                                            hoveredIdx = nextIdx
-                                            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                        }
+                                    if ((change.position - downPos).getDistance() > slop * 1.5f) {
+                                        movedTooFar = true
+                                        break
                                     }
                                 }
-                            } finally {
-                                showStrip = false
+                            }
+
+                            if (liftedEarly) {
+                                val currentIdx = TTS_SPEED_PRESETS.indexOfFirst { abs(it - speed) < 0.06f }
+                                val nextSpeed = if (currentIdx >= 0) {
+                                    TTS_SPEED_PRESETS[(currentIdx + 1) % TTS_SPEED_PRESETS.size]
+                                } else {
+                                    1.0f
+                                }
+                                haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                onSpeedChange(nextSpeed)
+                                interactionSource.tryEmit(PressInteraction.Release(press))
+                                releasedOrCanceled = true
+                                return@awaitEachGesture
+                            }
+
+                            if (timedOut == null && !movedTooFar) {
+                                hoveredIdx = nearestPresetIndex(speed)
+                                showStrip = true
+                                haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                                try {
+                                    while (true) {
+                                        val event = awaitPointerEvent(PointerEventPass.Main)
+                                        val change = event.changes.firstOrNull { it.id == down.id }
+                                            ?: event.changes.firstOrNull()
+                                            ?: break
+                                        change.consume()
+                                        if (change.changedToUpIgnoreConsumed()) {
+                                            val chosen = TTS_SPEED_PRESETS[hoveredIdx]
+                                            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                            onSpeedChange(chosen)
+                                            interactionSource.tryEmit(PressInteraction.Release(press))
+                                            releasedOrCanceled = true
+                                            break
+                                        }
+                                        val pointerXInRoot = pillPosInRoot.x + change.position.x
+                                        if (stripBoundsInRoot.width > 1f) {
+                                            val fraction = ((pointerXInRoot - stripBoundsInRoot.left) / stripBoundsInRoot.width)
+                                                .coerceIn(0f, 0.999f)
+                                            val nextIdx = (fraction * TTS_SPEED_PRESETS.size)
+                                                .toInt()
+                                                .coerceIn(0, TTS_SPEED_PRESETS.lastIndex)
+                                            if (nextIdx != hoveredIdx) {
+                                                hoveredIdx = nextIdx
+                                                haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                            }
+                                        }
+                                    }
+                                } finally {
+                                    showStrip = false
+                                }
+                            }
+                        } finally {
+                            if (!releasedOrCanceled) {
+                                interactionSource.tryEmit(PressInteraction.Cancel(press))
                             }
                         }
                     }
                 },
         ) {
             Row(
-                modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                modifier = (if (fillTile) Modifier.fillMaxSize() else Modifier)
+                    .indication(interactionSource, ripple())
+                    .padding(horizontal = 12.dp, vertical = 10.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(5.dp, Alignment.CenterHorizontally),
             ) {
@@ -242,6 +278,10 @@ fun GboardSpeedPill(
                     clippingEnabled = false,
                 ),
             ) {
+                val bloomProgress = remember { Animatable(0f) }
+                LaunchedEffect(Unit) {
+                    bloomProgress.animateTo(1f, animationSpec = M3Motion.spatialFast())
+                }
                 Surface(
                     shape = CircleShape,
                     color = MaterialTheme.colorScheme.surfaceContainerHighest,
@@ -251,9 +291,18 @@ fun GboardSpeedPill(
                         width = 1.dp,
                         color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f),
                     ),
-                    modifier = Modifier.onGloballyPositioned { coords ->
-                        stripBoundsInRoot = coords.boundsInRoot()
-                    },
+                    modifier = Modifier
+                        .graphicsLayer {
+                            val p = bloomProgress.value
+                            transformOrigin = TransformOrigin(0.5f, 1f)
+                            val s = 0.88f + 0.12f * p
+                            scaleX = s
+                            scaleY = s
+                            alpha = p.coerceIn(0f, 1f)
+                        }
+                        .onGloballyPositioned { coords ->
+                            stripBoundsInRoot = coords.boundsInRoot()
+                        },
                 ) {
                     Row(
                         modifier = Modifier.padding(horizontal = 6.dp, vertical = 5.dp),

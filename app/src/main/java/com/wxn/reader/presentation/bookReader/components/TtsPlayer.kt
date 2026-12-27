@@ -5,6 +5,7 @@ import android.content.res.Configuration
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.Spring
@@ -14,6 +15,10 @@ import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -111,6 +116,7 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import kotlinx.coroutines.launch
 import androidx.compose.ui.Alignment
@@ -155,6 +161,7 @@ import com.wxn.reader.navigation.LocalNavController
 import com.wxn.reader.navigation.Screens
 import com.wxn.reader.presentation.bookReader.util.TtsPlayerPanelStatus
 import com.wxn.reader.presentation.mainReader.MainReadViewModel
+import com.wxn.reader.presentation.mainReader.TtsPlayerDockStage
 import com.wxn.reader.ui.theme.ExpressiveLoadingIndicator
 import com.wxn.reader.ui.theme.M3Motion
 import com.wxn.reader.ui.theme.Slider
@@ -282,6 +289,8 @@ fun TtsPlayer(
     onSkipToPreviousUtterance: () -> Unit,
     isMinimized: Boolean = false,
     onToggleMinimize: ((Boolean) -> Unit)? = null,
+    dockStage: TtsPlayerDockStage = if (isMinimized) TtsPlayerDockStage.MINI_PILL else TtsPlayerDockStage.FULL,
+    onDockStageChange: ((TtsPlayerDockStage) -> Unit)? = null,
     autoMinimizeFixedPages: Boolean = true,
     onAutoMinimizeFixedPagesChanged: ((Boolean) -> Unit)? = null,
     epubOverlapCaption: String? = null,
@@ -324,6 +333,10 @@ fun TtsPlayer(
     val activeChapterIdx = if (ttsState.speakingSentences.isNotEmpty()) ttsState.currentChapterIndex else curChapterIndex
     val activeScopedStatus = scopedStatuses[activeChapterIdx] ?: ScopedChapterDownloadStatus()
     val activeChapterTitle = ttsState.chapterTitle.ifBlank { viewModel.getChapterName(activeChapterIdx) }
+    val needSystemLanguages = ttsPanelStatus == TtsPlayerPanelStatus.PanelShowLanguageSelect
+    val supportedSystemLanguages = remember(needSystemLanguages, language, ttsState.supportedLanguages) {
+        if (needSystemLanguages) viewModel.getSupportedLanguages() else emptyList()
+    }
 
     TtsPlayerContent(
         bottomClearance = bottomClearance,
@@ -348,9 +361,11 @@ fun TtsPlayer(
         activeScopedStatus = activeScopedStatus,
         isDownloadsPaused = isDownloadsPaused,
         downloadedVoiceTags = downloadedVoiceTags,
-        supportedSystemLanguages = remember(language, ttsState.supportedLanguages) { viewModel.getSupportedLanguages() },
+        supportedSystemLanguages = supportedSystemLanguages,
         isMinimized = isMinimized,
         onToggleMinimize = onToggleMinimize,
+        dockStage = dockStage,
+        onDockStageChange = onDockStageChange,
         autoMinimizeFixedPages = autoMinimizeFixedPages,
         onAutoMinimizeFixedPagesChanged = { onAutoMinimizeFixedPagesChanged?.invoke(it) },
         epubOverlapCaption = epubOverlapCaption,
@@ -430,6 +445,8 @@ fun TtsPlayerContent(
     supportedSystemLanguages: List<LanguageInfo>,
     isMinimized: Boolean = false,
     onToggleMinimize: ((Boolean) -> Unit)? = null,
+    dockStage: TtsPlayerDockStage = if (isMinimized) TtsPlayerDockStage.MINI_PILL else TtsPlayerDockStage.FULL,
+    onDockStageChange: ((TtsPlayerDockStage) -> Unit)? = null,
     autoMinimizeFixedPages: Boolean = true,
     onAutoMinimizeFixedPagesChanged: ((Boolean) -> Unit)? = null,
     epubOverlapCaption: String? = null,
@@ -476,7 +493,7 @@ fun TtsPlayerContent(
 
     val isVisible = ttsPanelStatus != TtsPlayerPanelStatus.PanelClose
     var isMounted by remember { mutableStateOf(isVisible) }
-    val progress = remember { Animatable(if (isVisible) 1f else 0f) }
+    val progress = remember { Animatable(0f) }
 
     BackHandler(enabled = ttsPanelStatus.value > TtsPlayerPanelStatus.PanelShowPlayer.value) {
         when (ttsPanelStatus) {
@@ -497,18 +514,12 @@ fun TtsPlayerContent(
             isMounted = true
             progress.animateTo(
                 targetValue = 1f,
-                animationSpec = spring(
-                    dampingRatio = 0.84f,
-                    stiffness = Spring.StiffnessMediumLow,
-                ),
+                animationSpec = M3Motion.spatialDefault(),
             )
         } else if (isMounted) {
             progress.animateTo(
                 targetValue = 0f,
-                animationSpec = spring(
-                    dampingRatio = 0.94f,
-                    stiffness = Spring.StiffnessMedium,
-                ),
+                animationSpec = M3Motion.spatialFast(),
             )
             isMounted = false
         }
@@ -517,7 +528,7 @@ fun TtsPlayerContent(
     if (!isMounted) return
 
     val density = LocalDensity.current
-    val liftDistancePx = with(density) { 14.dp.toPx() }
+    val liftDistancePx = with(density) { 48.dp.toPx() }
     val animatedBottomPadding by animateDpAsState(
         targetValue = bottomClearance,
         animationSpec = spring(
@@ -562,16 +573,15 @@ fun TtsPlayerContent(
     } else {
         0f
     }
-    val totalChapterMs = remember(ttsState.chapterDurationMs, ttsState.speakingSentences, speed) {
-        if (ttsState.chapterDurationMs > 0L) {
-            ttsState.chapterDurationMs
-        } else if (ttsState.speakingSentences.isNotEmpty()) {
+    val estimatedTotalMs = remember(ttsState.chapterDurationMs > 0L, totalSentences, ttsState.currentChapterIndex, speed) {
+        if (ttsState.chapterDurationMs > 0L || totalSentences == 0) {
+            0L
+        } else {
             val totalChars = ttsState.speakingSentences.sumOf { it.sentence.length.toLong() }
             ((totalChars * 62L) / speed.coerceAtLeast(0.5f)).toLong().coerceAtLeast(1000L)
-        } else {
-            0L
         }
     }
+    val totalChapterMs = if (ttsState.chapterDurationMs > 0L) ttsState.chapterDurationMs else estimatedTotalMs
     val elapsedChapterMs = if (ttsState.chapterDurationMs > 0L) {
         ttsState.chapterPositionMs.coerceIn(0L, totalChapterMs.coerceAtLeast(1L))
     } else {
@@ -602,11 +612,19 @@ fun TtsPlayerContent(
         mutableStateOf(captionPrefs.getBoolean("live_captions_enabled", false))
     }
 
-    // Internal fallback minimization state if caller doesn't supply external per-book state
-    var localMinimized by remember { mutableStateOf(false) }
-    val effectiveMinimized = if (onToggleMinimize != null) isMinimized else localMinimized
-    val setMinimized: (Boolean) -> Unit = { next ->
-        if (onToggleMinimize != null) onToggleMinimize(next) else localMinimized = next
+    // Internal fallback 3-stage dock state if caller doesn't supply external ViewModel state
+    var localDockStage by remember { mutableStateOf(TtsPlayerDockStage.FULL) }
+    val effectiveDockStage = when {
+        onDockStageChange != null -> dockStage
+        onToggleMinimize != null -> if (isMinimized) TtsPlayerDockStage.MINI_PILL else TtsPlayerDockStage.FULL
+        else -> localDockStage
+    }
+    val setDockStage: (TtsPlayerDockStage) -> Unit = { next ->
+        when {
+            onDockStageChange != null -> onDockStageChange(next)
+            onToggleMinimize != null -> onToggleMinimize(next != TtsPlayerDockStage.FULL)
+            else -> localDockStage = next
+        }
     }
 
     // YouTube-style disk-cached chunk spans for the scrubber (offloaded to Dispatchers.IO)
@@ -734,185 +752,246 @@ fun TtsPlayerContent(
         .calculateBottomPadding()
     val effectiveControlsBottom = maxOf(animatedBottomPadding, navBarBottom)
 
+    val latestChapterProgress = rememberUpdatedState(chapterProgress)
+    val latestElapsedMs = rememberUpdatedState(elapsedChapterMs)
+    val latestTotalMs = rememberUpdatedState(totalChapterMs)
+    val latestBufferedRanges = rememberUpdatedState(effectiveBufferedRanges)
+    val chapterProgressProvider: () -> Float = remember { { latestChapterProgress.value } }
+    val elapsedMsProvider: () -> Long = remember { { latestElapsedMs.value } }
+    val totalMsProvider: () -> Long = remember { { latestTotalMs.value } }
+    val bufferedRangesProvider: () -> List<ClosedFloatingPointRange<Float>> = remember { { latestBufferedRanges.value } }
+
     Box(modifier = Modifier.fillMaxSize()) {
-        if (effectiveMinimized) {
-            // Compact translucent 2-Zone Corner Mini-Pill (swipe up or tap body to expand; tap circle for Play/Pause)
-            StudyCornerMiniPill(
-                isPlaying = ttsPlayStatus.isPlaying,
-                isBuffering = ttsPlayStatus == TtsPlaybackStatus.PENDING_PLAYING || ttsState.isBuffering,
-                progress = chapterProgress,
-                bottomClearance = effectiveControlsBottom + 8.dp,
-                onTogglePlayPause = {
-                    if (ttsPlayStatus.isPlaying) onPause() else onPlay()
-                },
-                onExpand = { setMinimized(false) },
-                modifier = Modifier
-                    .align(Alignment.BottomEnd)
-                    .displayCutoutPadding(),
-            )
-        } else if (isLandscapeCompact) {
-            // Landscape Reader single-row centered floating capsule (cutout-safe, ~64dp fade)
-            Box(
-                modifier = Modifier
-                    .align(Alignment.BottomCenter)
-                    .fillMaxWidth()
-                    .height(64.dp + navBarBottom)
-                    .background(
-                        Brush.verticalGradient(
-                            0.0f to Color.Transparent,
-                            0.55f to purePageBg.copy(alpha = 0.82f),
-                            1.0f to purePageBg,
+        AnimatedContent(
+            targetState = effectiveDockStage,
+            transitionSpec = {
+                (scaleIn(
+                    initialScale = 0.92f,
+                    animationSpec = M3Motion.spatialDefault(),
+                ) + slideInVertically(
+                    animationSpec = M3Motion.spatialDefault(),
+                    initialOffsetY = { (it * 0.25f).toInt() },
+                ) + fadeIn(
+                    animationSpec = M3Motion.effectsDefault(),
+                )) togetherWith (scaleOut(
+                    targetScale = 0.92f,
+                    animationSpec = M3Motion.spatialFast(),
+                ) + fadeOut(
+                    animationSpec = M3Motion.effectsFast(),
+                ))
+            },
+            label = "ttsPlayerDockStageTransition",
+            modifier = Modifier.fillMaxSize(),
+        ) { stage ->
+            Box(modifier = Modifier.fillMaxSize()) {
+                when (stage) {
+                    TtsPlayerDockStage.CORNER_CIRCLE -> {
+                        // Stage 3: Compact 52dp bottom-right floating Play/Pause circle with outer wavy progress ring
+                        CornerCirclePlayButton(
+                            isPlaying = ttsPlayStatus.isPlaying,
+                            isBuffering = ttsPlayStatus == TtsPlaybackStatus.PENDING_PLAYING || ttsState.isBuffering,
+                            progressProvider = chapterProgressProvider,
+                            bottomClearance = effectiveControlsBottom + 8.dp,
+                            onTogglePlayPause = {
+                                if (ttsPlayStatus.isPlaying) onPause() else onPlay()
+                            },
+                            onSwipeUpRestore = { setDockStage(TtsPlayerDockStage.MINI_PILL) },
+                            modifier = Modifier
+                                .align(Alignment.BottomEnd)
+                                .displayCutoutPadding(),
                         )
-                    ),
-            )
-            Box(
-                modifier = Modifier
-                    .align(Alignment.BottomCenter)
-                    .fillMaxWidth()
-                    .navigationBarsPadding()
-                    .displayCutoutPadding()
-                    .padding(horizontal = 24.dp, vertical = 10.dp),
-                contentAlignment = Alignment.BottomCenter,
-            ) {
-                LandscapeFloatingTtsCapsule(
-                    ttsPlayStatus = ttsPlayStatus,
-                    isBuffering = ttsState.isBuffering,
-                    chapterProgress = chapterProgress,
-                    bufferedRanges = effectiveBufferedRanges,
-                    hasChapterSentences = totalSentences > 1,
-                    canSkipPrev = ttsState.canSkipPrev,
-                    canSkipNext = ttsState.canSkipNext,
-                    speed = speed,
-                    engineBadgeLabel = engineBadgeLabel,
-                    activeEngine = activeEngine,
-                    liveGeminiModel = liveGeminiModel,
-                    onScrubFinished = onScrubFinished,
-                    onPlay = onPlay,
-                    onPause = onPause,
-                    onSkipPrev = onSkipPrev,
-                    onSkipNext = onSkipNext,
-                    onSpeedChange = onSpeedChange,
-                    onEngineSelect = onEngineSelect,
-                    onGeminiModelSelect = onGeminiModelSelect,
-                    onOpenSettings = { onSetTtsPanelStatus(TtsPlayerPanelStatus.PanelShowSettings) },
-                    onMinimize = { setMinimized(true) },
-                    onEnd = onEnd,
-                )
-            }
-        } else {
-            // Solid page-color guard slab extending cleanly through the bottom navigation inset
-            // so zero faint book text ever peeks along the bottom edge of the screen.
-            Box(
-                modifier = Modifier
-                    .align(Alignment.BottomCenter)
-                    .fillMaxWidth()
-                    .height(navBarBottom + 24.dp)
-                    .graphicsLayer {
-                        val clampedP = progress.value.coerceIn(0f, 1f)
-                        alpha = (clampedP / 0.35f).coerceIn(0f, 1f)
                     }
-                    .background(purePageBg),
-            )
-            // Portrait Full Player with pure edge-to-edge page-theme bottom fade
-            Column(
-                modifier = Modifier
-                    .align(Alignment.BottomCenter)
-                    .fillMaxWidth()
-                    .graphicsLayer {
-                        val p = progress.value
-                        val clampedP = p.coerceIn(0f, 1f)
-                        transformOrigin = TransformOrigin(0.5f, 1f)
-                        alpha = (clampedP / 0.35f).coerceIn(0f, 1f)
-                        translationY = (1f - clampedP) * liftDistancePx
-                    },
-                horizontalAlignment = Alignment.CenterHorizontally,
-            ) {
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(210.dp)
-                        .background(brush = topVeilBrush),
-                )
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .background(brush = controlsFadeBrush)
-                        .pointerInput(Unit) {
-                            detectTapGestures { /* keep touches inside bottom controls from toggling reader menu */ }
-                        }
-                        .displayCutoutPadding()
-                        .padding(
-                            top = 4.dp,
-                            bottom = effectiveControlsBottom + 8.dp,
-                        ),
-                    contentAlignment = Alignment.BottomCenter,
-                ) {
-                    Box(
-                        modifier = Modifier
-                            .widthIn(max = 540.dp)
-                            .fillMaxWidth(),
-                    ) {
-                        ExpressiveListenCardContent(
-                            ttsPlayStatus = ttsPlayStatus,
-                            isBuffering = ttsState.isBuffering,
-                            buttonStyle = buttonStyle,
-                            chapterProgress = chapterProgress,
-                            bufferedRanges = effectiveBufferedRanges,
-                            elapsedChapterMs = elapsedChapterMs,
-                            totalChapterMs = totalChapterMs,
-                            hasChapterSentences = totalSentences > 1,
-                            canSkipPrev = ttsState.canSkipPrev,
-                            canSkipNext = ttsState.canSkipNext,
-                            speed = speed,
-                            engineBadgeLabel = engineBadgeLabel,
-                            activeEngine = activeEngine,
-                            liveGeminiModel = liveGeminiModel,
-                            geminiApiKey = geminiApiKey,
-                            ttsPrefs = ttsPrefs,
-                            downloadedVoiceTags = downloadedVoiceTags,
-                            playingPreviewVoiceId = playingPreviewVoiceId,
-                            loadingPreviewVoiceId = loadingPreviewVoiceId,
-                            isCloudEngine = activeEngine == TTSEngineType.GEMINI || activeEngine == TTSEngineType.EDGE_TTS,
-                            showDualVoiceToggle = activeEngine == TTSEngineType.GEMINI,
-                            dualVoiceEnabled = ttsPrefs?.dualVoiceHindiDialogue ?: false,
-                            showLiveCaptions = showLiveCaptions,
-                            liveCaptionText = if (showLiveCaptions) buildRollingLiveCaption(ttsState) else null,
-                            epubOverlapCaption = epubOverlapCaption,
-                            onPageInk = onPageInk,
-                            onPageMutedInk = onPageMutedInk,
-                            errorBanner = ttsErrorBanner,
-                            nonBlockingNotice = ttsState.nonBlockingNotice,
-                            isDailyGeminiLimitReached = ttsState.isDailyGeminiLimitReached,
-                            playingSavedVoiceLabel = ttsState.playingSavedVoiceLabel,
-                            activeTargetVoiceLabel = ttsState.activeTargetVoiceLabel,
-                            onScrubFinished = onScrubFinished,
-                            onPlay = onPlay,
-                            onPause = onPause,
-                            onMinimize = { setMinimized(true) },
-                            onEnd = onEnd,
-                            onSkipPrev = onSkipPrev,
-                            onSkipNext = onSkipNext,
-                            onSpeedChange = onSpeedChange,
-                            onToggleDualVoice = onToggleDualVoice,
-                            onToggleLiveCaptions = {
-                                val next = !showLiveCaptions
-                                showLiveCaptions = next
-                                captionPrefs.edit().putBoolean("live_captions_enabled", next).apply()
+                    TtsPlayerDockStage.MINI_PILL -> {
+                        // Stage 2: Compact translucent 2-Zone Corner Mini-Pill (swipe up or tap body to expand; tap circle for Play/Pause)
+                        StudyCornerMiniPill(
+                            isPlaying = ttsPlayStatus.isPlaying,
+                            isBuffering = ttsPlayStatus == TtsPlaybackStatus.PENDING_PLAYING || ttsState.isBuffering,
+                            progressProvider = chapterProgressProvider,
+                            bottomClearance = effectiveControlsBottom + 8.dp,
+                            onTogglePlayPause = {
+                                if (ttsPlayStatus.isPlaying) onPause() else onPlay()
                             },
-                            onEngineSelect = onEngineSelect,
-                            onGeminiModelSelect = onGeminiModelSelect,
-                            onSaveGeminiApiKey = onSaveGeminiApiKey,
-                            onSelectGeminiVoice = onSelectGeminiVoice,
-                            onSelectEdgeVoice = onSelectEdgeVoice,
-                            onToggleGeminiPreview = onToggleGeminiPreview,
-                            onToggleEdgePreview = onToggleEdgePreview,
-                            onSwitchToEdge = onSwitchToEdge,
-                            onSwitchToActiveVoice = onSwitchToActiveVoice,
-                            onOpenSettings = {
-                                onSetTtsPanelStatus(TtsPlayerPanelStatus.PanelShowSettings)
-                            },
-                            onDismissError = onDismissError,
+                            onExpand = { setDockStage(TtsPlayerDockStage.FULL) },
+                            modifier = Modifier
+                                .align(Alignment.BottomEnd)
+                                .displayCutoutPadding(),
                         )
+                    }
+                    TtsPlayerDockStage.FULL -> {
+                        if (isLandscapeCompact) {
+                            // Landscape Reader single-row centered floating capsule (cutout-safe, ~64dp fade)
+                            Box(
+                                modifier = Modifier
+                                    .align(Alignment.BottomCenter)
+                                    .fillMaxWidth()
+                                    .height(64.dp + navBarBottom)
+                                    .background(
+                                        Brush.verticalGradient(
+                                            0.0f to Color.Transparent,
+                                            0.55f to purePageBg.copy(alpha = 0.82f),
+                                            1.0f to purePageBg,
+                                        )
+                                    ),
+                            )
+                            Box(
+                                modifier = Modifier
+                                    .align(Alignment.BottomCenter)
+                                    .fillMaxWidth()
+                                    .navigationBarsPadding()
+                                    .displayCutoutPadding()
+                                    .padding(horizontal = 24.dp, vertical = 10.dp),
+                                contentAlignment = Alignment.BottomCenter,
+                            ) {
+                                LandscapeFloatingTtsCapsule(
+                                    ttsPlayStatus = ttsPlayStatus,
+                                    isBuffering = ttsState.isBuffering,
+                                    chapterProgress = chapterProgress,
+                                    bufferedRanges = effectiveBufferedRanges,
+                                    hasChapterSentences = totalSentences > 1,
+                                    canSkipPrev = ttsState.canSkipPrev,
+                                    canSkipNext = ttsState.canSkipNext,
+                                    speed = speed,
+                                    engineBadgeLabel = engineBadgeLabel,
+                                    activeEngine = activeEngine,
+                                    liveGeminiModel = liveGeminiModel,
+                                    onScrubFinished = onScrubFinished,
+                                    onPlay = onPlay,
+                                    onPause = onPause,
+                                    onSkipPrev = onSkipPrev,
+                                    onSkipNext = onSkipNext,
+                                    onSpeedChange = onSpeedChange,
+                                    onEngineSelect = onEngineSelect,
+                                    onGeminiModelSelect = onGeminiModelSelect,
+                                    onOpenSettings = { onSetTtsPanelStatus(TtsPlayerPanelStatus.PanelShowSettings) },
+                                    onMinimize = { setDockStage(TtsPlayerDockStage.MINI_PILL) },
+                                    onEnd = onEnd,
+                                )
+                            }
+                        } else {
+                            // Solid page-color guard slab extending cleanly through the bottom navigation inset
+                            // so zero faint book text ever peeks along the bottom edge of the screen.
+                            Box(
+                                modifier = Modifier
+                                    .align(Alignment.BottomCenter)
+                                    .fillMaxWidth()
+                                    .height(navBarBottom + 24.dp)
+                                    .graphicsLayer {
+                                        val clampedP = progress.value.coerceIn(0f, 1f)
+                                        alpha = (clampedP / 0.35f).coerceIn(0f, 1f)
+                                    }
+                                    .background(purePageBg),
+                            )
+                            // Portrait Full Player with pure edge-to-edge page-theme bottom fade
+                            Column(
+                                modifier = Modifier
+                                    .align(Alignment.BottomCenter)
+                                    .fillMaxWidth()
+                                    .graphicsLayer {
+                                        val p = progress.value
+                                        val clampedP = p.coerceIn(0f, 1f)
+                                        transformOrigin = TransformOrigin(0.5f, 1f)
+                                        val s = 0.96f + 0.04f * clampedP
+                                        scaleX = s
+                                        scaleY = s
+                                        alpha = (clampedP / 0.35f).coerceIn(0f, 1f)
+                                        translationY = (1f - clampedP) * liftDistancePx
+                                    },
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .height(210.dp)
+                                        .background(brush = topVeilBrush),
+                                )
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .background(brush = controlsFadeBrush)
+                                        .pointerInput(Unit) {
+                                            detectTapGestures { /* keep touches inside bottom controls from toggling reader menu */ }
+                                        }
+                                        .displayCutoutPadding()
+                                        .padding(
+                                            top = 4.dp,
+                                            bottom = effectiveControlsBottom + 8.dp,
+                                        ),
+                                    contentAlignment = Alignment.BottomCenter,
+                                ) {
+                                    Box(
+                                        modifier = Modifier
+                                            .widthIn(max = 540.dp)
+                                            .fillMaxWidth(),
+                                    ) {
+                                        ExpressiveListenCardContent(
+                                            ttsPlayStatus = ttsPlayStatus,
+                                            isBuffering = ttsState.isBuffering,
+                                            buttonStyle = buttonStyle,
+                                            chapterProgress = 0f,
+                                            bufferedRanges = emptyList(),
+                                            elapsedChapterMs = 0L,
+                                            totalChapterMs = 0L,
+                                            chapterProgressProvider = chapterProgressProvider,
+                                            elapsedChapterMsProvider = elapsedMsProvider,
+                                            totalChapterMsProvider = totalMsProvider,
+                                            bufferedRangesProvider = bufferedRangesProvider,
+                                            hasChapterSentences = totalSentences > 1,
+                                            canSkipPrev = ttsState.canSkipPrev,
+                                            canSkipNext = ttsState.canSkipNext,
+                                            speed = speed,
+                                            engineBadgeLabel = engineBadgeLabel,
+                                            activeEngine = activeEngine,
+                                            liveGeminiModel = liveGeminiModel,
+                                            geminiApiKey = geminiApiKey,
+                                            ttsPrefs = ttsPrefs,
+                                            downloadedVoiceTags = downloadedVoiceTags,
+                                            playingPreviewVoiceId = playingPreviewVoiceId,
+                                            loadingPreviewVoiceId = loadingPreviewVoiceId,
+                                            isCloudEngine = activeEngine == TTSEngineType.GEMINI || activeEngine == TTSEngineType.EDGE_TTS,
+                                            showDualVoiceToggle = activeEngine == TTSEngineType.GEMINI,
+                                            dualVoiceEnabled = ttsPrefs?.dualVoiceHindiDialogue ?: false,
+                                            showLiveCaptions = showLiveCaptions,
+                                            liveCaptionText = if (showLiveCaptions) buildRollingLiveCaption(ttsState) else null,
+                                            epubOverlapCaption = epubOverlapCaption,
+                                            onPageInk = onPageInk,
+                                            onPageMutedInk = onPageMutedInk,
+                                            errorBanner = ttsErrorBanner,
+                                            nonBlockingNotice = ttsState.nonBlockingNotice,
+                                            isDailyGeminiLimitReached = ttsState.isDailyGeminiLimitReached,
+                                            playingSavedVoiceLabel = ttsState.playingSavedVoiceLabel,
+                                            activeTargetVoiceLabel = ttsState.activeTargetVoiceLabel,
+                                            onScrubFinished = onScrubFinished,
+                                            onPlay = onPlay,
+                                            onPause = onPause,
+                                            onMinimize = { setDockStage(TtsPlayerDockStage.MINI_PILL) },
+                                            onEnd = onEnd,
+                                            onSkipPrev = onSkipPrev,
+                                            onSkipNext = onSkipNext,
+                                            onSpeedChange = onSpeedChange,
+                                            onToggleDualVoice = onToggleDualVoice,
+                                            onToggleLiveCaptions = {
+                                                val next = !showLiveCaptions
+                                                showLiveCaptions = next
+                                                captionPrefs.edit().putBoolean("live_captions_enabled", next).apply()
+                                            },
+                                            onEngineSelect = onEngineSelect,
+                                            onGeminiModelSelect = onGeminiModelSelect,
+                                            onSaveGeminiApiKey = onSaveGeminiApiKey,
+                                            onSelectGeminiVoice = onSelectGeminiVoice,
+                                            onSelectEdgeVoice = onSelectEdgeVoice,
+                                            onToggleGeminiPreview = onToggleGeminiPreview,
+                                            onToggleEdgePreview = onToggleEdgePreview,
+                                            onSwitchToEdge = onSwitchToEdge,
+                                            onSwitchToActiveVoice = onSwitchToActiveVoice,
+                                            onOpenSettings = {
+                                                onSetTtsPanelStatus(TtsPlayerPanelStatus.PanelShowSettings)
+                                            },
+                                            onDismissError = onDismissError,
+                                        )
+                                    }
+                                }
+                            }
+                        }
                     }
                 }
             }
@@ -921,51 +1000,74 @@ fun TtsPlayerContent(
 
     // True opaque bottom-docked M3 sheet extending behind navigation bars (zero peeking book text / Tune icon)
     val sheetMaxHeight = (configuration.screenHeightDp * 0.85f).dp.coerceIn(320.dp, 760.dp)
+    val sheetDismissAnim = remember { Animatable(0f) }
+    val sheetScope = rememberCoroutineScope()
+    val sheetDismissThresholdPx = with(density) { 64.dp.toPx() }
+    val navController = LocalNavController.current
+    val tintedSurfaces = rememberTintedSurfaceTokens()
+
+    var lastExpandedPanel by remember { mutableStateOf(TtsPlayerPanelStatus.PanelShowSettings) }
     if (isExpandedPanel) {
-        val sheetDismissAnim = remember { Animatable(0f) }
-        val sheetScope = rememberCoroutineScope()
-        val sheetDismissThresholdPx = with(density) { 64.dp.toPx() }
-        val navController = LocalNavController.current
-        val tintedSurfaces = rememberTintedSurfaceTokens()
-
-        var isPeekingHighlight by remember { mutableStateOf(false) }
-        var peekTrigger by remember { mutableIntStateOf(0) }
-        var lastPeekedStyle by remember { mutableStateOf<TtsHighlightStyle?>(null) }
-        LaunchedEffect(peekTrigger) {
-            if (peekTrigger > 0) {
-                isPeekingHighlight = true
-                delay(1500L)
-                isPeekingHighlight = false
-            }
+        lastExpandedPanel = ttsPanelStatus
+    }
+    var isPeekingHighlight by remember { mutableStateOf(false) }
+    var peekTrigger by remember { mutableIntStateOf(0) }
+    var lastPeekedStyle by remember { mutableStateOf<TtsHighlightStyle?>(null) }
+    LaunchedEffect(isExpandedPanel) {
+        if (!isExpandedPanel) {
+            isPeekingHighlight = false
+            sheetDismissAnim.snapTo(0f)
         }
-        val scrimAlpha by animateFloatAsState(
-            targetValue = if (isPeekingHighlight) 0f else 0.32f,
-            animationSpec = tween(durationMillis = if (isPeekingHighlight) 180 else 240),
-            label = "audioControlsPeekScrimAlpha",
-        )
-        val sheetAlpha by animateFloatAsState(
-            targetValue = if (isPeekingHighlight) 0.12f else 1f,
-            animationSpec = tween(durationMillis = if (isPeekingHighlight) 180 else 240),
-            label = "audioControlsPeekSheetAlpha",
-        )
+    }
+    LaunchedEffect(peekTrigger) {
+        if (peekTrigger > 0) {
+            isPeekingHighlight = true
+            delay(1500L)
+            isPeekingHighlight = false
+        }
+    }
+    val scrimAlpha by animateFloatAsState(
+        targetValue = if (!isExpandedPanel || isPeekingHighlight) 0f else 0.32f,
+        animationSpec = M3Motion.effectsDefault(),
+        label = "audioControlsPeekScrimAlpha",
+    )
+    val sheetAlpha by animateFloatAsState(
+        targetValue = if (isPeekingHighlight) 0.12f else 1f,
+        animationSpec = tween(durationMillis = if (isPeekingHighlight) 180 else 240),
+        label = "audioControlsPeekSheetAlpha",
+    )
 
-        Box(modifier = Modifier.fillMaxSize()) {
-            // Opaque-tinted scrim covering the entire reader behind the sheet (fades to 0f during Live Book Peek)
+    Box(modifier = Modifier.fillMaxSize()) {
+        // Opaque-tinted scrim covering the entire reader behind the sheet (fades to 0f during Live Book Peek)
+        if (isExpandedPanel || scrimAlpha > 0.004f) {
             Box(
                 modifier = Modifier
                     .fillMaxSize()
                     .background(MaterialTheme.colorScheme.scrim.copy(alpha = scrimAlpha))
-                    .pointerInput(isPeekingHighlight) {
+                    .pointerInput(isExpandedPanel, isPeekingHighlight) {
                         detectTapGestures {
                             if (isPeekingHighlight) {
                                 isPeekingHighlight = false
-                            } else {
+                            } else if (isExpandedPanel) {
                                 onSetTtsPanelStatus(TtsPlayerPanelStatus.PanelShowPlayer)
                             }
                         }
                     },
             )
+        }
 
+        AnimatedVisibility(
+            visible = isExpandedPanel,
+            enter = slideInVertically(
+                animationSpec = M3Motion.spatialDefault(),
+                initialOffsetY = { it },
+            ),
+            exit = slideOutVertically(
+                animationSpec = M3Motion.spatialFast(),
+                targetOffsetY = { it },
+            ),
+            modifier = Modifier.align(Alignment.BottomCenter),
+        ) {
             Surface(
                 shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
                 color = tintedSurfaces.sheetOuter,
@@ -973,7 +1075,6 @@ fun TtsPlayerContent(
                 tonalElevation = 0.dp,
                 shadowElevation = 12.dp,
                 modifier = Modifier
-                    .align(Alignment.BottomCenter)
                     .fillMaxWidth()
                     .graphicsLayer {
                         alpha = sheetAlpha
@@ -1033,14 +1134,14 @@ fun TtsPlayerContent(
                         )
                     }
 
-                    if (ttsPanelStatus != TtsPlayerPanelStatus.PanelShowSettings) {
+                    if (isExpandedPanel && ttsPanelStatus != TtsPlayerPanelStatus.PanelShowSettings) {
                         BackHandler {
                             onSetTtsPanelStatus(TtsPlayerPanelStatus.PanelShowSettings)
                         }
                     }
 
                     AnimatedContent(
-                        targetState = ttsPanelStatus,
+                        targetState = lastExpandedPanel,
                         transitionSpec = {
                             fadeIn(tween(M3Motion.Duration.SHORT)) togetherWith
                                 fadeOut(tween(M3Motion.Duration.SHORT))
@@ -1252,6 +1353,10 @@ internal fun ExpressiveListenCardContent(
     bufferedRanges: List<ClosedFloatingPointRange<Float>> = emptyList(),
     elapsedChapterMs: Long,
     totalChapterMs: Long,
+    chapterProgressProvider: (() -> Float)? = null,
+    elapsedChapterMsProvider: (() -> Long)? = null,
+    totalChapterMsProvider: (() -> Long)? = null,
+    bufferedRangesProvider: (() -> List<ClosedFloatingPointRange<Float>>)? = null,
     hasChapterSentences: Boolean,
     canSkipPrev: Boolean,
     canSkipNext: Boolean,
@@ -1301,7 +1406,6 @@ internal fun ExpressiveListenCardContent(
     onDismissError: () -> Unit,
 ) {
     val effectiveStyle: PlayerButtonStyle = buttonStyle
-    val buttonHeightDp: Dp = 54.dp
 
     val isPlaying = ttsPlayStatus.isPlaying
     val isPendingPlay = ttsPlayStatus == TtsPlaybackStatus.PENDING_PLAYING
@@ -1310,12 +1414,10 @@ internal fun ExpressiveListenCardContent(
     val tintedSurfaces = rememberTintedSurfaceTokens()
     var showEnginePopover by remember { mutableStateOf(false) }
 
-    var isScrubbing by remember { mutableStateOf(false) }
-    var scrubProgress by remember { mutableFloatStateOf(chapterProgress) }
-    val displayedProgress = if (isScrubbing) scrubProgress else chapterProgress
-    val displayedElapsedMs = if (isScrubbing) (scrubProgress * totalChapterMs).toLong() else elapsedChapterMs
-    val elapsedText = formatChapterTimestamp(displayedElapsedMs)
-    val totalText = formatChapterTimestamp(totalChapterMs)
+    val resolvedProgressProvider = chapterProgressProvider ?: { chapterProgress }
+    val resolvedElapsedProvider = elapsedChapterMsProvider ?: { elapsedChapterMs }
+    val resolvedTotalProvider = totalChapterMsProvider ?: { totalChapterMs }
+    val resolvedBufferedProvider = bufferedRangesProvider ?: { bufferedRanges }
 
     val swipeDownAnim = remember { Animatable(0f) }
     val swipeScope = rememberCoroutineScope()
@@ -1581,49 +1683,6 @@ internal fun ExpressiveListenCardContent(
             }
         }
 
-        // Classic symmetrical 3-column metadata row: elapsed | centered Engine pill | total
-        val classicTimestampsWithEngineRow: @Composable () -> Unit = {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween,
-            ) {
-                Text(
-                    text = elapsedText,
-                    style = MaterialTheme.typography.labelSmall,
-                    color = onPageMutedInk,
-                    maxLines = 1,
-                    softWrap = false,
-                )
-                engineBadgeWithPopover()
-                Text(
-                    text = totalText,
-                    style = MaterialTheme.typography.labelSmall,
-                    color = onPageMutedInk,
-                    maxLines = 1,
-                    softWrap = false,
-                )
-            }
-        }
-
-        // Asymmetric full-width aligned metadata row: slash timestamp flush left | Engine pill flush right
-        val asymmetricTimestampsWithEngineRow: @Composable () -> Unit = {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween,
-            ) {
-                Text(
-                    text = "$elapsedText / $totalText",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = onPageMutedInk,
-                    maxLines = 1,
-                    softWrap = false,
-                )
-                engineBadgeWithPopover()
-            }
-        }
-
         // Faithful Asymmetric (Image 1 Serafina 1:1 DP) vs. Classic (Image 2 Pixel Music 1:1 DP)
         AnimatedContent(
             targetState = effectiveStyle,
@@ -1667,31 +1726,19 @@ internal fun ExpressiveListenCardContent(
                         .padding(horizontal = 24.dp),
                     verticalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
-                    Column(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalArrangement = Arrangement.spacedBy(6.dp),
-                    ) {
-                        Slider(
-                            value = displayedProgress,
-                            onValueChange = { next ->
-                                isScrubbing = true
-                                scrubProgress = next
-                            },
-                            onValueChangeFinished = {
-                                val committed = scrubProgress
-                                isScrubbing = false
-                                onScrubFinished(committed)
-                            },
-                            enabled = hasChapterSentences,
-                            wavyActiveTrack = true,
-                            animateWave = isPlaying && !showLoadingRing,
-                            bufferedRanges = bufferedRanges,
-                            thumbSize = 20.dp,
-                            trackHeight = 6.dp,
-                            modifier = Modifier.fillMaxWidth(),
-                        )
-                        classicTimestampsWithEngineRow()
-                    }
+                    TtsScrubberWithTimestamps(
+                        chapterProgressProvider = resolvedProgressProvider,
+                        elapsedChapterMsProvider = resolvedElapsedProvider,
+                        totalChapterMsProvider = resolvedTotalProvider,
+                        bufferedRangesProvider = resolvedBufferedProvider,
+                        hasChapterSentences = hasChapterSentences,
+                        isPlaying = isPlaying,
+                        showLoadingRing = showLoadingRing,
+                        onPageMutedInk = onPageMutedInk,
+                        onScrubFinished = onScrubFinished,
+                        engineBadge = engineBadgeWithPopover,
+                        isAsymmetric = false,
+                    )
 
                     ButtonGroup(
                         overflowIndicator = {},
@@ -1740,6 +1787,7 @@ internal fun ExpressiveListenCardContent(
                                     modifier = Modifier
                                         .width(classicPlayWidth)
                                         .height(classicHeroHeight)
+                                        .animateWidth(playInteraction)
                                         .scale(playScale),
                                 ) {
                                     Box(contentAlignment = Alignment.Center) {
@@ -1904,15 +1952,18 @@ internal fun ExpressiveListenCardContent(
                     }
 
                     // Row 2: 68dp circular Skip Next + 14dp gap + wavy scrubber + full-width aligned metadata row
-                    Column(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalArrangement = Arrangement.spacedBy(6.dp),
-                    ) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(nextNudgeGap),
-                        ) {
+                    TtsScrubberWithTimestamps(
+                        chapterProgressProvider = resolvedProgressProvider,
+                        elapsedChapterMsProvider = resolvedElapsedProvider,
+                        totalChapterMsProvider = resolvedTotalProvider,
+                        bufferedRangesProvider = resolvedBufferedProvider,
+                        hasChapterSentences = hasChapterSentences,
+                        isPlaying = isPlaying,
+                        showLoadingRing = showLoadingRing,
+                        onPageMutedInk = onPageMutedInk,
+                        onScrubFinished = onScrubFinished,
+                        leadingGap = nextNudgeGap,
+                        leadingContent = {
                             CircularTransportButton(
                                 icon = Icons.Rounded.SkipNext,
                                 contentDescription = stringResource(R.string.tts_action_next),
@@ -1922,38 +1973,17 @@ internal fun ExpressiveListenCardContent(
                                 interactionSource = nextInteraction,
                                 onClick = onSkipNext,
                             )
-
-                            Slider(
-                                value = displayedProgress,
-                                onValueChange = { next ->
-                                    isScrubbing = true
-                                    scrubProgress = next
-                                },
-                                onValueChangeFinished = {
-                                    val committed = scrubProgress
-                                    isScrubbing = false
-                                    onScrubFinished(committed)
-                                },
-                                enabled = hasChapterSentences,
-                                wavyActiveTrack = true,
-                                animateWave = isPlaying && !showLoadingRing,
-                                bufferedRanges = bufferedRanges,
-                                thumbSize = 20.dp,
-                                trackHeight = 6.dp,
-                                modifier = Modifier.weight(1f),
-                            )
-                        }
-
-                        // Full-width row: "$elapsedText / $totalText" flush with Skip Next, Engine pill flush right
-                        asymmetricTimestampsWithEngineRow()
-                    }
+                        },
+                        engineBadge = engineBadgeWithPopover,
+                        isAsymmetric = true,
+                    )
                 }
             }
         }
 
         // Pixel Music 3-Tile Bottom Dock (1:1 exact narrow sculpted geometry with accent-tinted surfaces):
         // Centered at fillMaxWidth(0.76f) (max 312dp), 62dp tall outer capsule with 5dp padding
-        // and 3 distinct 52dp inner tiles separated by 4dp gaps.
+        // and 3 distinct 52dp inner tiles separated by 4dp gaps, powered by M3 1.5.0 ButtonGroup push-bounce.
         val dockOuterBg = tintedSurfaces.dockOuter
         val dockTileBg = tintedSurfaces.dockTile
         val dockSpeedTypography = MaterialTheme.typography.copy(
@@ -1975,6 +2005,9 @@ internal fun ExpressiveListenCardContent(
             topEnd = 26.dp,
             bottomEnd = 26.dp,
         )
+        val speedInteraction = remember { MutableInteractionSource() }
+        val tuneInteraction = remember { MutableInteractionSource() }
+        val closeInteraction = remember { MutableInteractionSource() }
 
         Box(
             modifier = Modifier
@@ -1991,72 +2024,210 @@ internal fun ExpressiveListenCardContent(
                     .widthIn(max = 312.dp)
                     .height(62.dp),
             ) {
-                Row(
+                ButtonGroup(
+                    overflowIndicator = {},
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
                     modifier = Modifier
                         .fillMaxSize()
                         .padding(5.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(4.dp),
                 ) {
-                    Box(
-                        modifier = Modifier
-                            .weight(1f)
-                            .height(52.dp),
-                    ) {
-                        MaterialTheme(
-                            colorScheme = MaterialTheme.colorScheme,
-                            shapes = MaterialTheme.shapes,
-                            typography = dockSpeedTypography,
-                        ) {
-                            GboardSpeedPill(
-                                speed = speed,
-                                onSpeedChange = onSpeedChange,
-                                containerColor = dockTileBg,
+                    customItem(
+                        buttonGroupContent = {
+                            Box(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .height(52.dp)
+                                    .animateWidth(speedInteraction),
+                            ) {
+                                MaterialTheme(
+                                    colorScheme = MaterialTheme.colorScheme,
+                                    shapes = MaterialTheme.shapes,
+                                    typography = dockSpeedTypography,
+                                ) {
+                                    GboardSpeedPill(
+                                        speed = speed,
+                                        onSpeedChange = onSpeedChange,
+                                        containerColor = dockTileBg,
+                                        contentColor = MaterialTheme.colorScheme.onSurface,
+                                        showIcon = false,
+                                        shape = leftTileShape,
+                                        fillTile = true,
+                                        interactionSource = speedInteraction,
+                                        modifier = Modifier.fillMaxSize(),
+                                    )
+                                }
+                            }
+                        },
+                        menuContent = {},
+                    )
+
+                    customItem(
+                        buttonGroupContent = {
+                            Surface(
+                                onClick = onOpenSettings,
+                                interactionSource = tuneInteraction,
+                                shape = centerTileShape,
+                                color = dockTileBg,
                                 contentColor = MaterialTheme.colorScheme.onSurface,
-                                showIcon = false,
-                                shape = leftTileShape,
-                                fillTile = true,
-                                modifier = Modifier.fillMaxSize(),
-                            )
-                        }
-                    }
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .height(52.dp)
+                                    .animateWidth(tuneInteraction),
+                            ) {
+                                Box(contentAlignment = Alignment.Center) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Tune,
+                                        contentDescription = stringResource(R.string.tts_open_settings),
+                                        modifier = Modifier.size(23.dp),
+                                    )
+                                }
+                            }
+                        },
+                        menuContent = {},
+                    )
 
-                    Surface(
-                        onClick = onOpenSettings,
-                        shape = centerTileShape,
-                        color = dockTileBg,
-                        contentColor = MaterialTheme.colorScheme.onSurface,
-                        modifier = Modifier
-                            .weight(1f)
-                            .height(52.dp),
-                    ) {
-                        Box(contentAlignment = Alignment.Center) {
-                            Icon(
-                                imageVector = Icons.Rounded.Tune,
-                                contentDescription = stringResource(R.string.tts_open_settings),
-                                modifier = Modifier.size(23.dp),
-                            )
-                        }
-                    }
-
-                    Surface(
-                        onClick = onEnd,
-                        shape = rightTileShape,
-                        color = dockTileBg,
-                        contentColor = MaterialTheme.colorScheme.onSurface,
-                        modifier = Modifier
-                            .weight(1f)
-                            .height(52.dp),
-                    ) {
-                        Box(contentAlignment = Alignment.Center) {
-                            Icon(
-                                imageVector = Icons.Rounded.Close,
-                                contentDescription = stringResource(R.string.close),
-                                modifier = Modifier.size(23.dp),
-                            )
-                        }
-                    }
+                    customItem(
+                        buttonGroupContent = {
+                            Surface(
+                                onClick = onEnd,
+                                interactionSource = closeInteraction,
+                                shape = rightTileShape,
+                                color = dockTileBg,
+                                contentColor = MaterialTheme.colorScheme.onSurface,
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .height(52.dp)
+                                    .animateWidth(closeInteraction),
+                            ) {
+                                Box(contentAlignment = Alignment.Center) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Close,
+                                        contentDescription = stringResource(R.string.close),
+                                        modifier = Modifier.size(23.dp),
+                                    )
+                                }
+                            }
+                        },
+                        menuContent = {},
+                    )
                 }
+            }
+        }
+    }
+}
+
+@Composable
+private fun TtsScrubberWithTimestamps(
+    chapterProgressProvider: () -> Float,
+    elapsedChapterMsProvider: () -> Long,
+    totalChapterMsProvider: () -> Long,
+    bufferedRangesProvider: () -> List<ClosedFloatingPointRange<Float>>,
+    hasChapterSentences: Boolean,
+    isPlaying: Boolean,
+    showLoadingRing: Boolean,
+    onPageMutedInk: Color,
+    onScrubFinished: (Float) -> Unit,
+    engineBadge: @Composable () -> Unit,
+    isAsymmetric: Boolean,
+    leadingGap: Dp = 0.dp,
+    leadingContent: (@Composable () -> Unit)? = null,
+) {
+    val chapterProgress = chapterProgressProvider()
+    val elapsedChapterMs = elapsedChapterMsProvider()
+    val totalChapterMs = totalChapterMsProvider()
+    val bufferedRanges = bufferedRangesProvider()
+    var isScrubbing by remember { mutableStateOf(false) }
+    var scrubProgress by remember { mutableFloatStateOf(chapterProgress) }
+    val displayedProgress = if (isScrubbing) scrubProgress else chapterProgress
+    val displayedElapsedMs = if (isScrubbing) (scrubProgress * totalChapterMs).toLong() else elapsedChapterMs
+    val elapsedText = formatChapterTimestamp(displayedElapsedMs)
+    val totalText = formatChapterTimestamp(totalChapterMs)
+
+    Column(
+        modifier = Modifier.fillMaxWidth(),
+        verticalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        if (isAsymmetric && leadingContent != null) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(leadingGap),
+            ) {
+                leadingContent()
+                Slider(
+                    value = displayedProgress,
+                    onValueChange = { next ->
+                        isScrubbing = true
+                        scrubProgress = next
+                    },
+                    onValueChangeFinished = {
+                        val committed = scrubProgress
+                        isScrubbing = false
+                        onScrubFinished(committed)
+                    },
+                    enabled = hasChapterSentences,
+                    wavyActiveTrack = true,
+                    animateWave = isPlaying && !showLoadingRing,
+                    bufferedRanges = bufferedRanges,
+                    thumbSize = 20.dp,
+                    trackHeight = 6.dp,
+                    modifier = Modifier.weight(1f),
+                )
+            }
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Text(
+                    text = "$elapsedText / $totalText",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = onPageMutedInk,
+                    maxLines = 1,
+                    softWrap = false,
+                )
+                engineBadge()
+            }
+        } else {
+            Slider(
+                value = displayedProgress,
+                onValueChange = { next ->
+                    isScrubbing = true
+                    scrubProgress = next
+                },
+                onValueChangeFinished = {
+                    val committed = scrubProgress
+                    isScrubbing = false
+                    onScrubFinished(committed)
+                },
+                enabled = hasChapterSentences,
+                wavyActiveTrack = true,
+                animateWave = isPlaying && !showLoadingRing,
+                bufferedRanges = bufferedRanges,
+                thumbSize = 20.dp,
+                trackHeight = 6.dp,
+                modifier = Modifier.fillMaxWidth(),
+            )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Text(
+                    text = elapsedText,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = onPageMutedInk,
+                    maxLines = 1,
+                    softWrap = false,
+                )
+                engineBadge()
+                Text(
+                    text = totalText,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = onPageMutedInk,
+                    maxLines = 1,
+                    softWrap = false,
+                )
             }
         }
     }
@@ -2066,13 +2237,12 @@ internal fun ExpressiveListenCardContent(
 private fun StudyCornerMiniPill(
     isPlaying: Boolean,
     isBuffering: Boolean,
-    progress: Float,
+    progressProvider: () -> Float,
     bottomClearance: Dp,
     onTogglePlayPause: () -> Unit,
     onExpand: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    val clampedProgress = progress.coerceIn(0f, 1f)
     val showLoadingRing = rememberDebouncedLoading(isBuffering)
     val density = LocalDensity.current
     val expandThresholdPx = with(density) { 28.dp.toPx() }
@@ -2127,7 +2297,7 @@ private fun StudyCornerMiniPill(
                     )
                 } else {
                     ExpressiveLoadingIndicator(
-                        progress = { clampedProgress },
+                        progress = { progressProvider().coerceIn(0f, 1f) },
                         modifier = Modifier.size(36.dp),
                         strokeWidth = 2.5.dp,
                         color = MaterialTheme.colorScheme.primary,
@@ -2158,6 +2328,90 @@ private fun StudyCornerMiniPill(
                     contentDescription = "Expand player",
                     tint = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.size(20.dp),
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun CornerCirclePlayButton(
+    isPlaying: Boolean,
+    isBuffering: Boolean,
+    progressProvider: () -> Float,
+    bottomClearance: Dp,
+    onTogglePlayPause: () -> Unit,
+    onSwipeUpRestore: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val showLoadingRing = rememberDebouncedLoading(isBuffering)
+    val density = LocalDensity.current
+    val restoreThresholdPx = with(density) { 24.dp.toPx() }
+    var dragAccum by remember { mutableFloatStateOf(0f) }
+    val interactionSource = remember { MutableInteractionSource() }
+    val isPressed by interactionSource.collectIsPressedAsState()
+    val pressScale by animateFloatAsState(
+        targetValue = if (isPressed) 0.92f else 1f,
+        animationSpec = M3Motion.spatialFast(),
+        label = "cornerCirclePressScale",
+    )
+
+    Surface(
+        onClick = onTogglePlayPause,
+        interactionSource = interactionSource,
+        shape = CircleShape,
+        color = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.95f),
+        contentColor = MaterialTheme.colorScheme.primary,
+        tonalElevation = 4.dp,
+        shadowElevation = 6.dp,
+        modifier = modifier
+            .padding(end = 16.dp, bottom = bottomClearance)
+            .size(52.dp)
+            .scale(pressScale)
+            .pointerInput(onSwipeUpRestore) {
+                detectVerticalDragGestures(
+                    onDragStart = { dragAccum = 0f },
+                    onDragEnd = {
+                        if (dragAccum <= -restoreThresholdPx) {
+                            onSwipeUpRestore()
+                        }
+                        dragAccum = 0f
+                    },
+                    onDragCancel = { dragAccum = 0f },
+                    onVerticalDrag = { change, dragAmount ->
+                        if (dragAmount < 0f || dragAccum < 0f) {
+                            change.consume()
+                            dragAccum += dragAmount
+                        }
+                    },
+                )
+            },
+    ) {
+        Box(contentAlignment = Alignment.Center) {
+            if (showLoadingRing) {
+                ExpressiveLoadingIndicator(
+                    modifier = Modifier.size(46.dp),
+                    strokeWidth = 2.8.dp,
+                    color = MaterialTheme.colorScheme.primary,
+                    trackColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.30f),
+                )
+            } else {
+                ExpressiveLoadingIndicator(
+                    progress = { progressProvider().coerceIn(0f, 1f) },
+                    modifier = Modifier.size(46.dp),
+                    strokeWidth = 2.6.dp,
+                    color = MaterialTheme.colorScheme.primary,
+                    trackColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.30f),
+                )
+                Icon(
+                    imageVector = if (isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
+                    contentDescription = if (isPlaying) {
+                        stringResource(R.string.tts_action_pause)
+                    } else {
+                        stringResource(R.string.tts_action_play)
+                    },
+                    tint = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.size(22.dp),
                 )
             }
         }
@@ -2458,26 +2712,41 @@ private fun EngineQuickSwitcherPopover(
         onDismissRequest = onDismiss,
         properties = PopupProperties(focusable = true),
     ) {
-        EngineQuickSwitcherPanel(
-            activeEngine = activeEngine,
-            liveGeminiModel = liveGeminiModel,
-            geminiApiKey = geminiApiKey,
-            ttsPrefs = ttsPrefs,
-            downloadedVoiceTags = downloadedVoiceTags,
-            dualVoiceEnabled = dualVoiceEnabled,
-            showDualVoiceToggle = showDualVoiceToggle,
-            playingPreviewVoiceId = playingPreviewVoiceId,
-            loadingPreviewVoiceId = loadingPreviewVoiceId,
-            onSelectEngine = onSelectEngine,
-            onSelectGeminiModel = onSelectGeminiModel,
-            onSaveGeminiApiKey = onSaveGeminiApiKey,
-            onSelectGeminiVoice = onSelectGeminiVoice,
-            onSelectEdgeVoice = onSelectEdgeVoice,
-            onToggleGeminiPreview = onToggleGeminiPreview,
-            onToggleEdgePreview = onToggleEdgePreview,
-            onToggleDualVoice = onToggleDualVoice,
-            onOpenAllSettings = onOpenAllSettings,
-        )
+        val bloomProgress = remember { Animatable(0f) }
+        LaunchedEffect(Unit) {
+            bloomProgress.animateTo(1f, animationSpec = M3Motion.spatialFast())
+        }
+        Box(
+            modifier = Modifier.graphicsLayer {
+                val p = bloomProgress.value
+                transformOrigin = TransformOrigin(0.5f, 1f)
+                val s = 0.90f + 0.10f * p
+                scaleX = s
+                scaleY = s
+                alpha = p.coerceIn(0f, 1f)
+            },
+        ) {
+            EngineQuickSwitcherPanel(
+                activeEngine = activeEngine,
+                liveGeminiModel = liveGeminiModel,
+                geminiApiKey = geminiApiKey,
+                ttsPrefs = ttsPrefs,
+                downloadedVoiceTags = downloadedVoiceTags,
+                dualVoiceEnabled = dualVoiceEnabled,
+                showDualVoiceToggle = showDualVoiceToggle,
+                playingPreviewVoiceId = playingPreviewVoiceId,
+                loadingPreviewVoiceId = loadingPreviewVoiceId,
+                onSelectEngine = onSelectEngine,
+                onSelectGeminiModel = onSelectGeminiModel,
+                onSaveGeminiApiKey = onSaveGeminiApiKey,
+                onSelectGeminiVoice = onSelectGeminiVoice,
+                onSelectEdgeVoice = onSelectEdgeVoice,
+                onToggleGeminiPreview = onToggleGeminiPreview,
+                onToggleEdgePreview = onToggleEdgePreview,
+                onToggleDualVoice = onToggleDualVoice,
+                onOpenAllSettings = onOpenAllSettings,
+            )
+        }
     }
 }
 
@@ -2529,7 +2798,9 @@ internal fun EngineQuickSwitcherPanel(
         contentColor = MaterialTheme.colorScheme.onSurface,
         tonalElevation = 0.dp,
         shadowElevation = 10.dp,
-        modifier = modifier.widthIn(min = 284.dp, max = 332.dp),
+        modifier = modifier
+            .widthIn(min = 284.dp, max = 332.dp)
+            .animateContentSize(animationSpec = M3Motion.spatialDefault()),
     ) {
         Column(
             modifier = Modifier.padding(8.dp),
@@ -2745,52 +3016,63 @@ internal fun EngineQuickSwitcherPanel(
                         Triple(GeminiTtsClient.MODEL_FLASH_LITE, "Lite", Icons.Rounded.Bolt),
                         Triple(GeminiTtsClient.MODEL_FLASH, "Flash", Icons.Rounded.AutoAwesome),
                     )
-                    Row(
+                    val modelInteractions = remember { List(modelOptions.size) { MutableInteractionSource() } }
+                    ButtonGroup(
+                        overflowIndicator = {},
+                        horizontalArrangement = Arrangement.spacedBy(ButtonGroupDefaults.ConnectedSpaceBetween),
                         modifier = Modifier
                             .fillMaxWidth()
                             .padding(6.dp),
-                        horizontalArrangement = Arrangement.spacedBy(ButtonGroupDefaults.ConnectedSpaceBetween),
                     ) {
                         modelOptions.forEachIndexed { index, (modelId, shortLabel, icon) ->
                             val isLive = liveGeminiModel == modelId
+                            val interaction = modelInteractions[index]
                             val shapes = if (index == 0) {
                                 ButtonGroupDefaults.connectedLeadingButtonShapes()
                             } else {
                                 ButtonGroupDefaults.connectedTrailingButtonShapes()
                             }
-                            ToggleButton(
-                                checked = isLive,
-                                onCheckedChange = { onSelectGeminiModel(modelId) },
-                                shapes = shapes,
-                                colors = ToggleButtonDefaults.colors(
-                                    containerColor = if (MaterialTheme.colorScheme.surface.luminance() > 0.5f) {
-                                        MaterialTheme.colorScheme.surfaceContainerHigh
-                                    } else {
-                                        MaterialTheme.colorScheme.surfaceContainerHighest
-                                    },
-                                    contentColor = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    checkedContainerColor = MaterialTheme.colorScheme.primary,
-                                    checkedContentColor = MaterialTheme.colorScheme.onPrimary,
-                                ),
-                                modifier = Modifier.weight(1f),
-                            ) {
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterHorizontally),
-                                ) {
-                                    Icon(
-                                        imageVector = icon,
-                                        contentDescription = null,
-                                        modifier = Modifier.size(15.dp),
-                                    )
-                                    Text(
-                                        text = shortLabel,
-                                        style = MaterialTheme.typography.labelMedium,
-                                        fontWeight = FontWeight.SemiBold,
-                                        maxLines = 1,
-                                    )
-                                }
-                            }
+                            customItem(
+                                buttonGroupContent = {
+                                    ToggleButton(
+                                        checked = isLive,
+                                        onCheckedChange = { onSelectGeminiModel(modelId) },
+                                        interactionSource = interaction,
+                                        shapes = shapes,
+                                        colors = ToggleButtonDefaults.colors(
+                                            containerColor = if (MaterialTheme.colorScheme.surface.luminance() > 0.5f) {
+                                                MaterialTheme.colorScheme.surfaceContainerHigh
+                                            } else {
+                                                MaterialTheme.colorScheme.surfaceContainerHighest
+                                            },
+                                            contentColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            checkedContainerColor = MaterialTheme.colorScheme.primary,
+                                            checkedContentColor = MaterialTheme.colorScheme.onPrimary,
+                                        ),
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .animateWidth(interaction),
+                                    ) {
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterHorizontally),
+                                        ) {
+                                            Icon(
+                                                imageVector = icon,
+                                                contentDescription = null,
+                                                modifier = Modifier.size(15.dp),
+                                            )
+                                            Text(
+                                                text = shortLabel,
+                                                style = MaterialTheme.typography.labelMedium,
+                                                fontWeight = FontWeight.SemiBold,
+                                                maxLines = 1,
+                                            )
+                                        }
+                                    }
+                                },
+                                menuContent = {},
+                            )
                         }
                     }
                 }
@@ -3686,54 +3968,65 @@ internal fun TtsSettingsCardContent(
                         PlayerButtonStyle.CLASSIC_CENTERED to stringResource(R.string.tts_player_layout_classic),
                         PlayerButtonStyle.EXPRESSIVE_ASYMMETRIC to stringResource(R.string.tts_player_layout_asymmetric),
                     )
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
+                    val layoutInteractions = remember { List(layoutEntries.size) { MutableInteractionSource() } }
+                    ButtonGroup(
+                        overflowIndicator = {},
                         horizontalArrangement = Arrangement.spacedBy(ButtonGroupDefaults.ConnectedSpaceBetween),
+                        modifier = Modifier.fillMaxWidth(),
                     ) {
                         layoutEntries.forEachIndexed { index, (layoutStyle, label) ->
                             val selected = activeLayout == layoutStyle
+                            val interaction = layoutInteractions[index]
                             val shapes = if (index == 0) {
                                 ButtonGroupDefaults.connectedLeadingButtonShapes()
                             } else {
                                 ButtonGroupDefaults.connectedTrailingButtonShapes()
                             }
-                            ToggleButton(
-                                checked = selected,
-                                onCheckedChange = { onPlayerButtonStyleChange(layoutStyle) },
-                                shapes = shapes,
-                                colors = ToggleButtonDefaults.colors(
-                                    containerColor = if (MaterialTheme.colorScheme.surface.luminance() > 0.5f) {
-                                        MaterialTheme.colorScheme.surfaceContainerHigh
-                                    } else {
-                                        MaterialTheme.colorScheme.surfaceContainerHighest
-                                    },
-                                    contentColor = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    checkedContainerColor = MaterialTheme.colorScheme.primary,
-                                    checkedContentColor = MaterialTheme.colorScheme.onPrimary,
-                                ),
-                                modifier = Modifier.weight(1f),
-                            ) {
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterHorizontally),
-                                ) {
-                                    if (selected) {
-                                        Icon(
-                                            imageVector = Icons.Rounded.Check,
-                                            contentDescription = null,
-                                            modifier = Modifier.size(16.dp),
-                                        )
+                            customItem(
+                                buttonGroupContent = {
+                                    ToggleButton(
+                                        checked = selected,
+                                        onCheckedChange = { onPlayerButtonStyleChange(layoutStyle) },
+                                        interactionSource = interaction,
+                                        shapes = shapes,
+                                        colors = ToggleButtonDefaults.colors(
+                                            containerColor = if (MaterialTheme.colorScheme.surface.luminance() > 0.5f) {
+                                                MaterialTheme.colorScheme.surfaceContainerHigh
+                                            } else {
+                                                MaterialTheme.colorScheme.surfaceContainerHighest
+                                            },
+                                            contentColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            checkedContainerColor = MaterialTheme.colorScheme.primary,
+                                            checkedContentColor = MaterialTheme.colorScheme.onPrimary,
+                                        ),
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .animateWidth(interaction),
+                                    ) {
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterHorizontally),
+                                        ) {
+                                            if (selected) {
+                                                Icon(
+                                                    imageVector = Icons.Rounded.Check,
+                                                    contentDescription = null,
+                                                    modifier = Modifier.size(16.dp),
+                                                )
+                                            }
+                                            Text(
+                                                text = label,
+                                                style = MaterialTheme.typography.labelLarge,
+                                                fontWeight = if (selected) FontWeight.Bold else FontWeight.SemiBold,
+                                                letterSpacing = (-0.15).sp,
+                                                maxLines = 1,
+                                                softWrap = false,
+                                            )
+                                        }
                                     }
-                                    Text(
-                                        text = label,
-                                        style = MaterialTheme.typography.labelLarge,
-                                        fontWeight = if (selected) FontWeight.Bold else FontWeight.SemiBold,
-                                        letterSpacing = (-0.15).sp,
-                                        maxLines = 1,
-                                        softWrap = false,
-                                    )
-                                }
-                            }
+                                },
+                                menuContent = {},
+                            )
                         }
                     }
                 }
@@ -3789,25 +4082,52 @@ private fun HighlightStyleChip(
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    val interactionSource = remember { MutableInteractionSource() }
+    val isPressed by interactionSource.collectIsPressedAsState()
+    val pressScale by animateFloatAsState(
+        targetValue = if (isPressed) 0.95f else 1f,
+        animationSpec = M3Motion.spatialFast(),
+        label = "highlightChipPressScale",
+    )
+    val cornerRadius by animateDpAsState(
+        targetValue = if (selected) 14.dp else 20.dp,
+        animationSpec = M3Motion.spatialFast(),
+        label = "highlightChipCorner",
+    )
+    val targetBg = if (selected) {
+        MaterialTheme.colorScheme.primaryContainer
+    } else {
+        val baseSurface = if (MaterialTheme.colorScheme.surface.luminance() > 0.5f) {
+            MaterialTheme.colorScheme.surfaceContainerHigh
+        } else {
+            MaterialTheme.colorScheme.surfaceContainerHighest
+        }
+        lerp(baseSurface, MaterialTheme.colorScheme.primary, 0.05f)
+    }
+    val targetFg = if (selected) {
+        MaterialTheme.colorScheme.onPrimaryContainer
+    } else {
+        MaterialTheme.colorScheme.onSurfaceVariant
+    }
+    val containerColor by animateColorAsState(
+        targetValue = targetBg,
+        animationSpec = M3Motion.effectsFast(),
+        label = "highlightChipBg",
+    )
+    val contentColor by animateColorAsState(
+        targetValue = targetFg,
+        animationSpec = M3Motion.effectsFast(),
+        label = "highlightChipFg",
+    )
     Surface(
         onClick = onClick,
-        shape = RoundedCornerShape(14.dp),
-        color = if (selected) {
-            MaterialTheme.colorScheme.primaryContainer
-        } else {
-            val baseSurface = if (MaterialTheme.colorScheme.surface.luminance() > 0.5f) {
-                MaterialTheme.colorScheme.surfaceContainerHigh
-            } else {
-                MaterialTheme.colorScheme.surfaceContainerHighest
-            }
-            lerp(baseSurface, MaterialTheme.colorScheme.primary, 0.05f)
-        },
-        contentColor = if (selected) {
-            MaterialTheme.colorScheme.onPrimaryContainer
-        } else {
-            MaterialTheme.colorScheme.onSurfaceVariant
-        },
-        modifier = modifier.height(42.dp),
+        interactionSource = interactionSource,
+        shape = RoundedCornerShape(cornerRadius),
+        color = containerColor,
+        contentColor = contentColor,
+        modifier = modifier
+            .scale(pressScale)
+            .height(42.dp),
     ) {
         Row(
             modifier = Modifier

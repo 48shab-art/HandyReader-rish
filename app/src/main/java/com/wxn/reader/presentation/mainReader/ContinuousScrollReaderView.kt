@@ -549,14 +549,19 @@ fun ContinuousScrollContent(
     val ttsPrefs by viewModel.ttsPrefs.collectAsStateWithLifecycle()
     val ttsPlayStatus by viewModel.ttsPlayStatus.collectAsStateWithLifecycle()
     val ttsPanelStatus by viewModel.ttsPanelStatus.collectAsStateWithLifecycle()
-    val isTtsPlayerMinimized by viewModel.isTtsPlayerMinimized.collectAsStateWithLifecycle()
+    val ttsPlayerDockStage by viewModel.ttsPlayerDockStage.collectAsStateWithLifecycle()
+    val isTtsPlayerMinimized = ttsPlayerDockStage != TtsPlayerDockStage.FULL
     val autoScrollEnabled = ttsPrefs?.autoScrollWithNarration ?: true
     val isTtsPlaying = ttsState.ttsPlayerStatus == TtsPlaybackStatus.PLAYING
     val density = LocalDensity.current
     val playerOccludedPx = with(density) {
         when {
-            ttsPanelStatus != com.wxn.reader.presentation.bookReader.util.TtsPlayerPanelStatus.PanelClose && !isTtsPlayerMinimized -> 350.dp.roundToPx()
-            ttsPanelStatus != com.wxn.reader.presentation.bookReader.util.TtsPlayerPanelStatus.PanelClose -> 88.dp.roundToPx()
+            ttsPanelStatus != com.wxn.reader.presentation.bookReader.util.TtsPlayerPanelStatus.PanelClose &&
+                ttsPlayerDockStage == TtsPlayerDockStage.FULL -> 350.dp.roundToPx()
+            ttsPanelStatus != com.wxn.reader.presentation.bookReader.util.TtsPlayerPanelStatus.PanelClose &&
+                ttsPlayerDockStage == TtsPlayerDockStage.MINI_PILL -> 88.dp.roundToPx()
+            ttsPanelStatus != com.wxn.reader.presentation.bookReader.util.TtsPlayerPanelStatus.PanelClose &&
+                ttsPlayerDockStage == TtsPlayerDockStage.CORNER_CIRCLE -> 64.dp.roundToPx()
             else -> 0
         }
     }
@@ -567,6 +572,65 @@ fun ContinuousScrollContent(
     var lastSpokenItemIndex by remember { mutableIntStateOf(-1) }
     var lastSpokenScrollOffset by remember { mutableIntStateOf(0) }
     val coroutineScope = rememberCoroutineScope()
+
+    val collapseScrollThresholdPx = with(density) { 36.dp.toPx() }
+    LaunchedEffect(lazyListState) {
+        var lastIndex = lazyListState.firstVisibleItemIndex
+        var lastOffset = lazyListState.firstVisibleItemScrollOffset
+        var accumDeltaPx = 0f
+        snapshotFlow {
+            Triple(
+                lazyListState.isScrollInProgress,
+                lazyListState.firstVisibleItemIndex,
+                lazyListState.firstVisibleItemScrollOffset,
+            )
+        }.collect { (inProgress, index, offset) ->
+            if (!inProgress || isProgrammaticAutoScroll) {
+                lastIndex = index
+                lastOffset = offset
+                accumDeltaPx = 0f
+                return@collect
+            }
+            val currentStage = viewModel.ttsPlayerDockStage.value
+            val panelOpen = viewModel.ttsPanelStatus.value !=
+                com.wxn.reader.presentation.bookReader.util.TtsPlayerPanelStatus.PanelClose
+            if (!panelOpen || currentStage == TtsPlayerDockStage.FULL) {
+                lastIndex = index
+                lastOffset = offset
+                accumDeltaPx = 0f
+                return@collect
+            }
+            val stepPx = when {
+                index > lastIndex -> {
+                    val prevH = lazyListState.layoutInfo.visibleItemsInfo
+                        .firstOrNull { it.index == lastIndex }?.size
+                        ?: 400
+                    (prevH - lastOffset + offset).toFloat().coerceAtLeast(1f)
+                }
+                index < lastIndex -> {
+                    val newH = lazyListState.layoutInfo.visibleItemsInfo
+                        .firstOrNull { it.index == index }?.size
+                        ?: 400
+                    -(newH - offset + lastOffset).toFloat().coerceAtLeast(1f)
+                }
+                else -> (offset - lastOffset).toFloat()
+            }
+            lastIndex = index
+            lastOffset = offset
+            if ((stepPx > 0f && accumDeltaPx < 0f) || (stepPx < 0f && accumDeltaPx > 0f)) {
+                accumDeltaPx = stepPx
+            } else {
+                accumDeltaPx += stepPx
+            }
+            if (accumDeltaPx >= collapseScrollThresholdPx && currentStage == TtsPlayerDockStage.MINI_PILL) {
+                accumDeltaPx = 0f
+                viewModel.setTtsPlayerDockStage(TtsPlayerDockStage.CORNER_CIRCLE, persistMinimized = false)
+            } else if (accumDeltaPx <= -collapseScrollThresholdPx && currentStage == TtsPlayerDockStage.CORNER_CIRCLE) {
+                accumDeltaPx = 0f
+                viewModel.setTtsPlayerDockStage(TtsPlayerDockStage.MINI_PILL, persistMinimized = false)
+            }
+        }
+    }
 
     // 当前可见的章节索引
     var currentVisibleChapter by remember { mutableIntStateOf(-1) }
@@ -884,7 +948,8 @@ fun ContinuousScrollContent(
     val extraTtsBottom by animateDpAsState(
         targetValue = when {
             ttsPlayStatus == TtsPlaybackStatus.IDLE -> 0.dp
-            isTtsPlayerMinimized -> 96.dp
+            ttsPlayerDockStage == TtsPlayerDockStage.CORNER_CIRCLE -> 76.dp
+            ttsPlayerDockStage == TtsPlayerDockStage.MINI_PILL -> 96.dp
             else -> 252.dp
         },
         animationSpec = tween(220),
@@ -1012,12 +1077,17 @@ internal fun ChapterTranslatedOverlay(
     val ttsState by viewModel.ttsState.collectAsStateWithLifecycle()
     val ttsPlayStatus by viewModel.ttsPlayStatus.collectAsStateWithLifecycle()
     val ttsPanelStatus by viewModel.ttsPanelStatus.collectAsStateWithLifecycle()
-    val isTtsPlayerMinimized by viewModel.isTtsPlayerMinimized.collectAsStateWithLifecycle()
+    val ttsPlayerDockStage by viewModel.ttsPlayerDockStage.collectAsStateWithLifecycle()
+    val isTtsPlayerMinimized = ttsPlayerDockStage != TtsPlayerDockStage.FULL
     val density = LocalDensity.current
     val playerOccludedPx = with(density) {
         when {
-            ttsPanelStatus != com.wxn.reader.presentation.bookReader.util.TtsPlayerPanelStatus.PanelClose && !isTtsPlayerMinimized -> 350.dp.roundToPx()
-            ttsPanelStatus != com.wxn.reader.presentation.bookReader.util.TtsPlayerPanelStatus.PanelClose -> 88.dp.roundToPx()
+            ttsPanelStatus != com.wxn.reader.presentation.bookReader.util.TtsPlayerPanelStatus.PanelClose &&
+                ttsPlayerDockStage == TtsPlayerDockStage.FULL -> 350.dp.roundToPx()
+            ttsPanelStatus != com.wxn.reader.presentation.bookReader.util.TtsPlayerPanelStatus.PanelClose &&
+                ttsPlayerDockStage == TtsPlayerDockStage.MINI_PILL -> 88.dp.roundToPx()
+            ttsPanelStatus != com.wxn.reader.presentation.bookReader.util.TtsPlayerPanelStatus.PanelClose &&
+                ttsPlayerDockStage == TtsPlayerDockStage.CORNER_CIRCLE -> 64.dp.roundToPx()
             else -> 0
         }
     }
@@ -1048,6 +1118,65 @@ internal fun ChapterTranslatedOverlay(
                     autoScrollPausedByUser = true
                 }
             }
+    }
+
+    val collapseScrollThresholdPx = with(density) { 36.dp.toPx() }
+    LaunchedEffect(listState) {
+        var lastIndex = listState.firstVisibleItemIndex
+        var lastOffset = listState.firstVisibleItemScrollOffset
+        var accumDeltaPx = 0f
+        snapshotFlow {
+            Triple(
+                listState.isScrollInProgress,
+                listState.firstVisibleItemIndex,
+                listState.firstVisibleItemScrollOffset,
+            )
+        }.collect { (inProgress, index, offset) ->
+            if (!inProgress || isProgrammaticScroll) {
+                lastIndex = index
+                lastOffset = offset
+                accumDeltaPx = 0f
+                return@collect
+            }
+            val currentStage = viewModel.ttsPlayerDockStage.value
+            val panelOpen = viewModel.ttsPanelStatus.value !=
+                com.wxn.reader.presentation.bookReader.util.TtsPlayerPanelStatus.PanelClose
+            if (!panelOpen || currentStage == TtsPlayerDockStage.FULL) {
+                lastIndex = index
+                lastOffset = offset
+                accumDeltaPx = 0f
+                return@collect
+            }
+            val stepPx = when {
+                index > lastIndex -> {
+                    val prevH = listState.layoutInfo.visibleItemsInfo
+                        .firstOrNull { it.index == lastIndex }?.size
+                        ?: 400
+                    (prevH - lastOffset + offset).toFloat().coerceAtLeast(1f)
+                }
+                index < lastIndex -> {
+                    val newH = listState.layoutInfo.visibleItemsInfo
+                        .firstOrNull { it.index == index }?.size
+                        ?: 400
+                    -(newH - offset + lastOffset).toFloat().coerceAtLeast(1f)
+                }
+                else -> (offset - lastOffset).toFloat()
+            }
+            lastIndex = index
+            lastOffset = offset
+            if ((stepPx > 0f && accumDeltaPx < 0f) || (stepPx < 0f && accumDeltaPx > 0f)) {
+                accumDeltaPx = stepPx
+            } else {
+                accumDeltaPx += stepPx
+            }
+            if (accumDeltaPx >= collapseScrollThresholdPx && currentStage == TtsPlayerDockStage.MINI_PILL) {
+                accumDeltaPx = 0f
+                viewModel.setTtsPlayerDockStage(TtsPlayerDockStage.CORNER_CIRCLE, persistMinimized = false)
+            } else if (accumDeltaPx <= -collapseScrollThresholdPx && currentStage == TtsPlayerDockStage.CORNER_CIRCLE) {
+                accumDeltaPx = 0f
+                viewModel.setTtsPlayerDockStage(TtsPlayerDockStage.MINI_PILL, persistMinimized = false)
+            }
+        }
     }
 
     LaunchedEffect(mappedActiveParaIdx, isPlaying, autoScrollPausedByUser, playerOccludedPx) {
@@ -1108,7 +1237,8 @@ internal fun ChapterTranslatedOverlay(
     val bottomClearance by animateDpAsState(
         targetValue = bottomSafeInset + when {
             ttsPlayStatus == TtsPlaybackStatus.IDLE -> 24.dp
-            isTtsPlayerMinimized -> 96.dp
+            ttsPlayerDockStage == TtsPlayerDockStage.CORNER_CIRCLE -> 76.dp
+            ttsPlayerDockStage == TtsPlayerDockStage.MINI_PILL -> 96.dp
             else -> 252.dp
         },
         animationSpec = tween(220),

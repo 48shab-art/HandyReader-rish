@@ -211,6 +211,12 @@ import com.wxn.reader.ui.theme.ReaderThemePresets
 
 enum class SearchSheetState { HIDDEN, EXPANDED, MINIMIZED }
 
+enum class TtsPlayerDockStage {
+    FULL,
+    MINI_PILL,
+    CORNER_CIRCLE,
+}
+
 data class QuickEditUiState(
     val isVisible: Boolean = false,
     val isLoading: Boolean = false,
@@ -621,22 +627,36 @@ class MainReadViewModel @Inject constructor(
     )
     val autoMinimizeFixedPages: StateFlow<Boolean> = _autoMinimizeFixedPages.asStateFlow()
 
+    private val _ttsPlayerDockStage = MutableStateFlow(TtsPlayerDockStage.FULL)
+    val ttsPlayerDockStage: StateFlow<TtsPlayerDockStage> = _ttsPlayerDockStage.asStateFlow()
+
     private val _isTtsPlayerMinimized = MutableStateFlow(false)
     val isTtsPlayerMinimized: StateFlow<Boolean> = _isTtsPlayerMinimized.asStateFlow()
 
-    fun setTtsPlayerMinimized(minimized: Boolean) {
+    fun setTtsPlayerDockStage(stage: TtsPlayerDockStage, persistMinimized: Boolean = true) {
+        _ttsPlayerDockStage.value = stage
+        val minimized = stage != TtsPlayerDockStage.FULL
         _isTtsPlayerMinimized.value = minimized
-        val bookId = _book.value?.id ?: _currentBookId.value ?: 0L
-        if (bookId > 0L) {
-            ttsUiPrefs.edit().putBoolean("book_minimized_$bookId", minimized).apply()
+        if (persistMinimized) {
+            val bookId = _book.value?.id ?: _currentBookId.value ?: 0L
+            if (bookId > 0L) {
+                ttsUiPrefs.edit().putBoolean("book_minimized_$bookId", minimized).apply()
+            }
         }
+    }
+
+    fun setTtsPlayerMinimized(minimized: Boolean) {
+        setTtsPlayerDockStage(
+            stage = if (minimized) TtsPlayerDockStage.MINI_PILL else TtsPlayerDockStage.FULL,
+            persistMinimized = true,
+        )
     }
 
     fun setAutoMinimizeFixedPages(enabled: Boolean) {
         _autoMinimizeFixedPages.value = enabled
         ttsUiPrefs.edit().putBoolean("auto_minimize_fixed", enabled).apply()
         if (enabled && _readerPreferences.value.scroll != 6 && _ttsPlayStatus.value.isPlaying) {
-            _isTtsPlayerMinimized.value = true
+            setTtsPlayerDockStage(TtsPlayerDockStage.MINI_PILL, persistMinimized = false)
         }
     }
 
@@ -644,10 +664,42 @@ class MainReadViewModel @Inject constructor(
         val bookId = _book.value?.id ?: _currentBookId.value ?: 0L
         val isFixedPage = _readerPreferences.value.scroll != 6
         val defaultMin = isFixedPage && _autoMinimizeFixedPages.value
-        _isTtsPlayerMinimized.value = if (bookId > 0L && ttsUiPrefs.contains("book_minimized_$bookId")) {
+        val minimized = if (bookId > 0L && ttsUiPrefs.contains("book_minimized_$bookId")) {
             ttsUiPrefs.getBoolean("book_minimized_$bookId", defaultMin)
         } else {
             defaultMin
+        }
+        setTtsPlayerDockStage(
+            stage = if (minimized) TtsPlayerDockStage.MINI_PILL else TtsPlayerDockStage.FULL,
+            persistMinimized = false,
+        )
+    }
+
+    fun closeAllReaderMenusForListen() {
+        _showMenu.value = false
+        _isDrawerOpen.value = false
+        _showReaderSettings.value = false
+        _showReaderUISettings.value = false
+        _showReadBgList.value = false
+        _showAutoReadSheet.value = false
+        _showTranslatePanel.value = false
+        _showTranslatePicker.value = false
+        _showDictionaryPanel.value = false
+        _showDictionaryPicker.value = false
+        _searchSheetState.value = SearchSheetState.HIDDEN
+        _chapterTranslationState.update { it.copy(isSheetVisible = false) }
+    }
+
+    private fun yieldTtsPlayerForReaderMenu() {
+        if (_ttsPanelStatus.value == TtsPlayerPanelStatus.PanelClose) return
+        if (_ttsPlayerDockStage.value != TtsPlayerDockStage.FULL) return
+        val isActive = _ttsPlayStatus.value.isPlaying ||
+            _ttsPlayStatus.value == TtsPlaybackStatus.PENDING_PLAYING ||
+            _chapterTranslationState.value.isPlayingTranslatedAudio
+        if (isActive) {
+            setTtsPlayerDockStage(TtsPlayerDockStage.MINI_PILL, persistMinimized = false)
+        } else {
+            setTtsPanelStatus(TtsPlayerPanelStatus.PanelClose)
         }
     }
 
@@ -2840,10 +2892,12 @@ class MainReadViewModel @Inject constructor(
     }
 
     fun readerUISettingsOpen(open: Boolean = true) {
+        if (open) yieldTtsPlayerForReaderMenu()
         _showReaderUISettings.value = open
     }
 
     fun readerSettingsOpen(open: Boolean = true) {
+        if (open) yieldTtsPlayerForReaderMenu()
         _showReaderSettings.value = open
         if (open) {
             loadTranslatorItems()
@@ -5146,6 +5200,7 @@ class MainReadViewModel @Inject constructor(
             } else {
                 // TTS 互斥（后启生效）：TTS 启动前停自动阅读（方案 §9）
                 if (autoReadController.isActive) stopAutoReadInternal()
+                closeAllReaderMenusForListen()
                 ttsPlay()
             }
         } else {
@@ -5157,6 +5212,7 @@ class MainReadViewModel @Inject constructor(
     fun hasGeminiKeysForTranslation(): Boolean = geminiTtsCredentialStore.getApiKeys().isNotEmpty()
 
     fun openChapterTranslateSheet() {
+        yieldTtsPlayerForReaderMenu()
         val bookId = _book.value?.id ?: 0L
         val chapterIdx = pageController.durChapterIndex.coerceAtLeast(0)
         val savedLang = com.wxn.reader.util.translation.BookTranslationManager.getSavedTargetLang(context)
@@ -5438,8 +5494,8 @@ class MainReadViewModel @Inject constructor(
         if (_ttsPlayStatus.value == TtsPlaybackStatus.IDLE) {
             syncMinimizeDefaultForCurrentBook()
         }
+        closeAllReaderMenusForListen()
         setTtsPanelStatus(TtsPlayerPanelStatus.PanelShowPlayer)
-        _showMenu.value = false
         _ttsErrorBanner.value = null
         _ttsPlayStatus.value = TtsPlaybackStatus.PENDING_PLAYING
         _chapterTranslationState.update {
@@ -6560,6 +6616,9 @@ class MainReadViewModel @Inject constructor(
     // 6-显示语音切换选择界面
      */
     fun setTtsPanelStatus(status: TtsPlayerPanelStatus) {
+        if (status == TtsPlayerPanelStatus.PanelShowPlayer) {
+            closeAllReaderMenusForListen()
+        }
         _ttsPanelStatus.value = status
     }
 
@@ -6642,6 +6701,7 @@ class MainReadViewModel @Inject constructor(
     }
 
     fun showReaderDrawer(flag: Boolean) {
+        if (flag) yieldTtsPlayerForReaderMenu()
         _isDrawerOpen.value = flag
     }
 

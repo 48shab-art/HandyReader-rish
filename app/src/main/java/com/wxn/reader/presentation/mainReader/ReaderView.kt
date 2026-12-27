@@ -173,7 +173,8 @@ fun ReaderView(
     val ttsPitch by viewModel.ttsPitch.collectAsStateWithLifecycle()
     val ttsLanguage by viewModel.ttsLanguage.collectAsStateWithLifecycle()
     val ttsPlayTimes by viewModel.ttsPlayTimes.collectAsStateWithLifecycle()
-    val isTtsPlayerMinimized by viewModel.isTtsPlayerMinimized.collectAsStateWithLifecycle()
+    val ttsPlayerDockStage by viewModel.ttsPlayerDockStage.collectAsStateWithLifecycle()
+    val isTtsPlayerMinimized = ttsPlayerDockStage != TtsPlayerDockStage.FULL
     val autoMinimizeFixedPages by viewModel.autoMinimizeFixedPages.collectAsStateWithLifecycle()
 
     LaunchedEffect(book?.coverImage) {
@@ -544,6 +545,8 @@ fun ReaderView(
                 language = ttsLanguage,
                 isMinimized = isTtsPlayerMinimized,
                 onToggleMinimize = { viewModel.setTtsPlayerMinimized(it) },
+                dockStage = ttsPlayerDockStage,
+                onDockStageChange = { viewModel.setTtsPlayerDockStage(it) },
                 autoMinimizeFixedPages = autoMinimizeFixedPages,
                 onAutoMinimizeFixedPagesChanged = { viewModel.setAutoMinimizeFixedPages(it) },
                 epubOverlapCaption = epubOverlapCaption,

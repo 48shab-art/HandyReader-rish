@@ -1,18 +1,25 @@
 package com.wxn.reader.presentation.bookReader.components.toolbars
 
+import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
 import androidx.compose.animation.shrinkVertically
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -56,6 +63,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.scale
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -117,6 +125,7 @@ fun BottomToolbar(
     val progression by viewModel.readProgression.collectAsStateWithLifecycle()
     val translateState by viewModel.chapterTranslationState.collectAsStateWithLifecycle()
     var sliderPosition by remember { mutableStateOf(progression) }
+    var isDraggingProgress by remember { mutableStateOf(false) }
 
     OnLaunchFlow(emitter = { progression }) {
         sliderPosition = progression
@@ -226,9 +235,11 @@ fun BottomToolbar(
                                         value = sliderPosition.toFloat(),
                                         onValueChange = { newValue ->
                                             Logger.d("BottomToolbar::onValueChange:newValue=$newValue")
+                                            isDraggingProgress = true
                                             sliderPosition = newValue.toDouble()
                                         },
                                         onValueChangeFinished = {
+                                            isDraggingProgress = false
                                             if (!viewModel.changePageByProgress(sliderPosition)) {
                                                 sliderPosition = progression
                                             }
@@ -237,7 +248,7 @@ fun BottomToolbar(
                                         thumbSize = 22.dp,
                                         trackHeight = 8.dp,
                                         wavyActiveTrack = true,
-                                        animateWave = showToolbar && !anyMenuOpen,
+                                        animateWave = isDraggingProgress,
                                         colors = SliderDefaults.colors(
                                             thumbColor = MaterialTheme.colorScheme.primary,
                                             activeTrackColor = MaterialTheme.colorScheme.primary,
@@ -433,12 +444,22 @@ private fun ReaderPillActionButton(
         label = "readerPillContentColor",
     )
 
+    val interactionSource = remember { MutableInteractionSource() }
+    val isPressed by interactionSource.collectIsPressedAsState()
+    val pressScale by animateFloatAsState(
+        targetValue = if (isPressed) 0.92f else 1f,
+        animationSpec = M3Motion.spatialFast(),
+        label = "readerPillPressScale",
+    )
+
     Surface(
         onClick = onClick,
+        interactionSource = interactionSource,
         shape = CircleShape,
         color = containerColor,
         contentColor = contentColor,
         modifier = modifier
+            .scale(pressScale)
             .height(50.dp)
             .semantics { this.contentDescription = label },
     ) {
@@ -454,20 +475,38 @@ private fun ReaderPillActionButton(
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.Center,
         ) {
-            if (isPending) {
-                ExpressiveLoadingIndicator(
-                    color = contentColor,
-                    trackColor = contentColor.copy(alpha = 0.24f),
-                    strokeWidth = 2.4.dp,
-                    modifier = Modifier.size(22.dp),
-                )
-            } else {
-                Icon(
-                    imageVector = icon,
-                    contentDescription = null,
-                    tint = contentColor,
-                    modifier = Modifier.size(21.dp),
-                )
+            AnimatedContent(
+                targetState = if (isPending) null else icon,
+                transitionSpec = {
+                    (scaleIn(
+                        initialScale = 0.80f,
+                        animationSpec = M3Motion.spatialFast(),
+                    ) + fadeIn(
+                        animationSpec = tween(durationMillis = M3Motion.Duration.SHORT),
+                    )) togetherWith (scaleOut(
+                        targetScale = 0.80f,
+                        animationSpec = tween(durationMillis = 110),
+                    ) + fadeOut(
+                        animationSpec = tween(durationMillis = 100),
+                    ))
+                },
+                label = "readerPillIconMorph",
+            ) { targetIcon ->
+                if (targetIcon == null) {
+                    ExpressiveLoadingIndicator(
+                        color = contentColor,
+                        trackColor = contentColor.copy(alpha = 0.30f),
+                        strokeWidth = 2.4.dp,
+                        modifier = Modifier.size(22.dp),
+                    )
+                } else {
+                    Icon(
+                        imageVector = targetIcon,
+                        contentDescription = null,
+                        tint = contentColor,
+                        modifier = Modifier.size(21.dp),
+                    )
+                }
             }
             AnimatedVisibility(
                 visible = !isActive && !compactIconOnly,
