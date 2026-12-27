@@ -193,11 +193,8 @@ class TtsDownloadPriorityCoordinator @Inject constructor(
     fun onWorkRemovedFromQueue(workKey: String) {
         releaseChunkTurn(workKey)
         activeWorkIds.remove(workKey)
-        if (activeWorkIds.isEmpty() && !isDownloadsPaused) {
-            notificationManager.cancel(DOWNLOAD_ACTIVE_NOTIFICATION_ID)
-            notificationManager.cancel(DOWNLOAD_PAUSED_NOTIFICATION_ID)
-            completedChapterCount.set(0)
-            completedTotalBytes.set(0L)
+        if (activeWorkIds.isEmpty()) {
+            clearAllSessionState()
         }
     }
 

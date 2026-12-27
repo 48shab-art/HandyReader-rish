@@ -5104,10 +5104,14 @@ class MainReadViewModel @Inject constructor(
             },
             bookId = _book.value?.id ?: 0L,
             fallbackPolicy = ttsPref?.fallbackPolicy ?: TtsFallbackPolicy.AUTO_SWITCH_EDGE,
-            dualVoiceHindiDialogue = if (overrideSaved != null && overrideSaved.voice.contains("_dv1_")) {
-                true
+            dualVoiceHindiDialogue = if (ttsEngineType == TTSEngineType.GEMINI) {
+                if (overrideSaved != null && overrideSaved.voice.contains("_dv1_")) {
+                    true
+                } else {
+                    ttsPref?.dualVoiceHindiDialogue ?: false
+                }
             } else {
-                ttsPref?.dualVoiceHindiDialogue ?: false
+                false
             },
             hindiDialogueVoice = ttsPref?.hindiDialogueVoice ?: TtsPreferences.DEFAULT_HINDI_VOICE,
             geminiApiKeys = geminiTtsCredentialStore.getApiKeys(),
@@ -5611,42 +5615,59 @@ class MainReadViewModel @Inject constructor(
             val langOpt = com.wxn.reader.util.translation.BookTranslationManager.findLanguage(langCode)
             val rawBaseConfig = getTtsConfig()
             val baseConfig = if (prefsOverride != null) {
+                val overrideEngineCode = prefsOverride.ttsEngineType.engineCode
                 rawBaseConfig.copy(
-                    engineType = prefsOverride.ttsEngineType.engineCode,
+                    engineType = overrideEngineCode,
                     geminiModel = prefsOverride.geminiModel,
                     geminiVoice = prefsOverride.geminiVoice,
                     geminiStylePrompt = prefsOverride.geminiStylePrompt,
                     edgeVoice = prefsOverride.edgeVoice,
-                    dualVoiceHindiDialogue = prefsOverride.dualVoiceHindiDialogue,
+                    dualVoiceHindiDialogue = if (overrideEngineCode == TTSEngineType.GEMINI.engineCode) {
+                        prefsOverride.dualVoiceHindiDialogue
+                    } else {
+                        false
+                    },
                     hindiDialogueVoice = prefsOverride.hindiDialogueVoice,
                 )
             } else {
-                rawBaseConfig
+                rawBaseConfig.copy(
+                    dualVoiceHindiDialogue = if (rawBaseConfig.engineType == TTSEngineType.GEMINI.engineCode) {
+                        rawBaseConfig.dualVoiceHindiDialogue
+                    } else {
+                        false
+                    },
+                )
             }
             val resolvedConfig = if (effectiveAudioMode != com.wxn.reader.util.translation.BilingualAudioMode.ORIGINAL_ONLY) {
+                val candidateEdgeVoice = (prefsOverride?.edgeVoice?.takeIf { it.isNotBlank() } ?: baseConfig.edgeVoice).trim()
+                val preserveChosenEdgeVoice = candidateEdgeVoice.isNotBlank() && (
+                    candidateEdgeVoice.startsWith(langOpt.code, ignoreCase = true) ||
+                        TtsVoiceCatalog.isMultilingualEdgeVoice(candidateEdgeVoice)
+                    )
+                val resolvedEdgeVoice = if (preserveChosenEdgeVoice) {
+                    candidateEdgeVoice
+                } else {
+                    langOpt.preferredEdgeVoice
+                }
                 baseConfig.copy(
                     language = langOpt.ttsLocaleTag,
-                    edgeVoice = if (prefsOverride != null &&
-                        prefsOverride.edgeVoice.startsWith(langOpt.code, ignoreCase = true)
-                    ) {
-                        prefsOverride.edgeVoice
+                    edgeVoice = resolvedEdgeVoice,
+                    dualVoiceHindiDialogue = if (baseConfig.engineType == TTSEngineType.GEMINI.engineCode) {
+                        baseConfig.dualVoiceHindiDialogue
                     } else {
-                        langOpt.preferredEdgeVoice
+                        false
                     },
                     overrideVoiceKey = if (baseConfig.engineType == TTSEngineType.GEMINI.engineCode) {
-                        "${baseConfig.geminiVoice}_lang_${langOpt.code}"
-                    } else if (prefsOverride != null &&
-                        prefsOverride.edgeVoice.startsWith(langOpt.code, ignoreCase = true)
-                    ) {
-                        prefsOverride.edgeVoice
+                        "${GeminiTtsClient.sanitizeCoreVoiceName(baseConfig.geminiVoice)}_lang_${langOpt.code}"
                     } else {
-                        langOpt.preferredEdgeVoice
+                        resolvedEdgeVoice
                     },
                 )
             } else {
                 baseConfig
             }
 
+            pageController.reattachActiveTtsSession()
             pageController.startTtsService()
             val currentBook = _book.value
             if (currentBook != null) {

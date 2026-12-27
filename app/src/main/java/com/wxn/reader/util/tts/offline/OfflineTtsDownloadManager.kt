@@ -121,6 +121,13 @@ class OfflineTtsDownloadManager @Inject constructor(
         }
     }
 
+    private fun reconcileCancelledChapterState(bookId: Long, chapterIndex: Int) {
+        // Clear any stale in-memory Queued/Downloading/Failed state across all voice folders for this
+        // chapter so repository flows recompute the true disk state (preserving Downloaded or
+        // Partial chunks if present on disk, otherwise resetting to NotDownloaded).
+        repository.updateState(bookId, chapterIndex, OfflineChapterDownloadState.NotDownloaded, "default")
+    }
+
     fun cancelChapterDownload(bookId: Long, chapterIndex: Int) {
         workManager.cancelUniqueWork(OfflineTtsDownloadWorker.uniqueWorkName(bookId, chapterIndex))
         OfflineTtsMode.entries.forEach { mode ->
@@ -129,24 +136,46 @@ class OfflineTtsDownloadManager @Inject constructor(
             priorityCoordinator.onWorkRemovedFromQueue(workKey)
             workManager.cancelUniqueWork(OfflineTtsDownloadWorker.uniqueWorkName(bookId, chapterIndex, mode))
         }
-        repository.updateState(bookId, chapterIndex, OfflineChapterDownloadState.NotDownloaded)
+        val remainingCount = synchronized(enqueuedLock) { enqueuedItems.size }
+        if (remainingCount == 0) {
+            priorityCoordinator.clearAllSessionState()
+        }
+        reconcileCancelledChapterState(bookId, chapterIndex)
     }
 
     fun cancelBookDownloads(bookId: Long) {
-        synchronized(enqueuedLock) {
-            val keys = enqueuedItems.filterValues { it.bookId == bookId }.keys.toList()
-            keys.forEach {
+        val removedSnapshot = synchronized(enqueuedLock) {
+            val matching = enqueuedItems.filterValues { it.bookId == bookId }
+            val items = matching.values.toList()
+            matching.keys.toList().forEach {
                 enqueuedItems.remove(it)
                 priorityCoordinator.onWorkRemovedFromQueue(it)
             }
+            items
         }
         workManager.cancelAllWorkByTag(OfflineTtsDownloadWorker.bookTag(bookId))
+        removedSnapshot
+            .map { it.bookId to it.chapterIndex }
+            .distinct()
+            .forEach { (bId, chIdx) -> reconcileCancelledChapterState(bId, chIdx) }
+        val remainingCount = synchronized(enqueuedLock) { enqueuedItems.size }
+        if (remainingCount == 0) {
+            priorityCoordinator.clearAllSessionState()
+        }
     }
 
     fun cancelAllDownloads() {
-        synchronized(enqueuedLock) { enqueuedItems.clear() }
+        val snapshot = synchronized(enqueuedLock) {
+            val items = enqueuedItems.values.toList()
+            enqueuedItems.clear()
+            items
+        }
         workManager.cancelAllWorkByTag(OfflineTtsDownloadWorker.TAG_ALL_OFFLINE_TTS)
         priorityCoordinator.clearAllSessionState()
+        snapshot
+            .map { it.bookId to it.chapterIndex }
+            .distinct()
+            .forEach { (bId, chIdx) -> reconcileCancelledChapterState(bId, chIdx) }
     }
 
     fun isChapterDownloaded(

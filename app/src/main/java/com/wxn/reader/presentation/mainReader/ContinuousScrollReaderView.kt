@@ -548,9 +548,18 @@ fun ContinuousScrollContent(
     val ttsState by viewModel.ttsState.collectAsStateWithLifecycle()
     val ttsPrefs by viewModel.ttsPrefs.collectAsStateWithLifecycle()
     val ttsPlayStatus by viewModel.ttsPlayStatus.collectAsStateWithLifecycle()
+    val ttsPanelStatus by viewModel.ttsPanelStatus.collectAsStateWithLifecycle()
     val isTtsPlayerMinimized by viewModel.isTtsPlayerMinimized.collectAsStateWithLifecycle()
     val autoScrollEnabled = ttsPrefs?.autoScrollWithNarration ?: true
     val isTtsPlaying = ttsState.ttsPlayerStatus == TtsPlaybackStatus.PLAYING
+    val density = LocalDensity.current
+    val playerOccludedPx = with(density) {
+        when {
+            ttsPanelStatus != com.wxn.reader.presentation.bookReader.util.TtsPlayerPanelStatus.PanelClose && !isTtsPlayerMinimized -> 350.dp.roundToPx()
+            ttsPanelStatus != com.wxn.reader.presentation.bookReader.util.TtsPlayerPanelStatus.PanelClose -> 88.dp.roundToPx()
+            else -> 0
+        }
+    }
 
     var autoScrollPausedByUser by remember { mutableStateOf(false) }
     var isProgrammaticAutoScroll by remember { mutableStateOf(false) }
@@ -668,7 +677,7 @@ fun ContinuousScrollContent(
         }
     }
 
-    // Track Smart Auto-Follow offscreen direction & keep spoken paragraph smoothly centered
+    // Track Smart Auto-Follow offscreen direction & keep spoken paragraph smoothly centered above player
     LaunchedEffect(
         ttsState.currentLocator,
         isTtsPlaying,
@@ -676,6 +685,7 @@ fun ContinuousScrollContent(
         autoScrollPausedByUser,
         mergedPages.size,
         lazyListState.firstVisibleItemIndex,
+        playerOccludedPx,
     ) {
         if (!isTtsPlaying) {
             offscreenDirection = 0
@@ -706,7 +716,8 @@ fun ContinuousScrollContent(
 
         val layoutInfo = lazyListState.layoutInfo
         val viewportHeight = (layoutInfo.viewportEndOffset - layoutInfo.viewportStartOffset).coerceAtLeast(1)
-        val desiredViewportY = (viewportHeight * 0.30f).toInt()
+        val readableHeight = (viewportHeight - playerOccludedPx).coerceAtLeast((viewportHeight * 0.35f).toInt())
+        val desiredViewportY = (readableHeight * 0.36f).toInt()
         val rawScrollOffset = targetLineTop.toInt() - desiredViewportY
         val (finalIndex, finalOffset) = if (rawScrollOffset >= 0) {
             targetItemIndex to rawScrollOffset
@@ -729,7 +740,7 @@ fun ContinuousScrollContent(
                     val lineScreenY = visibleItem.offset + targetLineTop.toInt()
                     when {
                         lineScreenY < layoutInfo.viewportStartOffset -> -1
-                        lineScreenY > layoutInfo.viewportEndOffset - 60 -> 1
+                        lineScreenY > (readableHeight - 60).coerceAtLeast(0) -> 1
                         else -> 0
                     }
                 }
@@ -746,8 +757,8 @@ fun ContinuousScrollContent(
         offscreenDirection = 0
         if (visibleItem != null) {
             val lineScreenY = visibleItem.offset + targetLineTop.toInt()
-            val minComfortY = (viewportHeight * 0.14f).toInt()
-            val maxComfortY = (viewportHeight * 0.48f).toInt()
+            val minComfortY = (readableHeight * 0.14f).toInt()
+            val maxComfortY = (readableHeight * 0.62f).toInt()
             if (lineScreenY in minComfortY..maxComfortY) {
                 return@LaunchedEffect
             }
@@ -1000,7 +1011,16 @@ internal fun ChapterTranslatedOverlay(
     val ttsPrefs by viewModel.ttsPrefs.collectAsStateWithLifecycle()
     val ttsState by viewModel.ttsState.collectAsStateWithLifecycle()
     val ttsPlayStatus by viewModel.ttsPlayStatus.collectAsStateWithLifecycle()
+    val ttsPanelStatus by viewModel.ttsPanelStatus.collectAsStateWithLifecycle()
     val isTtsPlayerMinimized by viewModel.isTtsPlayerMinimized.collectAsStateWithLifecycle()
+    val density = LocalDensity.current
+    val playerOccludedPx = with(density) {
+        when {
+            ttsPanelStatus != com.wxn.reader.presentation.bookReader.util.TtsPlayerPanelStatus.PanelClose && !isTtsPlayerMinimized -> 350.dp.roundToPx()
+            ttsPanelStatus != com.wxn.reader.presentation.bookReader.util.TtsPlayerPanelStatus.PanelClose -> 88.dp.roundToPx()
+            else -> 0
+        }
+    }
 
     val isPlaying = ttsPlayStatus == TtsPlaybackStatus.PLAYING || ttsState.ttsPlayerStatus == TtsPlaybackStatus.PLAYING
     val highlightStyle = ttsPrefs?.highlightStyle ?: TtsHighlightStyle.EXPRESSIVE_TYPE
@@ -1030,17 +1050,26 @@ internal fun ChapterTranslatedOverlay(
             }
     }
 
-    LaunchedEffect(mappedActiveParaIdx, isPlaying, autoScrollPausedByUser) {
+    LaunchedEffect(mappedActiveParaIdx, isPlaying, autoScrollPausedByUser, playerOccludedPx) {
         if (!isPlaying) {
             autoScrollPausedByUser = false
             offscreenDirection = 0
             return@LaunchedEffect
         }
         if (mappedActiveParaIdx < 0) return@LaunchedEffect
-        val vis = listState.layoutInfo.visibleItemsInfo
+        val layoutInfo = listState.layoutInfo
+        val viewportHeight = (layoutInfo.viewportEndOffset - layoutInfo.viewportStartOffset).coerceAtLeast(1)
+        val readableHeight = (viewportHeight - playerOccludedPx).coerceAtLeast((viewportHeight * 0.35f).toInt())
+        val desiredViewportY = (readableHeight * 0.36f).toInt()
+        val vis = layoutInfo.visibleItemsInfo
+        val visibleItem = vis.firstOrNull { it.index == mappedActiveParaIdx }
         if (autoScrollPausedByUser) {
             offscreenDirection = when {
-                vis.any { it.index == mappedActiveParaIdx } -> 0
+                visibleItem != null -> when {
+                    visibleItem.offset < layoutInfo.viewportStartOffset -> -1
+                    visibleItem.offset > (readableHeight - 60).coerceAtLeast(0) -> 1
+                    else -> 0
+                }
                 vis.isNotEmpty() && mappedActiveParaIdx < vis.first().index -> -1
                 vis.isNotEmpty() -> 1
                 else -> 0
@@ -1048,13 +1077,18 @@ internal fun ChapterTranslatedOverlay(
             return@LaunchedEffect
         }
         offscreenDirection = 0
-        if (!vis.any { it.index == mappedActiveParaIdx }) {
-            isProgrammaticScroll = true
-            try {
-                listState.animateScrollToItem((mappedActiveParaIdx - 1).coerceAtLeast(0))
-            } finally {
-                isProgrammaticScroll = false
+        if (visibleItem != null) {
+            val minComfortY = (readableHeight * 0.14f).toInt()
+            val maxComfortY = (readableHeight * 0.62f).toInt()
+            if (visibleItem.offset in minComfortY..maxComfortY) {
+                return@LaunchedEffect
             }
+        }
+        isProgrammaticScroll = true
+        try {
+            listState.animateScrollToItem(index = mappedActiveParaIdx, scrollOffset = -desiredViewportY)
+        } finally {
+            isProgrammaticScroll = false
         }
     }
 
@@ -1292,7 +1326,11 @@ internal fun ChapterTranslatedOverlay(
                         coroutineScope.launch {
                             isProgrammaticScroll = true
                             try {
-                                listState.animateScrollToItem((mappedActiveParaIdx - 1).coerceAtLeast(0))
+                                val layoutInfo = listState.layoutInfo
+                                val viewportHeight = (layoutInfo.viewportEndOffset - layoutInfo.viewportStartOffset).coerceAtLeast(1)
+                                val readableHeight = (viewportHeight - playerOccludedPx).coerceAtLeast((viewportHeight * 0.35f).toInt())
+                                val desiredViewportY = (readableHeight * 0.36f).toInt()
+                                listState.animateScrollToItem(index = mappedActiveParaIdx, scrollOffset = -desiredViewportY)
                             } finally {
                                 isProgrammaticScroll = false
                             }

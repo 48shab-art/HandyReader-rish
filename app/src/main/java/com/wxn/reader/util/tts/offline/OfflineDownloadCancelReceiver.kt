@@ -1,5 +1,6 @@
 package com.wxn.reader.util.tts.offline
 
+import android.app.NotificationManager
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
@@ -17,6 +18,9 @@ class OfflineDownloadCancelReceiver : BroadcastReceiver() {
                     manager.cancelAllDownloads()
                 } else {
                     WorkManager.getInstance(context).cancelAllWorkByTag(OfflineTtsDownloadWorker.TAG_ALL_OFFLINE_TTS)
+                    val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
+                    runCatching { nm?.cancel(TtsDownloadPriorityCoordinator.DOWNLOAD_ACTIVE_NOTIFICATION_ID) }
+                    runCatching { nm?.cancel(TtsDownloadPriorityCoordinator.DOWNLOAD_PAUSED_NOTIFICATION_ID) }
                 }
             }
             ACTION_PAUSE_DOWNLOADS -> {

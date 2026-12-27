@@ -467,9 +467,12 @@ class TtsPlaybackService : MediaSessionService() {
 
         runCatching {
             mediaSession?.player?.let { p ->
-                if (state.isPlaying && !p.playWhenReady) {
-                    p.play()
-                } else if (!state.isPlaying && p.playWhenReady && state.ttsPlayerStatus == TtsPlaybackStatus.PAUSED) {
+                if (state.isPlaying && !state.isBuffering) {
+                    acquireAudioFocus()
+                    if (!p.playWhenReady) {
+                        p.play()
+                    }
+                } else if (p.playWhenReady && (state.isBuffering || !state.isPlaying)) {
                     p.pause()
                 }
             }
@@ -663,12 +666,19 @@ class TtsPlaybackService : MediaSessionService() {
         // Once playback resumes there is no pending focus-loss pause to recover from.
         pausedByFocusLoss = false
         scope.launchMain {
-            acquireAudioFocus()
+            val st = ttsStateHolder.state.value
+            val isCloud = st.engineType == TTSEngineType.GEMINI.engineCode ||
+                st.engineType == TTSEngineType.EDGE_TTS.engineCode
+            if (!isCloud) {
+                acquireAudioFocus()
+            }
             registerNoisyReceiver()
             ttsStateHolder.startPlaying()
             ttsStateHolder.startTimerSession()
             ttsNavigator?.resume()
-            mediaSession?.player?.play()
+            if (!isCloud) {
+                mediaSession?.player?.play()
+            }
             updateState(ttsStateHolder.state.value)
         }
     }
@@ -864,15 +874,14 @@ class TtsPlaybackService : MediaSessionService() {
             ACTION_SET_CONFIG -> {
                 val speakSentences = ttsStateHolder.getSentences()
                 val startIndex = ttsStateHolder.getCurrentPosition().second
-                navigator.setSpeakSentences(speakSentences, startIndex)
 
-                intent.getParcelableExtra<TtsConfig>(EXTRA_CONFIG)?.let { config ->
+                val config = intent.getParcelableExtra<TtsConfig>(EXTRA_CONFIG)
+                if (config != null) {
                     navigator.setSpeakCallback(navigatorCallback)
-
-                    val cloudCfg = if (
-                        config.engineType == TTSEngineType.GEMINI.engineCode ||
+                    val isCloud = config.engineType == TTSEngineType.GEMINI.engineCode ||
                         config.engineType == TTSEngineType.EDGE_TTS.engineCode
-                    ) {
+
+                    val cloudCfg = if (isCloud) {
                         CloudTtsAudioEngine.Config(
                             engineType = TTSEngineType.fromCode(config.engineType),
                             speed = config.speed,
@@ -883,7 +892,8 @@ class TtsPlaybackService : MediaSessionService() {
                             edgeVoice = config.edgeVoice,
                             bookId = config.bookId,
                             fallbackPolicy = config.fallbackPolicy,
-                            dualVoiceHindiDialogue = config.dualVoiceHindiDialogue,
+                            dualVoiceHindiDialogue = config.engineType == TTSEngineType.GEMINI.engineCode &&
+                                config.dualVoiceHindiDialogue,
                             hindiDialogueVoice = config.hindiDialogueVoice,
                             geminiApiKeys = config.geminiApiKeys,
                             devanagariHinglishAudio = config.devanagariHinglishAudio,
@@ -933,9 +943,13 @@ class TtsPlaybackService : MediaSessionService() {
                             }
                             scope.launchMain {
                                 ttsStateHolder.startTimerSession()
-                                acquireAudioFocus()
+                                if (!isCloud) {
+                                    acquireAudioFocus()
+                                }
                                 navigator.play()
-                                mediaSession?.player?.play()
+                                if (!isCloud) {
+                                    mediaSession?.player?.play()
+                                }
                                 updateState(ttsStateHolder.state.value)
                             }
                         } else if (initStatus == TtsEngineStatus.FAILED) {
@@ -947,6 +961,10 @@ class TtsPlaybackService : MediaSessionService() {
                             }
                         }
                     }
+                    // Route sentences after setEngineInfo has set activeEngineTypeCode synchronously
+                    navigator.setSpeakSentences(speakSentences, startIndex)
+                } else {
+                    navigator.setSpeakSentences(speakSentences, startIndex)
                 }
             }
         }

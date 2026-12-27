@@ -222,20 +222,25 @@ class CloudTtsAudioEngine(
     }
 
     fun updateConfig(config: Config) {
+        val sanitizedConfig = if (config.engineType != TTSEngineType.GEMINI) {
+            config.copy(dualVoiceHindiDialogue = false)
+        } else {
+            config
+        }
         val old = currentConfig
-        currentConfig = config
-        highlightSyncOffsetMs = config.highlightSyncOffsetMs.coerceIn(-2000L, 2000L)
+        currentConfig = sanitizedConfig
+        highlightSyncOffsetMs = sanitizedConfig.highlightSyncOffsetMs.coerceIn(-2000L, 2000L)
         if (old != null && (
-                old.engineType != config.engineType ||
-                    old.geminiModel != config.geminiModel ||
-                    old.geminiVoice != config.geminiVoice ||
-                    old.geminiStylePrompt != config.geminiStylePrompt ||
-                    old.edgeVoice != config.edgeVoice ||
-                    old.dualVoiceHindiDialogue != config.dualVoiceHindiDialogue ||
-                    old.hindiDialogueVoice != config.hindiDialogueVoice ||
-                    old.overrideVoiceKey != config.overrideVoiceKey ||
-                    old.studioVoicePolish != config.studioVoicePolish ||
-                    old.customPronunciationsJson != config.customPronunciationsJson
+                old.engineType != sanitizedConfig.engineType ||
+                    old.geminiModel != sanitizedConfig.geminiModel ||
+                    old.geminiVoice != sanitizedConfig.geminiVoice ||
+                    old.geminiStylePrompt != sanitizedConfig.geminiStylePrompt ||
+                    old.edgeVoice != sanitizedConfig.edgeVoice ||
+                    old.dualVoiceHindiDialogue != sanitizedConfig.dualVoiceHindiDialogue ||
+                    old.hindiDialogueVoice != sanitizedConfig.hindiDialogueVoice ||
+                    old.overrideVoiceKey != sanitizedConfig.overrideVoiceKey ||
+                    old.studioVoicePolish != sanitizedConfig.studioVoicePolish ||
+                    old.customPronunciationsJson != sanitizedConfig.customPronunciationsJson
                 )
         ) {
             clearPrefetchCache()
@@ -247,7 +252,7 @@ class CloudTtsAudioEngine(
             consecutive429Count = 0
             lazyPrefetchedForChunk = -1
         }
-        applySpeedToTrack(config.speed)
+        applySpeedToTrack(sanitizedConfig.speed)
     }
 
     fun setSentences(
@@ -402,6 +407,10 @@ class CloudTtsAudioEngine(
 
         listener?.onDailyLimitReached(false)
         playbackFrozenByError = false
+        if (!isPlayingFlag) {
+            geminiCooldownUntilMs = 0L
+            consecutive429Count = 0
+        }
         val genId = playbackGenerationId.incrementAndGet()
         isPlayingFlag = true
         val prevJob = playJob
@@ -476,6 +485,8 @@ class CloudTtsAudioEngine(
         edgeFallbackChunksRemaining = 0
         edgeFallbackSessionLocked = false
         lastActiveUsedEngine = null
+        geminiCooldownUntilMs = 0L
+        consecutive429Count = 0
         scope.launch(exceptionHandler) {
             playbackMutex.withLock {
                 runCatching { prevJob?.cancelAndJoin() }
@@ -882,14 +893,18 @@ class CloudTtsAudioEngine(
 
             val synthesizedResult = try {
                 if (!currentDeferred.isCompleted) {
+                    stopTrackForBuffering()
                     listener?.onBufferingChanged(true)
                 }
                 currentDeferred.await()
             } catch (ce: CancellationException) {
+                listener?.onBufferingChanged(false)
                 throw ce
             } catch (t: Throwable) {
                 Result.failure(t)
-            } finally {
+            }
+
+            if (synthesizedResult.isFailure) {
                 listener?.onBufferingChanged(false)
             }
 
@@ -921,7 +936,10 @@ class CloudTtsAudioEngine(
                 }
             }
 
-            if (!scope.isActive || !isPlayingFlag || playbackGenerationId.get() != genId) return
+            if (!scope.isActive || !isPlayingFlag || playbackGenerationId.get() != genId) {
+                listener?.onBufferingChanged(false)
+                return
+            }
 
             val prevEngine = lastActiveUsedEngine
             val engineTransitioned = prevEngine != null && prevEngine != synthesized.usedEngine
@@ -1006,6 +1024,7 @@ class CloudTtsAudioEngine(
                 timings = timings,
             )
             if (!playedCleanly || !scope.isActive || !isPlayingFlag || playbackGenerationId.get() != genId) {
+                listener?.onBufferingChanged(false)
                 return
             }
 
@@ -1057,6 +1076,7 @@ class CloudTtsAudioEngine(
     ): Boolean {
         if (playbackGenerationId.get() != genId) return false
         val appCtx = chunkCache?.context ?: run {
+            listener?.onBufferingChanged(false)
             PerfColorTelemetry.recordAudioEvent("CloudExo missing context", isError = true)
             listener?.onError("Unable to initialize audio output.", false, false)
             return false
@@ -1064,6 +1084,7 @@ class CloudTtsAudioEngine(
 
         // Save-Before-Play: stage valid 16-bit PCM WAV file on disk BEFORE ExoPlayer loads it
         val wavFile = stageChunkWavFile(appCtx, chunk, audio) ?: run {
+            listener?.onBufferingChanged(false)
             PerfColorTelemetry.recordAudioEvent("CloudExo failed staging WAV ch=${chunk.locator.chapterIndex} chunk=${chunk.chunkIndex}", isError = true)
             listener?.onError("Unable to prepare audio clip for playback.", false, false)
             return false
@@ -1090,16 +1111,20 @@ class CloudTtsAudioEngine(
                 true
             }
         } catch (ce: CancellationException) {
+            listener?.onBufferingChanged(false)
             throw ce
         } catch (t: Throwable) {
+            listener?.onBufferingChanged(false)
             PerfColorTelemetry.recordAudioEvent("CloudExo start threw: ${t.message}", isError = true)
             triggerPlaybackErrorFreeze("Unable to start audio playback: ${t.message ?: "unknown error"}")
             return false
         }
         if (!startOk) {
+            listener?.onBufferingChanged(false)
             if (activeChunkDone === doneDeferred) activeChunkDone = null
             return false
         }
+        listener?.onBufferingChanged(false)
 
         var lastEmittedSentenceIdx = -1
         var lastEmittedParagraphIdx = -1
@@ -1413,7 +1438,7 @@ class CloudTtsAudioEngine(
                 edgeFallbackChunksRemaining = (edgeFallbackChunksRemaining - 1).coerceAtLeast(0)
             }
             listener?.onActiveEngineChanged(TTSEngineType.EDGE_TTS)
-            return synthesizeEdgeAndCache(chunk, config)
+            return synthesizeEdgeAndCache(chunk, config.copy(dualVoiceHindiDialogue = false))
         }
 
         val maxAttempts = if (config.fallbackPolicy == TtsFallbackPolicy.STRICT_LOCK) {
@@ -1507,16 +1532,10 @@ class CloudTtsAudioEngine(
 
                 consecutive429Count = 0
                 geminiCooldownUntilMs = 0L
-                val refinedBoundaries = runCatching {
-                    GeminiTimingAligner.alignBoundaries(
-                        chunk = chunk,
-                        audio = polishedAudio,
-                        context = chunkCache?.context,
-                        devanagariHinglishAudio = config.devanagariHinglishAudio,
-                        customPronunciationsJson = config.customPronunciationsJson,
-                        geminiApiKeys = keys,
-                    )
-                }.getOrDefault(emptyList())
+                // Live playback skips synchronous GeminiTimingAligner network calls so Chunk 0
+                // starts immediately; runPlaybackLoop snaps sentence timings locally using
+                // GeminiPcmPolish.detectPauseBoundariesMs(...) (offline downloads keep full alignment).
+                val refinedBoundaries = emptyList<EdgeBoundary>()
 
                 // Cache Gear 2 chunks into audio_pool under the actual model used (skip overwriting Gear 2 slots with tiny probe)
                 if (config.bookId > 0L && !chunk.isProbeChunk) {
@@ -1654,39 +1673,40 @@ class CloudTtsAudioEngine(
             "AUDIO_FALLBACK_EDGE ch=${chunk.locator.chapterIndex} chunk=${chunk.chunkIndex} reason=$reason lock=$lockSession voice=${config.edgeVoice}",
             isError = false,
         )
-        return synthesizeEdgeAndCache(chunk, config)
+        return synthesizeEdgeAndCache(chunk, config.copy(dualVoiceHindiDialogue = false))
     }
 
     private suspend fun synthesizeEdgeAndCache(
         chunk: SpeakChunk,
         config: Config,
     ): SynthesizedChunk {
+        val singleVoiceConfig = if (config.dualVoiceHindiDialogue) {
+            config.copy(dualVoiceHindiDialogue = false)
+        } else {
+            config
+        }
         val chapterIndex = chunk.locator.chapterIndex
-        val edgeKey = cacheKeyFor(config, chapterIndex, chunk.chunkIndex, TTSEngineType.EDGE_TTS, chunk.contentHash)
-        if (config.bookId > 0L) {
+        val edgeKey = cacheKeyFor(singleVoiceConfig, chapterIndex, chunk.chunkIndex, TTSEngineType.EDGE_TTS, chunk.contentHash)
+        if (singleVoiceConfig.bookId > 0L) {
             runCatching { chunkCache?.get(edgeKey) }.getOrNull()?.let { cached ->
                 return SynthesizedChunk(
                     audio = cached.audio,
                     boundaries = cached.boundaries,
                     usedEngine = TTSEngineType.EDGE_TTS,
                     usedModel = edgeKey.model,
-                    usedVoice = config.edgeVoice,
+                    usedVoice = singleVoiceConfig.edgeVoice,
                 )
             }
         }
 
-        val voiceInfo = TtsVoiceCatalog.findEdgeVoice(config.edgeVoice)
-        val payloadText = prepareTtsPayloadText(chunk.text, config, isEdgeTarget = true)
+        val voiceInfo = TtsVoiceCatalog.findEdgeVoice(singleVoiceConfig.edgeVoice)
+        val payloadText = prepareTtsPayloadText(chunk.text, singleVoiceConfig, isEdgeTarget = true)
         val result = try {
-            if (config.dualVoiceHindiDialogue) {
-                synthesizeDualVoiceEdgeChunk(payloadText, config, voiceInfo)
-            } else {
-                EdgeTtsClient.synthesizeWithBoundaries(
-                    text = payloadText,
-                    voiceShortName = config.edgeVoice,
-                    locale = voiceInfo.locale,
-                )
-            }
+            EdgeTtsClient.synthesizeWithBoundaries(
+                text = payloadText,
+                voiceShortName = singleVoiceConfig.edgeVoice,
+                locale = voiceInfo.locale,
+            )
         } catch (ce: CancellationException) {
             throw ce
         } catch (e: TtsSynthesisException) {
@@ -1698,8 +1718,8 @@ class CloudTtsAudioEngine(
                 cause = t,
             )
         }
-        if (config.bookId > 0L) {
-            val maxBytes = if (config.audioPoolMaxMb > 0) config.audioPoolMaxMb.toLong() * 1024L * 1024L else 0L
+        if (singleVoiceConfig.bookId > 0L) {
+            val maxBytes = if (singleVoiceConfig.audioPoolMaxMb > 0) singleVoiceConfig.audioPoolMaxMb.toLong() * 1024L * 1024L else 0L
             runCatching {
                 chunkCache?.put(
                     key = edgeKey,
@@ -1716,8 +1736,22 @@ class CloudTtsAudioEngine(
             boundaries = result.boundaries,
             usedEngine = TTSEngineType.EDGE_TTS,
             usedModel = edgeKey.model,
-            usedVoice = config.edgeVoice,
+            usedVoice = singleVoiceConfig.edgeVoice,
         )
+    }
+
+    private fun isPredominantlyNonLatinScript(text: String): Boolean {
+        var totalLetters = 0
+        var nonLatinLetters = 0
+        for (ch in text) {
+            if (Character.isLetter(ch)) {
+                totalLetters++
+                if (ch in '\u0900'..'\u097F' || ch.code > 0x024F) {
+                    nonLatinLetters++
+                }
+            }
+        }
+        return totalLetters >= 4 && nonLatinLetters * 10 >= totalLetters * 4
     }
 
     private suspend fun prepareTtsPayloadText(
@@ -1726,7 +1760,8 @@ class CloudTtsAudioEngine(
         isEdgeTarget: Boolean = false,
     ): String {
         var text = TtsTextPreprocessor.applyCustomPronunciations(rawText, config.customPronunciationsJson)
-        val bypassDevanagari = isEdgeTarget && TtsVoiceCatalog.isNonMultilingualEnglishEdgeVoice(config.edgeVoice)
+        val bypassDevanagari = (isEdgeTarget && TtsVoiceCatalog.isNonMultilingualEnglishEdgeVoice(config.edgeVoice)) ||
+            isPredominantlyNonLatinScript(text)
         if (config.devanagariHinglishAudio && !bypassDevanagari) {
             val ctx = chunkCache?.context
             val keys = config.resolvedGeminiApiKeys()
@@ -1776,21 +1811,22 @@ class CloudTtsAudioEngine(
             TTSEngineType.EDGE_TTS -> "neural"
             else -> "default"
         }
-        val dualVoiceEnabled = (engine == TTSEngineType.EDGE_TTS || engine == TTSEngineType.GEMINI) &&
-            config.dualVoiceHindiDialogue
-        val secondaryVoice = when {
-            dualVoiceEnabled && engine == TTSEngineType.EDGE_TTS -> TtsVoiceCatalog.resolveSecondaryEdgeVoice(
-                primaryShortName = primaryVoice,
-                configuredSecondary = config.hindiDialogueVoice,
-            ).shortName
-            dualVoiceEnabled && engine == TTSEngineType.GEMINI -> TtsVoiceCatalog.resolveSecondaryGeminiVoice(
+        val dualVoiceEnabled = engine == TTSEngineType.GEMINI && config.dualVoiceHindiDialogue
+        val secondaryVoice = if (dualVoiceEnabled) {
+            TtsVoiceCatalog.resolveSecondaryGeminiVoice(
                 primaryVoiceId = primaryVoice,
                 configuredSecondary = config.hindiDialogueVoice,
             )
-            else -> ""
+        } else {
+            ""
+        }
+        val usableOverrideVoiceKey = config.overrideVoiceKey.takeIf {
+            it.isNotBlank() &&
+                engine == config.engineType &&
+                (engine == TTSEngineType.GEMINI || !it.contains("_dv1_"))
         }
         val voiceKey = when {
-            config.overrideVoiceKey.isNotBlank() && engine == config.engineType -> config.overrideVoiceKey
+            usableOverrideVoiceKey != null -> usableOverrideVoiceKey
             engine == TTSEngineType.GEMINI -> TtsChunkCache.voiceKeyForDualVoice(
                 baseVoiceKey = "${primaryVoice}_${sha256Short(effectiveStyle)}",
                 dualVoiceEnabled = dualVoiceEnabled,
@@ -1801,12 +1837,7 @@ class CloudTtsAudioEngine(
                 val pronHash = config.customPronunciationsJson.trim().takeIf { it.isNotEmpty() }
                     ?.let { "_pr_${sha256Short(it)}" }
                     .orEmpty()
-                TtsChunkCache.voiceKeyForDualVoice(
-                    baseVoiceKey = "$primaryVoice$pronHash",
-                    dualVoiceEnabled = dualVoiceEnabled,
-                    primaryVoice = primaryVoice,
-                    secondaryVoice = secondaryVoice,
-                )
+                "$primaryVoice$pronHash"
             }
         }
         return TtsChunkCache.CacheKey(
@@ -1820,30 +1851,6 @@ class CloudTtsAudioEngine(
             primaryVoice = primaryVoice,
             secondaryVoice = secondaryVoice,
             contentHash = contentHash,
-        )
-    }
-
-    private suspend fun synthesizeDualVoiceEdgeChunk(
-        text: String,
-        config: Config,
-        primaryVoice: EdgeVoiceOption,
-    ): EdgeSynthesisResult {
-        val turns = HinglishDialogueRouter.splitNarratorCharacterTurns(text)
-        if (turns.none { it.isCharacter }) {
-            return EdgeTtsClient.synthesizeWithBoundaries(
-                text = text,
-                voiceShortName = config.edgeVoice,
-                locale = primaryVoice.locale,
-            )
-        }
-        val secondaryVoice = TtsVoiceCatalog.resolveSecondaryEdgeVoice(
-            primaryShortName = primaryVoice.shortName,
-            configuredSecondary = config.hindiDialogueVoice,
-        )
-        return EdgeTtsClient.synthesizeDualVoiceWithBoundaries(
-            turns = turns,
-            primaryVoice = primaryVoice,
-            secondaryVoice = secondaryVoice,
         )
     }
 
@@ -2040,12 +2047,22 @@ class CloudTtsAudioEngine(
         }
     }
 
+    private fun stopTrackForBuffering() {
+        runOnMain {
+            val player = exoPlayer ?: return@runOnMain
+            runCatching {
+                player.playWhenReady = false
+                player.stop()
+            }
+        }
+    }
+
     private fun pauseAndFlushTrackWithFade() {
         runOnMain {
             val player = exoPlayer ?: return@runOnMain
             runCatching {
                 player.playWhenReady = false
-                player.pause()
+                player.stop()
             }
             activeChunkDone?.complete(false)
         }

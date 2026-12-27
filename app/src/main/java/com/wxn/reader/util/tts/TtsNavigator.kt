@@ -161,6 +161,9 @@ class TtsNavigator(
     @Volatile
     private var activeEngineTypeCode: Int = 0
 
+    @Volatile
+    private var pendingSentencesSnapshot: Pair<List<SpeakSentence>, Int>? = null
+
     private var cloudEngine: CloudTtsAudioEngine? = null
 
     private val cloudListener = object : CloudTtsAudioEngine.Listener {
@@ -256,8 +259,11 @@ class TtsNavigator(
     }
 
     private fun isCloudEngineActive(): Boolean {
+        val lastCode = lastEngineConfig?.engineType
         return activeEngineTypeCode == TTSEngineType.GEMINI.engineCode ||
-            activeEngineTypeCode == TTSEngineType.EDGE_TTS.engineCode
+            activeEngineTypeCode == TTSEngineType.EDGE_TTS.engineCode ||
+            lastCode == TTSEngineType.GEMINI.engineCode ||
+            lastCode == TTSEngineType.EDGE_TTS.engineCode
     }
 
     init {
@@ -555,14 +561,18 @@ class TtsNavigator(
     override fun setSpeakSentences(sentences: List<SpeakSentence>, startSentenceIndex: Int) {
         Logger.i("TtsNavigator::setSpeakSentences:sentences.size=${sentences.size},startSentenceIndex=$startSentenceIndex")
         resetShutdownTimer()
+        val snapshot = sentences.toList()
+        pendingSentencesSnapshot = snapshot to startSentenceIndex
         if (isCloudEngineActive()) {
             scope.launchIO {
                 cloudSwitchMutex.withLock {
+                    if (!isCloudEngineActive()) return@withLock
                     withState {
-                        replaceSentences(sentences, startSentenceIndex)
+                        replaceSentences(snapshot, startSentenceIndex)
+                        pendingSentencesSnapshot = null
                     }
                     try {
-                        cloudEngine?.setSentences(sentences, startSentenceIndex)
+                        cloudEngine?.setSentences(snapshot, startSentenceIndex)
                     } catch (t: Throwable) {
                         Logger.e("TtsNavigator: cloudEngine.setSentences failed: ${t.message}", t)
                     }
@@ -571,10 +581,29 @@ class TtsNavigator(
             return
         }
         scope.launchIO {
-            withState {
-                replaceSentences(sentences, startSentenceIndex)
+            if (isCloudEngineActive()) {
+                cloudSwitchMutex.withLock {
+                    if (!isCloudEngineActive()) return@withLock
+                    withState {
+                        replaceSentences(snapshot, startSentenceIndex)
+                        pendingSentencesSnapshot = null
+                    }
+                    try {
+                        cloudEngine?.setSentences(snapshot, startSentenceIndex)
+                    } catch (t: Throwable) {
+                        Logger.e("TtsNavigator: cloudEngine.setSentences (late cloud switch) failed: ${t.message}", t)
+                    }
+                }
+                return@launchIO
             }
-            restartChannel(false)
+            withState {
+                if (isCloudEngineActive()) return@withState
+                replaceSentences(snapshot, startSentenceIndex)
+                pendingSentencesSnapshot = null
+            }
+            if (!isCloudEngineActive()) {
+                restartChannel(false)
+            }
         }
     }
 
@@ -590,8 +619,15 @@ class TtsNavigator(
             playJob = null
             scope.launchIO {
                 cloudSwitchMutex.withLock {
+                    if (!isCloudEngineActive()) return@withLock
+                    val engine = cloudEngine
+                    if (engine == null) {
+                        Logger.e("TtsNavigator: cloudEngine is null while cloud engine active ($activeEngineTypeCode)")
+                        callback?.onError("TTS engine is still initializing. Please try again.", false, false)
+                        return@withLock
+                    }
                     try {
-                        cloudEngine?.play()
+                        engine.play()
                     } catch (t: Throwable) {
                         Logger.e("TtsNavigator: cloudEngine.play failed: ${t.message}", t)
                         callback?.onError(t.message ?: "Cloud TTS failed", false, false)
@@ -605,8 +641,9 @@ class TtsNavigator(
         Logger.i("TtsNavigator:play:cancel old playJob (genId=$genId)")
         playJob = scope.launchIO {
             Logger.i("TtsNavigator:play:into io coroutine and then wait for init")
-            if (playbackGenerationId.get() != genId) return@launchIO
+            if (isCloudEngineActive() || playbackGenerationId.get() != genId) return@launchIO
             if (!ensureEngineInitialized()) {
+                if (isCloudEngineActive() || playbackGenerationId.get() != genId) return@launchIO
                 val reason = "TtsNavigator STATUS_ERROR(-1): engine initialization failed"
                 Logger.e(reason)
                 PerfColorTelemetry.recordAudioEvent(reason, isError = true)
@@ -615,7 +652,7 @@ class TtsNavigator(
                 return@launchIO
             }
             waitForInit()
-            if (playbackGenerationId.get() != genId) return@launchIO
+            if (isCloudEngineActive() || playbackGenerationId.get() != genId) return@launchIO
             Logger.i("TtsNavigator:play: engine init is success, then continue")
 
             val (canPlay, sentences, startIndex) = withState {
@@ -1155,7 +1192,14 @@ class TtsNavigator(
                             }
                         }
                         val (sentencesSnapshot, startIdxSnapshot) = withState {
-                            curSentences.toList() to speechSentenceIndex
+                            val pending = pendingSentencesSnapshot
+                            if (pending != null) {
+                                replaceSentences(pending.first, pending.second)
+                                pendingSentencesSnapshot = null
+                                pending.first to pending.second
+                            } else {
+                                curSentences.toList() to speechSentenceIndex
+                            }
                         }
                         val savedResume = if (resolvedConfig.bookId > 0L) resumeStore?.get(resolvedConfig.bookId) else null
                         val chapterIdx = sentencesSnapshot.firstOrNull()?.locator?.chapterIndex
@@ -1462,6 +1506,7 @@ class TtsNavigator(
         playbackGenerationId.incrementAndGet()
         playJob?.cancel()
         playJob = null
+        pendingSentencesSnapshot = null
         cloudEngine?.stop()
         speech?.stopTextToSpeech()
         startShutdownTimer()
@@ -1484,6 +1529,7 @@ class TtsNavigator(
         playJob?.cancel()
         engineInitJob?.cancel()
         cancelShutdownTimer()
+        pendingSentencesSnapshot = null
         cloudEngine?.shutdown()
         cloudEngine = null
 
