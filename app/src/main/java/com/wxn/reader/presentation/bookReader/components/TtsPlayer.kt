@@ -3969,6 +3969,8 @@ internal fun TtsSettingsCardContent(
                         PlayerButtonStyle.EXPRESSIVE_ASYMMETRIC to stringResource(R.string.tts_player_layout_asymmetric),
                     )
                     val layoutInteractions = remember { List(layoutEntries.size) { MutableInteractionSource() } }
+                    val leadingLayoutShapes = ButtonGroupDefaults.connectedLeadingButtonShapes()
+                    val trailingLayoutShapes = ButtonGroupDefaults.connectedTrailingButtonShapes()
                     ButtonGroup(
                         overflowIndicator = {},
                         horizontalArrangement = Arrangement.spacedBy(ButtonGroupDefaults.ConnectedSpaceBetween),
@@ -3978,9 +3980,9 @@ internal fun TtsSettingsCardContent(
                             val selected = activeLayout == layoutStyle
                             val interaction = layoutInteractions[index]
                             val shapes = if (index == 0) {
-                                ButtonGroupDefaults.connectedLeadingButtonShapes()
+                                leadingLayoutShapes
                             } else {
-                                ButtonGroupDefaults.connectedTrailingButtonShapes()
+                                trailingLayoutShapes
                             }
                             customItem(
                                 buttonGroupContent = {
