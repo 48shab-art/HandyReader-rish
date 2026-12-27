@@ -9,8 +9,10 @@ import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.Orientation
 import androidx.compose.foundation.gestures.detectTapGestures
-import androidx.compose.foundation.gestures.detectVerticalDragGestures
+import androidx.compose.foundation.gestures.draggable
+import androidx.compose.foundation.gestures.rememberDraggableState
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
@@ -40,11 +42,13 @@ import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
@@ -61,6 +65,7 @@ import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
 
 val LocalFloatingMenuExpanded = compositionLocalOf { false }
+val LocalFloatingMenuCanScroll = compositionLocalOf { true }
 
 /**
  * Universal Material 3 Expressive detached floating card container (28dp corner radius).
@@ -80,15 +85,21 @@ fun FloatingMenuCard(
     maxHeightFraction: Float = 0.75f,
     horizontalMargin: Dp = 16.dp,
     showScrim: Boolean = true,
+    containerColor: Color = MaterialTheme.colorScheme.surfaceContainerLow,
+    tonalElevation: Dp = 4.dp,
+    onExited: (() -> Unit)? = null,
     header: (@Composable ColumnScope.() -> Unit)? = null,
     content: @Composable ColumnScope.() -> Unit,
 ) {
     var isMounted by remember { mutableStateOf(visible) }
     var isExpanded by remember { mutableStateOf(false) }
     var nestedExpandAccumPx by remember { mutableFloatStateOf(0f) }
+    var nestedCollapseAccumPx by remember { mutableFloatStateOf(0f) }
     val progress = remember { Animatable(if (visible) 1f else 0f) }
     val dragOffsetAnim = remember { Animatable(0f) }
     val coroutineScope = rememberCoroutineScope()
+    val currentOnDismiss by rememberUpdatedState(onDismiss)
+    val currentOnExited by rememberUpdatedState(onExited)
 
     PredictiveBackHandler(enabled = visible) { progressFlow ->
         try {
@@ -99,7 +110,7 @@ fun FloatingMenuCard(
             if (isExpanded) {
                 isExpanded = false
             } else {
-                onDismiss()
+                currentOnDismiss()
             }
         } catch (_: CancellationException) {
             dragOffsetAnim.animateTo(0f)
@@ -110,6 +121,7 @@ fun FloatingMenuCard(
         if (visible) {
             isExpanded = false
             nestedExpandAccumPx = 0f
+            nestedCollapseAccumPx = 0f
             dragOffsetAnim.snapTo(0f)
             isMounted = true
             progress.animateTo(
@@ -141,6 +153,7 @@ fun FloatingMenuCard(
                 }
             }
             isMounted = false
+            currentOnExited?.invoke()
         }
     }
 
@@ -155,6 +168,7 @@ fun FloatingMenuCard(
     val availableHeight = (screenHeightDp - topSafeInset - topClearance - bottomClearance)
         .coerceAtLeast(220.dp)
     val baseCompactFraction = compactHeightFraction.coerceAtMost(maxHeightFraction)
+    val canExpand = maxHeightFraction > baseCompactFraction + 0.001f
     val dragExpandPx = with(density) { 110.dp.toPx() }
     val dragFractionBoost = if (!isExpanded && dragOffsetAnim.value < 0f) {
         ((-dragOffsetAnim.value) / dragExpandPx).coerceIn(0f, 1f) * (maxHeightFraction - baseCompactFraction)
@@ -163,8 +177,9 @@ fun FloatingMenuCard(
     } else {
         0f
     }
-    val targetFraction = (if (isExpanded) maxHeightFraction else baseCompactFraction + dragFractionBoost)
-        .coerceIn(baseCompactFraction, maxHeightFraction)
+    val targetFraction = (
+        if (isExpanded) maxHeightFraction + dragFractionBoost else baseCompactFraction + dragFractionBoost
+        ).coerceIn(baseCompactFraction, maxHeightFraction)
     val animatedHeightFraction by animateFloatAsState(
         targetValue = targetFraction,
         animationSpec = spring(
@@ -173,6 +188,16 @@ fun FloatingMenuCard(
         ),
         label = "floatingMenuHeightFraction",
     )
+    // Strict two-phase lock: inner scroll unlocks ONLY once the sheet has finished expanding to its cap.
+    val canScrollContent = if (canExpand) {
+        isExpanded &&
+            animatedHeightFraction >= (maxHeightFraction - 0.015f) &&
+            dragOffsetAnim.value <= 2f
+    } else {
+        true
+    }
+    val currentCanScroll by rememberUpdatedState(canScrollContent)
+    val currentIsExpanded by rememberUpdatedState(isExpanded)
     val maxCardHeight = minOf(screenHeightDp * animatedHeightFraction, availableHeight)
 
     val liftDistancePx = with(density) { 24.dp.toPx() }
@@ -181,17 +206,53 @@ fun FloatingMenuCard(
     val dismissThresholdPx = with(density) { 64.dp.toPx() }
     val cardShape = RoundedCornerShape(28.dp)
 
-    // Gemini-style 40% -> 75% expand-before-scroll NestedScrollConnection:
-    // Upward scroll (negative available.y) expands the sheet to 75% BEFORE inner list scrolls;
-    // Downward scroll at top of inner list (unconsumed positive available.y) collapses 75% -> 40%.
-    val expandBeforeScrollConnection = remember(expandThresholdPx, collapseThresholdPx) {
+    val handleSheetDragDelta: (Float) -> Unit = { dragAmount ->
+        val minOffset = if (isExpanded || !canExpand) 0f else -dragExpandPx
+        val next = (dragOffsetAnim.value + dragAmount).coerceAtLeast(minOffset)
+        coroutineScope.launch {
+            dragOffsetAnim.snapTo(next)
+        }
+    }
+    val handleSheetDragEnd: (Float) -> Unit = { velocity ->
+        val currentOffset = dragOffsetAnim.value
+        when {
+            !isExpanded && canExpand && (currentOffset <= -expandThresholdPx || (velocity < -300f && currentOffset <= 0f)) -> {
+                isExpanded = true
+            }
+            isExpanded && (currentOffset >= collapseThresholdPx || (velocity > 550f && currentOffset >= 0f)) -> {
+                isExpanded = false
+            }
+            !isExpanded && (currentOffset >= dismissThresholdPx || (velocity > 550f && currentOffset >= 0f)) -> {
+                currentOnDismiss()
+            }
+        }
+        coroutineScope.launch {
+            dragOffsetAnim.animateTo(
+                targetValue = 0f,
+                animationSpec = spring(
+                    dampingRatio = Spring.DampingRatioMediumBouncy,
+                    stiffness = Spring.StiffnessMedium,
+                ),
+            )
+        }
+    }
+
+    // Strict Gemini-style expand-before-scroll NestedScrollConnection:
+    // Phase 1 (!canScrollContent): onPreScroll intercepts 100% of upward drag (available.y < 0)
+    // and onPreFling consumes upward flings so inner content NEVER scrolls simultaneously.
+    // Phase 2 (canScrollContent): inner content scrolls freely; once back at top, downward
+    // unconsumed drag (available.y > 0) collapses expanded -> compact.
+    val expandBeforeScrollConnection = remember(expandThresholdPx, collapseThresholdPx, dismissThresholdPx, canExpand) {
         object : NestedScrollConnection {
             override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
-                if (source == NestedScrollSource.UserInput && !isExpanded && available.y < -1f) {
-                    nestedExpandAccumPx += -available.y
-                    if (nestedExpandAccumPx >= expandThresholdPx * 0.65f) {
-                        isExpanded = true
-                        nestedExpandAccumPx = 0f
+                if (source == NestedScrollSource.UserInput && !currentCanScroll && available.y < 0f) {
+                    nestedCollapseAccumPx = 0f
+                    if (canExpand && !currentIsExpanded) {
+                        nestedExpandAccumPx += -available.y
+                        if (nestedExpandAccumPx >= expandThresholdPx * 0.65f) {
+                            isExpanded = true
+                            nestedExpandAccumPx = 0f
+                        }
                     }
                     return Offset(0f, available.y)
                 }
@@ -203,11 +264,15 @@ fun FloatingMenuCard(
                 available: Offset,
                 source: NestedScrollSource,
             ): Offset {
-                if (source == NestedScrollSource.UserInput && isExpanded && available.y > 1f) {
-                    nestedExpandAccumPx += available.y
-                    if (nestedExpandAccumPx >= collapseThresholdPx) {
+                if (source == NestedScrollSource.UserInput && available.y > 0f) {
+                    nestedExpandAccumPx = 0f
+                    nestedCollapseAccumPx += available.y
+                    if (currentIsExpanded && nestedCollapseAccumPx >= collapseThresholdPx) {
                         isExpanded = false
-                        nestedExpandAccumPx = 0f
+                        nestedCollapseAccumPx = 0f
+                    } else if (!currentIsExpanded && nestedCollapseAccumPx >= dismissThresholdPx) {
+                        nestedCollapseAccumPx = 0f
+                        currentOnDismiss()
                     }
                     return Offset(0f, available.y)
                 }
@@ -215,15 +280,26 @@ fun FloatingMenuCard(
             }
 
             override suspend fun onPreFling(available: Velocity): Velocity {
-                if (!isExpanded && available.y < -650f) {
-                    isExpanded = true
+                if (!currentCanScroll && available.y < 0f) {
+                    if (canExpand && !currentIsExpanded && available.y < -250f) {
+                        isExpanded = true
+                    }
                     nestedExpandAccumPx = 0f
                     return available
                 }
                 return Velocity.Zero
             }
+
+            override suspend fun onPostFling(consumed: Velocity, available: Velocity): Velocity {
+                nestedExpandAccumPx = 0f
+                nestedCollapseAccumPx = 0f
+                return Velocity.Zero
+            }
         }
     }
+
+    val headerDragState = rememberDraggableState { delta -> handleSheetDragDelta(delta) }
+    val bodyDragState = rememberDraggableState { delta -> handleSheetDragDelta(delta) }
 
     Box(
         modifier = modifier.fillMaxSize(),
@@ -237,7 +313,11 @@ fun FloatingMenuCard(
                         Modifier
                             .graphicsLayer {
                                 val clampedP = progress.value.coerceIn(0f, 1f)
-                                val dragFade = (1f - (dragOffsetAnim.value / 500f)).coerceIn(0f, 1f)
+                                val dragFade = if (isExpanded) {
+                                    1f
+                                } else {
+                                    (1f - (dragOffsetAnim.value / 500f)).coerceIn(0f, 1f)
+                                }
                                 alpha = 0.16f * clampedP * dragFade
                             }
                             .background(MaterialTheme.colorScheme.scrim)
@@ -246,7 +326,7 @@ fun FloatingMenuCard(
                     }
                 )
                 .pointerInput(Unit) {
-                    detectTapGestures { onDismiss() }
+                    detectTapGestures { currentOnDismiss() }
                 },
         )
 
@@ -264,8 +344,8 @@ fun FloatingMenuCard(
         ) {
             Surface(
                 shape = cardShape,
-                color = MaterialTheme.colorScheme.surfaceContainerLow,
-                tonalElevation = 4.dp,
+                color = containerColor,
+                tonalElevation = tonalElevation,
                 shadowElevation = 6.dp,
                 modifier = Modifier
                     .widthIn(max = 560.dp)
@@ -279,7 +359,8 @@ fun FloatingMenuCard(
                         alpha = (clampedP / 0.35f).coerceIn(0f, 1f)
                         scaleX = 0.88f + 0.12f * clampedP
                         scaleY = 0.80f + 0.20f * p.coerceAtLeast(0f)
-                    translationY = (1f - clampedP) * liftDistancePx + dragOffsetAnim.value.coerceAtLeast(0f) * clampedP
+                        val dismissTranslateY = if (isExpanded) 0f else dragOffsetAnim.value.coerceAtLeast(0f) * clampedP
+                        translationY = (1f - clampedP) * liftDistancePx + dismissTranslateY
                     }
                     .pointerInput(Unit) {
                         detectTapGestures { }
@@ -299,58 +380,17 @@ fun FloatingMenuCard(
                         modifier = Modifier
                             .fillMaxWidth()
                             .zIndex(1f)
-                            .background(MaterialTheme.colorScheme.surfaceContainerLow)
-                            .pointerInput(Unit) {
-                                detectVerticalDragGestures(
-                                    onDragEnd = {
-                                        val currentOffset = dragOffsetAnim.value
-                                        when {
-                                            !isExpanded && currentOffset <= -expandThresholdPx -> {
-                                                isExpanded = true
-                                            }
-                                            isExpanded && currentOffset >= collapseThresholdPx -> {
-                                                isExpanded = false
-                                            }
-                                            !isExpanded && currentOffset >= dismissThresholdPx -> {
-                                                onDismiss()
-                                            }
-                                        }
-                                        coroutineScope.launch {
-                                            dragOffsetAnim.animateTo(
-                                                targetValue = 0f,
-                                                animationSpec = spring(
-                                                    dampingRatio = Spring.DampingRatioMediumBouncy,
-                                                    stiffness = Spring.StiffnessMedium,
-                                                ),
-                                            )
-                                        }
-                                    },
-                                    onDragCancel = {
-                                        coroutineScope.launch {
-                                            dragOffsetAnim.animateTo(
-                                                targetValue = 0f,
-                                                animationSpec = spring(
-                                                    dampingRatio = Spring.DampingRatioMediumBouncy,
-                                                    stiffness = Spring.StiffnessMedium,
-                                                ),
-                                            )
-                                        }
-                                    },
-                                    onVerticalDrag = { change, dragAmount ->
-                                        val minOffset = if (isExpanded) 0f else -dragExpandPx
-                                        val next = (dragOffsetAnim.value + dragAmount).coerceAtLeast(minOffset)
-                                        change.consume()
-                                        coroutineScope.launch {
-                                            dragOffsetAnim.snapTo(next)
-                                        }
-                                    },
-                                )
-                            },
+                            .background(containerColor)
+                            .draggable(
+                                state = headerDragState,
+                                orientation = Orientation.Vertical,
+                                onDragStopped = { velocity -> handleSheetDragEnd(velocity) },
+                            ),
                         horizontalAlignment = Alignment.CenterHorizontally,
                     ) {
                         Box(
                             modifier = Modifier
-                                .clickable { isExpanded = !isExpanded }
+                                .clickable(enabled = canExpand) { isExpanded = !isExpanded }
                                 .padding(top = 12.dp, bottom = 10.dp, start = 24.dp, end = 24.dp)
                                 .width(36.dp)
                                 .height(4.dp)
@@ -367,10 +407,19 @@ fun FloatingMenuCard(
                             .fillMaxWidth()
                             .weight(1f, fill = false)
                             .clipToBounds()
+                            .draggable(
+                                state = bodyDragState,
+                                orientation = Orientation.Vertical,
+                                enabled = !canScrollContent,
+                                onDragStopped = { velocity -> handleSheetDragEnd(velocity) },
+                            )
                             .padding(bottom = 16.dp),
                     ) {
                         Column(modifier = Modifier.fillMaxWidth()) {
-                            CompositionLocalProvider(LocalFloatingMenuExpanded provides isExpanded) {
+                            CompositionLocalProvider(
+                                LocalFloatingMenuExpanded provides isExpanded,
+                                LocalFloatingMenuCanScroll provides canScrollContent,
+                            ) {
                                 content()
                             }
                         }

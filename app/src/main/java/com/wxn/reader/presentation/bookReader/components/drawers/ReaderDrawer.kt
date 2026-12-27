@@ -81,6 +81,7 @@ import com.wxn.reader.presentation.bookReader.components.OfflineChapterQualityDi
 import com.wxn.reader.presentation.bookReader.components.formatOfflineBytesCompact
 import com.wxn.reader.presentation.mainReader.MainReadViewModel
 import com.wxn.reader.presentation.sharedComponents.FloatingMenuCard
+import com.wxn.reader.presentation.sharedComponents.LocalFloatingMenuCanScroll
 import com.wxn.reader.ui.theme.LocalAmoledBlack
 import com.wxn.reader.util.tts.offline.OfflineChapterDownloadState
 import com.wxn.reader.util.tts.offline.OfflineTtsMode
@@ -309,11 +310,13 @@ fun HighlightsPager(
         else ->  viewModel.highlights.collectAsStateWithLifecycle()
     }
     viewModel.annotations.collectAsStateWithLifecycle()
+    val canScrollContent = LocalFloatingMenuCanScroll.current
     // Annotation List
     LazyColumn(
         modifier = Modifier
             .fillMaxSize()
             .padding(12.dp),
+        userScrollEnabled = canScrollContent,
         verticalArrangement = Arrangement.Top,
         horizontalAlignment = Alignment.Start
     ) {
@@ -336,11 +339,13 @@ fun BookmarksPager(
     onRemoveBookmark: (Bookmark) -> Unit
 ) {
     val bookmarks by viewModel.bookmarks.collectAsStateWithLifecycle()
+    val canScrollContent = LocalFloatingMenuCanScroll.current
 
     LazyColumn(
         modifier = Modifier
             .fillMaxSize()
             .padding(12.dp),
+        userScrollEnabled = canScrollContent,
         verticalArrangement = Arrangement.Top,
         horizontalAlignment = Alignment.Start
     ) {
@@ -364,7 +369,9 @@ fun NotesPager(
     onRemoveNote: (Note) -> Unit,
 ) {
     val notes by viewModel.notes.collectAsStateWithLifecycle()
+    val canScrollContent = LocalFloatingMenuCanScroll.current
     LazyColumn(
+        userScrollEnabled = canScrollContent,
         verticalArrangement = Arrangement.Top,
         horizontalAlignment = Alignment.Start,
         modifier = Modifier
@@ -768,8 +775,10 @@ private fun ChaptersListContent(
             }
         }
 
+        val canScrollContent = LocalFloatingMenuCanScroll.current
         LazyColumn(
             state = listState,
+            userScrollEnabled = canScrollContent,
             contentPadding = PaddingValues(start = 12.dp, end = 12.dp, top = 6.dp, bottom = 18.dp),
             verticalArrangement = Arrangement.spacedBy(4.dp),
             modifier = Modifier

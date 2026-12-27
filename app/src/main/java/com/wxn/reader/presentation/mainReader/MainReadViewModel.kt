@@ -2892,12 +2892,22 @@ class MainReadViewModel @Inject constructor(
     }
 
     fun readerUISettingsOpen(open: Boolean = true) {
-        if (open) yieldTtsPlayerForReaderMenu()
+        if (open) {
+            yieldTtsPlayerForReaderMenu()
+            _isDrawerOpen.value = false
+            _showReaderSettings.value = false
+            _chapterTranslationState.update { it.copy(isSheetVisible = false) }
+        }
         _showReaderUISettings.value = open
     }
 
     fun readerSettingsOpen(open: Boolean = true) {
-        if (open) yieldTtsPlayerForReaderMenu()
+        if (open) {
+            yieldTtsPlayerForReaderMenu()
+            _isDrawerOpen.value = false
+            _showReaderUISettings.value = false
+            _chapterTranslationState.update { it.copy(isSheetVisible = false) }
+        }
         _showReaderSettings.value = open
         if (open) {
             loadTranslatorItems()
@@ -5212,7 +5222,14 @@ class MainReadViewModel @Inject constructor(
     fun hasGeminiKeysForTranslation(): Boolean = geminiTtsCredentialStore.getApiKeys().isNotEmpty()
 
     fun openChapterTranslateSheet() {
+        if (_chapterTranslationState.value.isSheetVisible) {
+            dismissChapterTranslateSheet()
+            return
+        }
         yieldTtsPlayerForReaderMenu()
+        _isDrawerOpen.value = false
+        _showReaderSettings.value = false
+        _showReaderUISettings.value = false
         val bookId = _book.value?.id ?: 0L
         val chapterIdx = pageController.durChapterIndex.coerceAtLeast(0)
         val savedLang = com.wxn.reader.util.translation.BookTranslationManager.getSavedTargetLang(context)
@@ -6701,7 +6718,12 @@ class MainReadViewModel @Inject constructor(
     }
 
     fun showReaderDrawer(flag: Boolean) {
-        if (flag) yieldTtsPlayerForReaderMenu()
+        if (flag) {
+            yieldTtsPlayerForReaderMenu()
+            _showReaderSettings.value = false
+            _showReaderUISettings.value = false
+            _chapterTranslationState.update { it.copy(isSheetVisible = false) }
+        }
         _isDrawerOpen.value = flag
     }
 

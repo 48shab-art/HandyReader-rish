@@ -73,6 +73,7 @@ import com.wxn.reader.presentation.bookReader.components.DictionaryPickerSheet
 import com.wxn.reader.presentation.bookReader.components.TranslatePickerSheet
 import com.wxn.reader.presentation.mainReader.MainReadViewModel
 import com.wxn.reader.presentation.sharedComponents.FloatingMenuCard
+import com.wxn.reader.presentation.sharedComponents.LocalFloatingMenuCanScroll
 import com.wxn.reader.ui.theme.LocalAmoledBlack
 
 @OptIn(
@@ -136,6 +137,7 @@ fun ReaderSettings(
             }
         },
     ) {
+        val canScrollContent = LocalFloatingMenuCanScroll.current
         Column(
             modifier = Modifier
                 .fillMaxWidth()
@@ -146,7 +148,7 @@ fun ReaderSettings(
                 modifier = Modifier
                     .fillMaxWidth()
                     .weight(1f, fill = false)
-                    .verticalScroll(rememberScrollState()),
+                    .verticalScroll(rememberScrollState(), enabled = canScrollContent),
                 horizontalAlignment = Alignment.CenterHorizontally,
             ) {
                 Spacer(modifier = Modifier.height(12.dp))

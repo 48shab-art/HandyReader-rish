@@ -109,6 +109,7 @@ import com.wxn.reader.navigation.LocalNavController
 import com.wxn.reader.navigation.Screens
 import com.wxn.reader.presentation.mainReader.MainReadViewModel
 import com.wxn.reader.presentation.sharedComponents.FloatingMenuCard
+import com.wxn.reader.presentation.sharedComponents.LocalFloatingMenuCanScroll
 import com.wxn.reader.presentation.sharedComponents.LocalFloatingMenuExpanded
 import com.wxn.reader.ui.theme.LocalAmoledBlack
 import com.wxn.reader.ui.theme.ReaderThemeEntry
@@ -306,6 +307,7 @@ fun ReaderUISettings(
         },
     ) {
         val isSheetExpanded = LocalFloatingMenuExpanded.current
+        val canScrollContent = LocalFloatingMenuCanScroll.current
         val pagerMaxHeight = (LocalConfiguration.current.screenHeightDp * (if (isSheetExpanded) 0.62f else 0.30f))
             .dp.coerceIn(210.dp, 540.dp)
         Column(
@@ -334,7 +336,7 @@ fun ReaderUISettings(
                         Column(
                             modifier = Modifier
                                 .fillMaxSize()
-                                .verticalScroll(rememberScrollState()),
+                                .verticalScroll(rememberScrollState(), enabled = canScrollContent),
                             horizontalAlignment = Alignment.CenterHorizontally
                         ) {
                             // 阅读主题模式切换器（M3 1.5.0 Connected ButtonGroup）
@@ -966,8 +968,10 @@ private fun FontSelectionPanel(
     val activeFont = if (isHeadingFont) readerPreferences.headingFont else readerPreferences.font
     val activeVariant = if (isHeadingFont) readerPreferences.headingFontVariant else readerPreferences.fontVariant
 
+    val canScrollContent = LocalFloatingMenuCanScroll.current
     Box(modifier = Modifier.fillMaxSize()) {
         LazyColumn(
+            userScrollEnabled = canScrollContent,
             modifier = Modifier.fillMaxSize(),
             verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {

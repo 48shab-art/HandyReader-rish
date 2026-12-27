@@ -18,6 +18,8 @@ import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
@@ -51,11 +53,14 @@ import androidx.compose.material.icons.rounded.StopCircle
 import androidx.compose.material.icons.rounded.TextFormat
 import androidx.compose.material.icons.rounded.Translate
 import androidx.compose.material3.Icon
+import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.ripple
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -63,6 +68,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.scale
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.luminance
@@ -70,6 +76,7 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
@@ -90,7 +97,6 @@ import com.wxn.reader.ui.theme.Slider
 import com.wxn.reader.util.OnLaunchFlow
 import com.wxn.reader.util.consumeClick
 import com.wxn.reader.util.format
-import com.wxn.reader.util.translation.TranslationDisplayMode
 import kotlinx.coroutines.delay
 
 @OptIn(ExperimentalLayoutApi::class)
@@ -126,7 +132,6 @@ fun BottomToolbar(
     val progression by viewModel.readProgression.collectAsStateWithLifecycle()
     val translateState by viewModel.chapterTranslationState.collectAsStateWithLifecycle()
     var sliderPosition by remember { mutableStateOf(progression) }
-    var isDraggingProgress by remember { mutableStateOf(false) }
 
     OnLaunchFlow(emitter = { progression }) {
         sliderPosition = progression
@@ -243,11 +248,9 @@ fun BottomToolbar(
                                         value = sliderPosition.toFloat(),
                                         onValueChange = { newValue ->
                                             Logger.d("BottomToolbar::onValueChange:newValue=$newValue")
-                                            isDraggingProgress = true
                                             sliderPosition = newValue.toDouble()
                                         },
                                         onValueChangeFinished = {
-                                            isDraggingProgress = false
                                             if (!viewModel.changePageByProgress(sliderPosition)) {
                                                 sliderPosition = progression
                                             }
@@ -255,8 +258,8 @@ fun BottomToolbar(
                                         valueRange = 0f..1f,
                                         thumbSize = 22.dp,
                                         trackHeight = 8.dp,
-                                        wavyActiveTrack = true,
-                                        animateWave = isDraggingProgress,
+                                        wavyActiveTrack = false,
+                                        animateWave = false,
                                         colors = SliderDefaults.colors(
                                             thumbColor = MaterialTheme.colorScheme.primary,
                                             activeTrackColor = MaterialTheme.colorScheme.primary,
@@ -378,7 +381,7 @@ fun BottomToolbar(
                                 ReaderPillActionButton(
                                     icon = Icons.Rounded.Translate,
                                     label = "Translate",
-                                    isActive = translateState.displayMode != TranslationDisplayMode.ORIGINAL || translateState.isSheetVisible,
+                                    isActive = translateState.isSheetVisible,
                                     compactIconOnly = compactIconOnly,
                                     onClick = { viewModel.openChapterTranslateSheet() },
                                     modifier = Modifier.weight(1f),
@@ -465,90 +468,94 @@ private fun ReaderPillActionButton(
         label = "readerPillPressScale",
     )
 
-    Surface(
-        onClick = onClick,
-        interactionSource = interactionSource,
-        shape = CircleShape,
-        color = containerColor,
-        contentColor = contentColor,
-        modifier = modifier
-            .scale(pressScale)
-            .height(50.dp)
-            .semantics { this.contentDescription = label },
-    ) {
-        Column(
-            modifier = Modifier
-                .padding(horizontal = if (compactIconOnly) 2.dp else 4.dp)
-                .animateContentSize(
-                    animationSpec = spring(
-                        dampingRatio = Spring.DampingRatioMediumBouncy,
-                        stiffness = Spring.StiffnessMediumLow,
-                    )
-                ),
-            horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.Center,
+    CompositionLocalProvider(LocalContentColor provides contentColor) {
+        Box(
+            modifier = modifier
+                .scale(pressScale)
+                .height(50.dp)
+                .clip(CircleShape)
+                .background(containerColor)
+                .clickable(
+                    interactionSource = interactionSource,
+                    indication = ripple(),
+                    role = Role.Button,
+                    onClick = onClick,
+                )
+                .semantics { this.contentDescription = label },
+            contentAlignment = Alignment.Center,
         ) {
-            AnimatedContent(
-                targetState = if (isPending) null else icon,
-                transitionSpec = {
-                    (scaleIn(
-                        initialScale = 0.80f,
-                        animationSpec = M3Motion.spatialFast(),
-                    ) + fadeIn(
-                        animationSpec = tween(durationMillis = M3Motion.Duration.SHORT),
-                    )) togetherWith (scaleOut(
-                        targetScale = 0.80f,
-                        animationSpec = tween(durationMillis = 110),
-                    ) + fadeOut(
-                        animationSpec = tween(durationMillis = 100),
-                    ))
-                },
-                label = "readerPillIconMorph",
-            ) { targetIcon ->
-                if (targetIcon == null) {
-                    ExpressiveLoadingIndicator(
-                        color = contentColor,
-                        trackColor = contentColor.copy(alpha = 0.30f),
-                        strokeWidth = 2.4.dp,
-                        modifier = Modifier.size(22.dp),
-                    )
-                } else {
-                    Icon(
-                        imageVector = targetIcon,
-                        contentDescription = null,
-                        tint = contentColor,
-                        modifier = Modifier.size(21.dp),
-                    )
-                }
-            }
-            AnimatedVisibility(
-                visible = !isActive && !compactIconOnly,
-                enter = fadeIn(tween(150)) + expandVertically(
-                    animationSpec = spring(
-                        dampingRatio = Spring.DampingRatioNoBouncy,
-                        stiffness = Spring.StiffnessMediumLow,
-                    ),
-                    expandFrom = Alignment.Top,
-                ),
-                exit = fadeOut(tween(100)) + shrinkVertically(
-                    animationSpec = tween(120),
-                    shrinkTowards = Alignment.Top,
-                ),
+            Column(
+                modifier = Modifier.padding(horizontal = if (compactIconOnly) 2.dp else 4.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.Center,
             ) {
-                Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                    Spacer(modifier = Modifier.height(2.dp))
-                    Text(
-                        text = label,
-                        style = MaterialTheme.typography.labelSmall.copy(
-                            fontSize = 10.sp,
-                            lineHeight = 12.sp,
-                            fontWeight = FontWeight.Medium,
+                AnimatedContent(
+                    targetState = if (isPending) null else icon,
+                    transitionSpec = {
+                        (scaleIn(
+                            initialScale = 0.80f,
+                            animationSpec = M3Motion.spatialFast(),
+                        ) + fadeIn(
+                            animationSpec = tween(durationMillis = M3Motion.Duration.SHORT),
+                        )) togetherWith (scaleOut(
+                            targetScale = 0.80f,
+                            animationSpec = tween(durationMillis = 110),
+                        ) + fadeOut(
+                            animationSpec = tween(durationMillis = 100),
+                        ))
+                    },
+                    label = "readerPillIconMorph",
+                ) { targetIcon ->
+                    if (targetIcon == null) {
+                        ExpressiveLoadingIndicator(
+                            color = contentColor,
+                            trackColor = contentColor.copy(alpha = 0.30f),
+                            strokeWidth = 2.4.dp,
+                            modifier = Modifier.size(22.dp),
+                        )
+                    } else {
+                        Icon(
+                            imageVector = targetIcon,
+                            contentDescription = null,
+                            tint = contentColor,
+                            modifier = Modifier.size(21.dp),
+                        )
+                    }
+                }
+                androidx.compose.animation.AnimatedVisibility(
+                    visible = !isActive && !compactIconOnly,
+                    enter = fadeIn(tween(150)) + expandVertically(
+                        animationSpec = spring(
+                            dampingRatio = Spring.DampingRatioNoBouncy,
+                            stiffness = Spring.StiffnessMediumLow,
                         ),
-                        color = contentColor,
-                        maxLines = 1,
-                        softWrap = false,
-                        overflow = TextOverflow.Ellipsis,
-                    )
+                        expandFrom = Alignment.Top,
+                        clip = false,
+                    ),
+                    exit = fadeOut(tween(90)) + shrinkVertically(
+                        animationSpec = tween(
+                            durationMillis = 150,
+                            easing = M3Motion.EmphasizedDecelerate,
+                        ),
+                        shrinkTowards = Alignment.Top,
+                        clip = false,
+                    ),
+                ) {
+                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                        Spacer(modifier = Modifier.height(2.dp))
+                        Text(
+                            text = label,
+                            style = MaterialTheme.typography.labelSmall.copy(
+                                fontSize = 10.sp,
+                                lineHeight = 12.sp,
+                                fontWeight = FontWeight.Medium,
+                            ),
+                            color = contentColor,
+                            maxLines = 1,
+                            softWrap = false,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
                 }
             }
         }
