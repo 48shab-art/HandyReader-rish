@@ -49,6 +49,7 @@ import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -68,6 +69,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.wxn.base.bean.TtsPlaybackStatus
 import com.wxn.base.util.Logger
 import com.wxn.bookread.ui.TextPageFactory
 import com.wxn.reader.R
@@ -80,6 +82,7 @@ import com.wxn.reader.util.OnLaunchFlow
 import com.wxn.reader.util.consumeClick
 import com.wxn.reader.util.format
 import com.wxn.reader.util.translation.TranslationDisplayMode
+import kotlinx.coroutines.delay
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -99,6 +102,17 @@ fun BottomToolbar(
     onHeightChanged: (Int) -> Unit = {},
 ) {
     val ttsPlayStatus by viewModel.ttsPlayStatus.collectAsStateWithLifecycle()
+    val ttsState by viewModel.ttsState.collectAsStateWithLifecycle()
+    val rawListenLoading = ttsPlayStatus == TtsPlaybackStatus.PENDING_PLAYING || ttsState.isBuffering
+    var debouncedListenLoading by remember { mutableStateOf(false) }
+    LaunchedEffect(rawListenLoading) {
+        if (rawListenLoading) {
+            delay(280L)
+            debouncedListenLoading = true
+        } else {
+            debouncedListenLoading = false
+        }
+    }
     val showProgressBar by viewModel.showProgressBar.collectAsStateWithLifecycle()
     val progression by viewModel.readProgression.collectAsStateWithLifecycle()
     val translateState by viewModel.chapterTranslationState.collectAsStateWithLifecycle()
@@ -242,6 +256,8 @@ fun BottomToolbar(
                                     Box(modifier = Modifier.fillMaxWidth()) {
                                         ExpressiveLoadingIndicator(
                                             color = MaterialTheme.colorScheme.primary,
+                                            trackColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.24f),
+                                            strokeWidth = 2.4.dp,
                                             modifier = Modifier
                                                 .size(22.dp)
                                                 .align(Alignment.Center),
@@ -329,7 +345,7 @@ fun BottomToolbar(
                                 },
                                 label = stringResource(R.string.reader_action_listen),
                                 isActive = ttsPlayStatus.isPlaying || translateState.isPlayingTranslatedAudio,
-                                isPending = ttsPlayStatus.isPending,
+                                isPending = debouncedListenLoading,
                                 compactIconOnly = compactIconOnly,
                                 onClick = textToSpeech,
                                 modifier = Modifier.weight(1f),
@@ -441,6 +457,8 @@ private fun ReaderPillActionButton(
             if (isPending) {
                 ExpressiveLoadingIndicator(
                     color = contentColor,
+                    trackColor = contentColor.copy(alpha = 0.24f),
+                    strokeWidth = 2.4.dp,
                     modifier = Modifier.size(22.dp),
                 )
             } else {

@@ -376,6 +376,7 @@ private fun AudioControlsSheetPreviewHost(
     playerButtonStyle: PlayerButtonStyle,
 ) {
     PreviewTheme(darkTheme = false) {
+        val tintedSurfaces = rememberTintedSurfaceTokens()
         Box(modifier = Modifier.fillMaxSize()) {
             SampleReaderPageBackdrop(darkTheme = false)
             Box(
@@ -385,7 +386,7 @@ private fun AudioControlsSheetPreviewHost(
             )
             Surface(
                 shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
-                color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                color = tintedSurfaces.sheetOuter,
                 contentColor = MaterialTheme.colorScheme.onSurface,
                 tonalElevation = 2.dp,
                 shadowElevation = 12.dp,
@@ -461,6 +462,23 @@ fun AudioControlsSheetPausedDownloadUiPreview() {
         isDownloadsPaused = true,
         playTimes = 0.5f, // 0.5h = 30m
         highlightStyle = TtsHighlightStyle.SOFT_TONAL_PILL,
+        playerButtonStyle = PlayerButtonStyle.CLASSIC_CENTERED,
+    )
+}
+
+@Preview(showBackground = true, widthDp = 412, heightDp = 915)
+@Composable
+fun AudioControlsSheetDownloadingWavyUiPreview() {
+    AudioControlsSheetPreviewHost(
+        offlineState = OfflineChapterDownloadState.Downloading(
+            completedChunks = 5,
+            totalChunks = 12,
+            progress = 0.42f,
+            etaSeconds = 35L,
+        ),
+        isDownloadsPaused = false,
+        playTimes = 0.5f,
+        highlightStyle = TtsHighlightStyle.LEFT_ACCENT_BAR,
         playerButtonStyle = PlayerButtonStyle.CLASSIC_CENTERED,
     )
 }

@@ -632,7 +632,16 @@ fun HomeMinePanel(
                                     options = com.wxn.reader.data.source.local.PlayerStylePref.entries,
                                     selected = uiLabState.playerStyle,
                                     labelOf = { it.label },
-                                    onSelect = { com.wxn.reader.data.source.local.UiLabPreferences.setPlayerStyle(it) },
+                                    onSelect = { stylePref ->
+                                        com.wxn.reader.data.source.local.UiLabPreferences.setPlayerStyle(stylePref)
+                                        audioViewModel.updatePlayerButtonStyle(
+                                            if (stylePref == com.wxn.reader.data.source.local.PlayerStylePref.ASYMMETRIC) {
+                                                PlayerButtonStyle.EXPRESSIVE_ASYMMETRIC
+                                            } else {
+                                                PlayerButtonStyle.CLASSIC_CENTERED
+                                            }
+                                        )
+                                    },
                                 )
                                 MineCardDivider()
                                 UiLabChoiceRow(

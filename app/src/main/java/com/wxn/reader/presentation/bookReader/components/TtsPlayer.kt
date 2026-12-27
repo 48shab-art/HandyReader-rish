@@ -83,7 +83,6 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ButtonGroup
 import androidx.compose.material3.ButtonGroupDefaults
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
 import androidx.compose.material3.FilterChip
@@ -108,6 +107,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -120,6 +120,7 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalConfiguration
@@ -173,6 +174,62 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import kotlin.math.abs
 import kotlin.math.round
+
+internal data class TintedPlayerSurfaces(
+    val dockOuter: Color,
+    val dockTile: Color,
+    val popoverOuter: Color,
+    val popoverCard: Color,
+    val sheetOuter: Color,
+    val bentoCard: Color,
+    val idlePill: Color,
+)
+
+@Composable
+internal fun rememberTintedSurfaceTokens(): TintedPlayerSurfaces {
+    val cs = MaterialTheme.colorScheme
+    val isLight = cs.surface.luminance() > 0.5f
+    return remember(cs, isLight) {
+        if (isLight) {
+            TintedPlayerSurfaces(
+                dockOuter = lerp(cs.surfaceContainerHigh, cs.primary, 0.10f),
+                dockTile = lerp(cs.surfaceContainerLow, cs.primaryContainer, 0.36f),
+                popoverOuter = lerp(cs.surfaceContainerHigh, cs.primary, 0.06f),
+                popoverCard = lerp(cs.surfaceContainerLow, cs.primaryContainer, 0.24f),
+                sheetOuter = lerp(cs.surfaceContainerHigh, cs.primary, 0.05f),
+                bentoCard = lerp(cs.surfaceContainerLow, cs.primaryContainer, 0.22f),
+                idlePill = lerp(cs.secondaryContainer, cs.primaryContainer, 0.28f),
+            )
+        } else {
+            TintedPlayerSurfaces(
+                dockOuter = lerp(cs.surfaceContainerHighest, cs.primary, 0.10f),
+                dockTile = lerp(cs.surfaceContainerHigh, cs.primary, 0.16f),
+                popoverOuter = lerp(cs.surfaceContainerHigh, cs.primary, 0.07f),
+                popoverCard = lerp(cs.surfaceContainer, cs.primary, 0.13f),
+                sheetOuter = lerp(cs.surfaceContainerHigh, cs.primary, 0.06f),
+                bentoCard = lerp(cs.surfaceContainer, cs.primary, 0.11f),
+                idlePill = lerp(cs.secondaryContainer, cs.primaryContainer, 0.24f),
+            )
+        }
+    }
+}
+
+@Composable
+private fun rememberDebouncedLoading(
+    rawLoading: Boolean,
+    delayMs: Long = 280L,
+): Boolean {
+    var debounced by remember { mutableStateOf(false) }
+    LaunchedEffect(rawLoading) {
+        if (rawLoading) {
+            delay(delayMs)
+            debounced = true
+        } else {
+            debounced = false
+        }
+    }
+    return debounced
+}
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -830,23 +887,49 @@ fun TtsPlayerContent(
         val sheetScope = rememberCoroutineScope()
         val sheetDismissThresholdPx = with(density) { 64.dp.toPx() }
         val navController = LocalNavController.current
+        val tintedSurfaces = rememberTintedSurfaceTokens()
+
+        var isPeekingHighlight by remember { mutableStateOf(false) }
+        var peekTrigger by remember { mutableIntStateOf(0) }
+        var lastPeekedStyle by remember { mutableStateOf<TtsHighlightStyle?>(null) }
+        LaunchedEffect(peekTrigger) {
+            if (peekTrigger > 0) {
+                isPeekingHighlight = true
+                delay(1500L)
+                isPeekingHighlight = false
+            }
+        }
+        val scrimAlpha by animateFloatAsState(
+            targetValue = if (isPeekingHighlight) 0f else 0.32f,
+            animationSpec = tween(durationMillis = if (isPeekingHighlight) 180 else 240),
+            label = "audioControlsPeekScrimAlpha",
+        )
+        val sheetAlpha by animateFloatAsState(
+            targetValue = if (isPeekingHighlight) 0.12f else 1f,
+            animationSpec = tween(durationMillis = if (isPeekingHighlight) 180 else 240),
+            label = "audioControlsPeekSheetAlpha",
+        )
 
         Box(modifier = Modifier.fillMaxSize()) {
-            // Opaque-tinted scrim covering the entire reader behind the sheet
+            // Opaque-tinted scrim covering the entire reader behind the sheet (fades to 0f during Live Book Peek)
             Box(
                 modifier = Modifier
                     .fillMaxSize()
-                    .background(MaterialTheme.colorScheme.scrim.copy(alpha = 0.32f))
-                    .pointerInput(Unit) {
+                    .background(MaterialTheme.colorScheme.scrim.copy(alpha = scrimAlpha))
+                    .pointerInput(isPeekingHighlight) {
                         detectTapGestures {
-                            onSetTtsPanelStatus(TtsPlayerPanelStatus.PanelShowPlayer)
+                            if (isPeekingHighlight) {
+                                isPeekingHighlight = false
+                            } else {
+                                onSetTtsPanelStatus(TtsPlayerPanelStatus.PanelShowPlayer)
+                            }
                         }
                     },
             )
 
             Surface(
                 shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
-                color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                color = tintedSurfaces.sheetOuter,
                 contentColor = MaterialTheme.colorScheme.onSurface,
                 tonalElevation = 2.dp,
                 shadowElevation = 12.dp,
@@ -854,6 +937,7 @@ fun TtsPlayerContent(
                     .align(Alignment.BottomCenter)
                     .fillMaxWidth()
                     .graphicsLayer {
+                        alpha = sheetAlpha
                         translationY = sheetDismissAnim.value.coerceAtLeast(0f)
                     }
                     .pointerInput(Unit) {
@@ -1028,7 +1112,15 @@ fun TtsPlayerContent(
                                     onEngineSelect = onEngineSelect,
                                     onGeminiModelSelect = onGeminiModelSelect,
                                     onPlayerButtonStyleChange = onPlayerButtonStyleChange,
-                                    onHighlightStyleChange = onHighlightStyleChange,
+                                    onHighlightStyleChange = { style ->
+                                        onHighlightStyleChange(style)
+                                        if (isPeekingHighlight && lastPeekedStyle == style) {
+                                            isPeekingHighlight = false
+                                        } else {
+                                            lastPeekedStyle = style
+                                            peekTrigger++
+                                        }
+                                    },
                                     onAutoScrollChange = onAutoScrollChange,
                                     onHighlightSyncOffsetChange = onHighlightSyncOffsetChange,
                                     onSpeedChange = onSpeedChange,
@@ -1169,30 +1261,14 @@ internal fun ExpressiveListenCardContent(
     onOpenSettings: () -> Unit,
     onDismissError: () -> Unit,
 ) {
-    val effectiveStyle: PlayerButtonStyle
-    val buttonHeightDp: Dp
-    if (allowLabOverrides && BuildConfig.ENABLE_UI_LAB) {
-        val uiLabState by UiLabPreferences.state.collectAsStateWithLifecycle()
-        val useLabOverrides = uiLabState.unlocked
-        effectiveStyle = if (useLabOverrides) {
-            if (uiLabState.playerStyle == PlayerStylePref.ASYMMETRIC) {
-                PlayerButtonStyle.EXPRESSIVE_ASYMMETRIC
-            } else {
-                PlayerButtonStyle.CLASSIC_CENTERED
-            }
-        } else {
-            buttonStyle
-        }
-        buttonHeightDp = if (useLabOverrides) uiLabState.playerHeight.dpValue.dp.coerceIn(50.dp, 56.dp) else 54.dp
-    } else {
-        effectiveStyle = buttonStyle
-        buttonHeightDp = 54.dp
-    }
+    val effectiveStyle: PlayerButtonStyle = buttonStyle
+    val buttonHeightDp: Dp = 54.dp
 
     val isPlaying = ttsPlayStatus.isPlaying
-    val isPending = ttsPlayStatus == TtsPlaybackStatus.PENDING_PLAYING ||
-        ttsPlayStatus == TtsPlaybackStatus.PENDING_PAUSE
-    val showLoadingRing = isPending || isBuffering
+    val isPendingPlay = ttsPlayStatus == TtsPlaybackStatus.PENDING_PLAYING
+    val rawLoading = isPendingPlay || isBuffering
+    val showLoadingRing = rememberDebouncedLoading(rawLoading)
+    val tintedSurfaces = rememberTintedSurfaceTokens()
     var showEnginePopover by remember { mutableStateOf(false) }
 
     var isScrubbing by remember { mutableStateOf(false) }
@@ -1512,14 +1588,14 @@ internal fun ExpressiveListenCardContent(
             )
 
             if (isClassic) {
-                // Classic (Image 2 Pixel Music 1:1 DP):
+                // Classic (Pixel Music hero height hierarchy):
                 // Horizontal padding: 24dp | Gaps: 8dp
-                // Center Squircle: weight(1.22f), height = 76dp, RoundedCornerShape(24dp) playing ↔ CircleShape paused
-                // Flanking pills: weight(0.89f) each, height = 72dp, CircleShape, 26dp icons
-                val classicHeroHeight = 76.dp
-                val classicSkipHeight = 72.dp
+                // Center Squircle: weight(1.22f), height = 82dp, RoundedCornerShape(24dp) playing ↔ 41dp pill paused
+                // Flanking pills: weight(0.89f) each, height = 62dp (vertically centered in 82dp row), 24dp icons
+                val classicHeroHeight = 82.dp
+                val classicSkipHeight = 62.dp
                 val classicPlayCorner by animateDpAsState(
-                    targetValue = if (isPlaying) 24.dp else 38.dp,
+                    targetValue = if (isPlaying) 24.dp else 41.dp,
                     animationSpec = M3Motion.spatialDefault(),
                     label = "classicPlaySquircleMorph",
                 )
@@ -1576,7 +1652,7 @@ internal fun ExpressiveListenCardContent(
                                         contentDescription = stringResource(R.string.tts_action_prev),
                                         enabled = canSkipPrev,
                                         size = classicSkipHeight,
-                                        iconSize = 26.dp,
+                                        iconSize = 24.dp,
                                         interactionSource = prevInteraction,
                                         modifier = Modifier
                                             .fillMaxWidth()
@@ -1592,7 +1668,7 @@ internal fun ExpressiveListenCardContent(
                             buttonGroupContent = {
                                 Surface(
                                     onClick = {
-                                        if (isPlaying) onPause() else if (!showLoadingRing) onPlay()
+                                        if (isPlaying) onPause() else if (!rawLoading) onPlay()
                                     },
                                     interactionSource = playInteraction,
                                     shape = RoundedCornerShape(classicPlayCorner),
@@ -1608,9 +1684,10 @@ internal fun ExpressiveListenCardContent(
                                     Box(contentAlignment = Alignment.Center) {
                                         if (showLoadingRing) {
                                             ExpressiveLoadingIndicator(
-                                                modifier = Modifier.size(28.dp),
+                                                modifier = Modifier.size(30.dp),
                                                 color = MaterialTheme.colorScheme.onPrimary,
-                                                containerColor = Color.Transparent,
+                                                trackColor = MaterialTheme.colorScheme.onPrimary.copy(alpha = 0.26f),
+                                                strokeWidth = 3.dp,
                                             )
                                         } else {
                                             Icon(
@@ -1621,7 +1698,7 @@ internal fun ExpressiveListenCardContent(
                                                     stringResource(R.string.tts_action_play)
                                                 },
                                                 tint = MaterialTheme.colorScheme.onPrimary,
-                                                modifier = Modifier.size(32.dp),
+                                                modifier = Modifier.size(34.dp),
                                             )
                                         }
                                     }
@@ -1644,7 +1721,7 @@ internal fun ExpressiveListenCardContent(
                                         contentDescription = stringResource(R.string.tts_action_next),
                                         enabled = canSkipNext,
                                         size = classicSkipHeight,
-                                        iconSize = 26.dp,
+                                        iconSize = 24.dp,
                                         interactionSource = nextInteraction,
                                         modifier = Modifier
                                             .fillMaxWidth()
@@ -1691,7 +1768,7 @@ internal fun ExpressiveListenCardContent(
                             buttonGroupContent = {
                                 Surface(
                                     onClick = {
-                                        if (isPlaying) onPause() else if (!showLoadingRing) onPlay()
+                                        if (isPlaying) onPause() else if (!rawLoading) onPlay()
                                     },
                                     interactionSource = playInteraction,
                                     shape = RoundedCornerShape(asymCorner),
@@ -1713,7 +1790,8 @@ internal fun ExpressiveListenCardContent(
                                             ExpressiveLoadingIndicator(
                                                 modifier = Modifier.size(24.dp),
                                                 color = MaterialTheme.colorScheme.onPrimary,
-                                                containerColor = Color.Transparent,
+                                                trackColor = MaterialTheme.colorScheme.onPrimary.copy(alpha = 0.26f),
+                                                strokeWidth = 2.8.dp,
                                             )
                                         } else {
                                             Icon(
@@ -1810,19 +1888,11 @@ internal fun ExpressiveListenCardContent(
             }
         }
 
-        // Pixel Music 3-Tile Bottom Dock (1:1 exact narrow sculpted geometry — Image 2):
+        // Pixel Music 3-Tile Bottom Dock (1:1 exact narrow sculpted geometry with accent-tinted surfaces):
         // Centered at fillMaxWidth(0.76f) (max 312dp), 62dp tall outer capsule with 5dp padding
         // and 3 distinct 52dp inner tiles separated by 4dp gaps.
-        val dockOuterBg = if (isLightSurface) {
-            MaterialTheme.colorScheme.surfaceContainerHigh
-        } else {
-            MaterialTheme.colorScheme.surfaceContainerHighest
-        }
-        val dockTileBg = if (isLightSurface) {
-            MaterialTheme.colorScheme.surfaceContainerLowest
-        } else {
-            MaterialTheme.colorScheme.surfaceContainerHigh
-        }
+        val dockOuterBg = tintedSurfaces.dockOuter
+        val dockTileBg = tintedSurfaces.dockTile
         val leftTileShape = RoundedCornerShape(
             topStart = 26.dp,
             bottomStart = 26.dp,
@@ -1924,6 +1994,7 @@ private fun StudyCornerMiniPill(
     modifier: Modifier = Modifier,
 ) {
     val clampedProgress = progress.coerceIn(0f, 1f)
+    val showLoadingRing = rememberDebouncedLoading(isBuffering)
     val density = LocalDensity.current
     val expandThresholdPx = with(density) { 28.dp.toPx() }
     var dragAccum by remember { mutableFloatStateOf(0f) }
@@ -1961,26 +2032,28 @@ private fun StudyCornerMiniPill(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(2.dp),
         ) {
-            // Zone 1: Play/Pause inside thin circular progress ring
+            // Zone 1: Play/Pause inside scalloped wavy progress/loading ring
             Box(
                 modifier = Modifier
                     .size(40.dp)
                     .clickable(onClick = onTogglePlayPause),
                 contentAlignment = Alignment.Center,
             ) {
-                CircularProgressIndicator(
-                    progress = { clampedProgress },
-                    modifier = Modifier.size(36.dp),
-                    strokeWidth = 2.5.dp,
-                    color = MaterialTheme.colorScheme.primary,
-                    trackColor = MaterialTheme.colorScheme.surfaceVariant,
-                )
-                if (isBuffering) {
+                if (showLoadingRing) {
                     ExpressiveLoadingIndicator(
-                        modifier = Modifier.size(18.dp),
+                        modifier = Modifier.size(36.dp),
+                        strokeWidth = 2.6.dp,
                         color = MaterialTheme.colorScheme.primary,
+                        trackColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.22f),
                     )
                 } else {
+                    ExpressiveLoadingIndicator(
+                        progress = { clampedProgress },
+                        modifier = Modifier.size(36.dp),
+                        strokeWidth = 2.5.dp,
+                        color = MaterialTheme.colorScheme.primary,
+                        trackColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.20f),
+                    )
                     Icon(
                         imageVector = if (isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
                         contentDescription = if (isPlaying) {
@@ -1989,7 +2062,7 @@ private fun StudyCornerMiniPill(
                             stringResource(R.string.tts_action_play)
                         },
                         tint = MaterialTheme.colorScheme.primary,
-                        modifier = Modifier.size(20.dp),
+                        modifier = Modifier.size(18.dp),
                     )
                 }
             }
@@ -2038,9 +2111,9 @@ private fun LandscapeFloatingTtsCapsule(
     onEnd: () -> Unit,
 ) {
     val isPlaying = ttsPlayStatus.isPlaying
-    val isPending = ttsPlayStatus == TtsPlaybackStatus.PENDING_PLAYING ||
-        ttsPlayStatus == TtsPlaybackStatus.PENDING_PAUSE
-    val showLoadingRing = isPending || isBuffering
+    val isPendingPlay = ttsPlayStatus == TtsPlaybackStatus.PENDING_PLAYING
+    val rawLoading = isPendingPlay || isBuffering
+    val showLoadingRing = rememberDebouncedLoading(rawLoading)
     var isScrubbing by remember { mutableStateOf(false) }
     var scrubProgress by remember { mutableFloatStateOf(chapterProgress) }
     val displayedProgress = if (isScrubbing) scrubProgress else chapterProgress
@@ -2070,7 +2143,7 @@ private fun LandscapeFloatingTtsCapsule(
             )
 
             Surface(
-                onClick = { if (isPlaying) onPause() else if (!isPending) onPlay() },
+                onClick = { if (isPlaying) onPause() else if (!rawLoading) onPlay() },
                 shape = CircleShape,
                 color = MaterialTheme.colorScheme.primary,
                 contentColor = MaterialTheme.colorScheme.onPrimary,
@@ -2081,7 +2154,8 @@ private fun LandscapeFloatingTtsCapsule(
                         ExpressiveLoadingIndicator(
                             modifier = Modifier.size(22.dp),
                             color = MaterialTheme.colorScheme.onPrimary,
-                            containerColor = Color.Transparent,
+                            trackColor = MaterialTheme.colorScheme.onPrimary.copy(alpha = 0.26f),
+                            strokeWidth = 2.4.dp,
                         )
                     } else {
                         Icon(
@@ -2365,13 +2439,14 @@ internal fun EngineQuickSwitcherPanel(
     }
 
     val isGeminiMissingKey = activeEngine == TTSEngineType.GEMINI && geminiApiKey.isBlank()
+    val tintedSurfaces = rememberTintedSurfaceTokens()
     val outerShape = RoundedCornerShape(24.dp)
     val innerCardShape = RoundedCornerShape(16.dp) // concentric: 24dp outer - 8dp padding = 16dp inner
-    val innerCardColor = MaterialTheme.colorScheme.surfaceContainerLowest
+    val innerCardColor = tintedSurfaces.popoverCard
 
     Surface(
         shape = outerShape,
-        color = MaterialTheme.colorScheme.surfaceContainerHigh,
+        color = tintedSurfaces.popoverOuter,
         contentColor = MaterialTheme.colorScheme.onSurface,
         tonalElevation = 6.dp,
         shadowElevation = 10.dp,
@@ -2650,11 +2725,13 @@ internal fun EngineQuickSwitcherPanel(
                     ) {
                         if (activeEngine == TTSEngineType.GEMINI) {
                             val currentGeminiId = ttsPrefs?.geminiVoice ?: TtsPreferences.DEFAULT_GEMINI_VOICE
-                            val rankedGemini = remember(currentGeminiId, recentGeminiIds) {
+                            val initialGeminiId = remember(activeEngine) { currentGeminiId }
+                            val initialGeminiRecents = remember(activeEngine) { recentGeminiIds }
+                            val rankedGemini = remember(activeEngine) {
                                 rankVoicesSmart(
                                     allVoices = TtsVoiceCatalog.geminiVoices,
-                                    activeId = currentGeminiId,
-                                    recentIds = recentGeminiIds,
+                                    activeId = initialGeminiId,
+                                    recentIds = initialGeminiRecents,
                                     idOf = { it.id },
                                 )
                             }
@@ -2755,11 +2832,13 @@ internal fun EngineQuickSwitcherPanel(
                             }
                         } else {
                             val currentEdgeId = ttsPrefs?.edgeVoice ?: TtsPreferences.DEFAULT_EDGE_VOICE
-                            val rankedEdge = remember(currentEdgeId, recentEdgeIds) {
+                            val initialEdgeId = remember(activeEngine) { currentEdgeId }
+                            val initialEdgeRecents = remember(activeEngine) { recentEdgeIds }
+                            val rankedEdge = remember(activeEngine) {
                                 rankVoicesSmart(
                                     allVoices = TtsVoiceCatalog.edgeVoices,
-                                    activeId = currentEdgeId,
-                                    recentIds = recentEdgeIds,
+                                    activeId = initialEdgeId,
+                                    recentIds = initialEdgeRecents,
                                     idOf = { it.shortName },
                                 )
                             }
@@ -3010,9 +3089,10 @@ private fun SoftTonalPreviewButton(
         Box(contentAlignment = Alignment.Center) {
             when {
                 isLoading -> ExpressiveLoadingIndicator(
-                    modifier = Modifier.size(16.dp),
+                    modifier = Modifier.size(18.dp),
                     color = MaterialTheme.colorScheme.onSecondaryContainer,
-                    containerColor = Color.Transparent,
+                    trackColor = MaterialTheme.colorScheme.onSecondaryContainer.copy(alpha = 0.24f),
+                    strokeWidth = 2.dp,
                 )
                 isPreviewing -> Icon(
                     imageVector = Icons.Rounded.Stop,
@@ -3264,7 +3344,8 @@ internal fun TtsSettingsCardContent(
     onOpenAllAudioSettings: () -> Unit = {},
     onBack: () -> Unit = {},
 ) {
-    val bentoCardColor = MaterialTheme.colorScheme.surfaceContainerLowest
+    val tintedSurfaces = rememberTintedSurfaceTokens()
+    val bentoCardColor = tintedSurfaces.bentoCard
     val bentoCardShape = RoundedCornerShape(20.dp)
     val unsetLabel = stringResource(R.string.tts_time_unlimit)
 
@@ -3427,7 +3508,7 @@ internal fun TtsSettingsCardContent(
                 }
             }
 
-            // Bento Card 2: Single Live Real-Text Preview Stage + 2x2 Borderless Tonal Selector Chips
+            // Bento Card 2: 2x2 Borderless Tonal Highlight Style Selector Chips (triggers Live Real-Book Peek)
             Surface(
                 shape = bentoCardShape,
                 color = bentoCardColor,
@@ -3445,8 +3526,6 @@ internal fun TtsSettingsCardContent(
                         fontWeight = FontWeight.Bold,
                         letterSpacing = (-0.25).sp,
                     )
-
-                    LiveHighlightTextPreviewStage(style = activeHighlight)
 
                     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         Row(
@@ -3602,145 +3681,6 @@ internal fun TtsSettingsCardContent(
 }
 
 @Composable
-private fun LiveHighlightTextPreviewStage(
-    style: TtsHighlightStyle,
-) {
-    val stageBgStart = MaterialTheme.colorScheme.surfaceContainerHigh
-    val stageBgEnd = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.28f)
-    val stageBrush = remember(stageBgStart, stageBgEnd) {
-        Brush.linearGradient(listOf(stageBgStart, stageBgEnd))
-    }
-
-    Box(
-        modifier = Modifier
-            .fillMaxWidth()
-            .background(brush = stageBrush, shape = RoundedCornerShape(20.dp))
-            .padding(14.dp),
-    ) {
-        AnimatedContent(
-            targetState = style,
-            transitionSpec = {
-                fadeIn(tween(180)) togetherWith fadeOut(tween(140))
-            },
-            label = "liveHighlightStage",
-        ) { activeStyle ->
-            val primaryColor = MaterialTheme.colorScheme.primary
-            val onSurface = MaterialTheme.colorScheme.onSurface
-            val onSurfaceVariant = MaterialTheme.colorScheme.onSurfaceVariant
-            val line1 = "\"We leave before dawn,\" Vikram said quietly."
-            val line2 = "The ferry will not wait if the river rises again."
-
-            when (activeStyle) {
-                TtsHighlightStyle.EXPRESSIVE_TYPE -> {
-                    Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
-                        Text(
-                            text = line1,
-                            fontSize = 15.sp,
-                            lineHeight = 20.sp,
-                            fontWeight = FontWeight.Bold,
-                            color = primaryColor,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                        Text(
-                            text = line2,
-                            fontSize = 13.5.sp,
-                            lineHeight = 19.sp,
-                            color = onSurfaceVariant.copy(alpha = 0.65f),
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                    }
-                }
-                TtsHighlightStyle.FOCUS_DIMMING -> {
-                    Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
-                        Text(
-                            text = line1,
-                            fontSize = 14.sp,
-                            lineHeight = 20.sp,
-                            fontWeight = FontWeight.Medium,
-                            color = onSurface,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                        Text(
-                            text = line2,
-                            fontSize = 14.sp,
-                            lineHeight = 20.sp,
-                            color = onSurface.copy(alpha = 0.28f),
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                    }
-                }
-                TtsHighlightStyle.SOFT_TONAL_PILL -> {
-                    Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
-                        Surface(
-                            shape = RoundedCornerShape(10.dp),
-                            color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.85f),
-                            contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
-                        ) {
-                            Text(
-                                text = line1,
-                                fontSize = 13.5.sp,
-                                lineHeight = 19.sp,
-                                fontWeight = FontWeight.SemiBold,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
-                            )
-                        }
-                        Text(
-                            text = line2,
-                            fontSize = 13.5.sp,
-                            lineHeight = 19.sp,
-                            color = onSurfaceVariant.copy(alpha = 0.62f),
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.padding(horizontal = 8.dp),
-                        )
-                    }
-                }
-                TtsHighlightStyle.LEFT_ACCENT_BAR -> {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
-                    ) {
-                        Box(
-                            modifier = Modifier
-                                .size(width = 3.5.dp, height = 22.dp)
-                                .background(primaryColor, CircleShape),
-                        )
-                        Column(
-                            modifier = Modifier.weight(1f),
-                            verticalArrangement = Arrangement.spacedBy(5.dp),
-                        ) {
-                            Text(
-                                text = line1,
-                                fontSize = 14.sp,
-                                lineHeight = 20.sp,
-                                fontWeight = FontWeight.SemiBold,
-                                color = onSurface,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                            Text(
-                                text = line2,
-                                fontSize = 13.5.sp,
-                                lineHeight = 19.sp,
-                                color = onSurfaceVariant.copy(alpha = 0.60f),
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                        }
-                    }
-                }
-            }
-        }
-    }
-}
-
-@Composable
 private fun HighlightStyleChip(
     label: String,
     selected: Boolean,
@@ -3753,7 +3693,7 @@ private fun HighlightStyleChip(
         color = if (selected) {
             MaterialTheme.colorScheme.primaryContainer
         } else {
-            MaterialTheme.colorScheme.surfaceContainerHigh
+            lerp(MaterialTheme.colorScheme.surfaceContainerHigh, MaterialTheme.colorScheme.primary, 0.05f)
         },
         contentColor = if (selected) {
             MaterialTheme.colorScheme.onPrimaryContainer
@@ -3800,13 +3740,14 @@ private fun OfflineChapterQuickPill(
             state is OfflineChapterDownloadState.Queued ||
             state is OfflineChapterDownloadState.Partial
         )
+    val tintedSurfaces = rememberTintedSurfaceTokens()
     val pillColor = when {
         state is OfflineChapterDownloadState.Downloaded -> MaterialTheme.colorScheme.primaryContainer
         state is OfflineChapterDownloadState.Failed -> MaterialTheme.colorScheme.errorContainer
         isDownloadingPaused -> MaterialTheme.colorScheme.secondaryContainer
         state is OfflineChapterDownloadState.Downloading || state is OfflineChapterDownloadState.Queued ->
             MaterialTheme.colorScheme.primaryContainer
-        else -> MaterialTheme.colorScheme.surfaceContainerLowest
+        else -> tintedSurfaces.idlePill
     }
     val pillContentColor = when {
         state is OfflineChapterDownloadState.Downloaded -> MaterialTheme.colorScheme.onPrimaryContainer
@@ -3814,7 +3755,7 @@ private fun OfflineChapterQuickPill(
         isDownloadingPaused -> MaterialTheme.colorScheme.onSecondaryContainer
         state is OfflineChapterDownloadState.Downloading || state is OfflineChapterDownloadState.Queued ->
             MaterialTheme.colorScheme.onPrimaryContainer
-        else -> MaterialTheme.colorScheme.onSurface
+        else -> MaterialTheme.colorScheme.onSecondaryContainer
     }
 
     Surface(
@@ -3853,7 +3794,8 @@ private fun OfflineChapterQuickPill(
                     ExpressiveLoadingIndicator(
                         modifier = Modifier.size(16.dp),
                         color = pillContentColor,
-                        containerColor = Color.Transparent,
+                        trackColor = pillContentColor.copy(alpha = 0.26f),
+                        strokeWidth = 2.dp,
                     )
                     Text(
                         text = stringResource(R.string.tts_downloading_chapter_pct, 0),
@@ -3868,10 +3810,13 @@ private fun OfflineChapterQuickPill(
                     )
                 }
                 state is OfflineChapterDownloadState.Downloading -> {
+                    val dlProgress = state.progress.coerceIn(0f, 1f)
                     ExpressiveLoadingIndicator(
-                        modifier = Modifier.size(16.dp),
+                        modifier = Modifier.size(18.dp),
                         color = pillContentColor,
-                        containerColor = Color.Transparent,
+                        trackColor = pillContentColor.copy(alpha = 0.26f),
+                        strokeWidth = 2.dp,
+                        progress = if (dlProgress > 0.01f) { { dlProgress } } else null,
                     )
                     Text(
                         text = stringResource(
@@ -4419,8 +4364,9 @@ private fun VoiceOptionRow(
                             when {
                                 isLoadingPreview -> ExpressiveLoadingIndicator(
                                     color = MaterialTheme.colorScheme.primary,
-                                    containerColor = Color.Transparent,
-                                    modifier = Modifier.size(16.dp),
+                                    trackColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.24f),
+                                    strokeWidth = 2.dp,
+                                    modifier = Modifier.size(18.dp),
                                 )
                                 isPlayingPreview -> Icon(
                                     imageVector = Icons.Rounded.Stop,

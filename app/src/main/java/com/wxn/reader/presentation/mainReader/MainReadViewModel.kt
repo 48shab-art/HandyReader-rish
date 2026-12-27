@@ -5824,6 +5824,13 @@ class MainReadViewModel @Inject constructor(
     }
 
     fun updatePlayerButtonStyle(style: PlayerButtonStyle) {
+        com.wxn.reader.data.source.local.UiLabPreferences.setPlayerStyle(
+            if (style == PlayerButtonStyle.EXPRESSIVE_ASYMMETRIC) {
+                com.wxn.reader.data.source.local.PlayerStylePref.ASYMMETRIC
+            } else {
+                com.wxn.reader.data.source.local.PlayerStylePref.CLASSIC
+            }
+        )
         viewModelScope.launchIO {
             val prefs = _ttsPrefs.value ?: return@launchIO
             ttsPreferencesUtil.updatePreferences(prefs.copy(playerButtonStyle = style))
