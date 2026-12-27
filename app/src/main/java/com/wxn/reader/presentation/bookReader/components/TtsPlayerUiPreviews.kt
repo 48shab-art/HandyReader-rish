@@ -288,7 +288,7 @@ private fun EnginePopoverPreviewHost(
                     downloadedVoiceTags = downloadedVoiceTags,
                     showDualVoiceToggle = activeEngine == TTSEngineType.GEMINI,
                 )
-                Spacer(modifier = Modifier.height(6.dp))
+                Spacer(modifier = Modifier.height(12.dp))
             }
         }
     }
@@ -369,16 +369,17 @@ fun EnginePopoverEdgeSmartUiPreview() {
 
 @Composable
 private fun AudioControlsSheetPreviewHost(
+    darkTheme: Boolean = false,
     offlineState: OfflineChapterDownloadState,
     isDownloadsPaused: Boolean,
     playTimes: Float,
     highlightStyle: TtsHighlightStyle,
     playerButtonStyle: PlayerButtonStyle,
 ) {
-    PreviewTheme(darkTheme = false) {
+    PreviewTheme(darkTheme = darkTheme) {
         val tintedSurfaces = rememberTintedSurfaceTokens()
         Box(modifier = Modifier.fillMaxSize()) {
-            SampleReaderPageBackdrop(darkTheme = false)
+            SampleReaderPageBackdrop(darkTheme = darkTheme)
             Box(
                 modifier = Modifier
                     .fillMaxSize()
@@ -388,7 +389,7 @@ private fun AudioControlsSheetPreviewHost(
                 shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
                 color = tintedSurfaces.sheetOuter,
                 contentColor = MaterialTheme.colorScheme.onSurface,
-                tonalElevation = 2.dp,
+                tonalElevation = 0.dp,
                 shadowElevation = 12.dp,
                 modifier = Modifier
                     .align(Alignment.BottomCenter)
@@ -441,6 +442,20 @@ private fun AudioControlsSheetPreviewHost(
 @Composable
 fun AudioControlsSheetLightUiPreview() {
     AudioControlsSheetPreviewHost(
+        darkTheme = false,
+        offlineState = OfflineChapterDownloadState.NotDownloaded,
+        isDownloadsPaused = false,
+        playTimes = 0f,
+        highlightStyle = TtsHighlightStyle.EXPRESSIVE_TYPE,
+        playerButtonStyle = PlayerButtonStyle.EXPRESSIVE_ASYMMETRIC,
+    )
+}
+
+@Preview(showBackground = true, widthDp = 412, heightDp = 915)
+@Composable
+fun AudioControlsSheetDarkUiPreview() {
+    AudioControlsSheetPreviewHost(
+        darkTheme = true,
         offlineState = OfflineChapterDownloadState.NotDownloaded,
         isDownloadsPaused = false,
         playTimes = 0f,
@@ -453,6 +468,7 @@ fun AudioControlsSheetLightUiPreview() {
 @Composable
 fun AudioControlsSheetPausedDownloadUiPreview() {
     AudioControlsSheetPreviewHost(
+        darkTheme = false,
         offlineState = OfflineChapterDownloadState.Downloading(
             completedChunks = 5,
             totalChunks = 12,
@@ -470,6 +486,25 @@ fun AudioControlsSheetPausedDownloadUiPreview() {
 @Composable
 fun AudioControlsSheetDownloadingWavyUiPreview() {
     AudioControlsSheetPreviewHost(
+        darkTheme = false,
+        offlineState = OfflineChapterDownloadState.Downloading(
+            completedChunks = 5,
+            totalChunks = 12,
+            progress = 0.42f,
+            etaSeconds = 35L,
+        ),
+        isDownloadsPaused = false,
+        playTimes = 0.5f,
+        highlightStyle = TtsHighlightStyle.LEFT_ACCENT_BAR,
+        playerButtonStyle = PlayerButtonStyle.CLASSIC_CENTERED,
+    )
+}
+
+@Preview(showBackground = true, widthDp = 412, heightDp = 915)
+@Composable
+fun AudioControlsSheetDarkDownloadingWavyUiPreview() {
+    AudioControlsSheetPreviewHost(
+        darkTheme = true,
         offlineState = OfflineChapterDownloadState.Downloading(
             completedChunks = 5,
             totalChunks = 12,

@@ -192,26 +192,53 @@ internal fun rememberTintedSurfaceTokens(): TintedPlayerSurfaces {
     return remember(cs, isLight) {
         if (isLight) {
             TintedPlayerSurfaces(
-                dockOuter = lerp(cs.surfaceContainerHigh, cs.primary, 0.10f),
-                dockTile = lerp(cs.surfaceContainerLow, cs.primaryContainer, 0.36f),
-                popoverOuter = lerp(cs.surfaceContainerHigh, cs.primary, 0.06f),
-                popoverCard = lerp(cs.surfaceContainerLow, cs.primaryContainer, 0.24f),
-                sheetOuter = lerp(cs.surfaceContainerHigh, cs.primary, 0.05f),
-                bentoCard = lerp(cs.surfaceContainerLow, cs.primaryContainer, 0.22f),
+                dockOuter = lerp(cs.surfaceContainerHighest, cs.primaryContainer, 0.28f),
+                dockTile = lerp(cs.surfaceContainerLow, cs.primaryContainer, 0.14f),
+                popoverOuter = lerp(cs.surfaceContainerHighest, cs.primaryContainer, 0.20f),
+                popoverCard = lerp(cs.surfaceContainerLow, cs.primaryContainer, 0.14f),
+                sheetOuter = lerp(cs.surfaceContainerHighest, cs.primaryContainer, 0.18f),
+                bentoCard = lerp(cs.surfaceContainerLow, cs.primaryContainer, 0.14f),
                 idlePill = lerp(cs.secondaryContainer, cs.primaryContainer, 0.28f),
             )
         } else {
             TintedPlayerSurfaces(
-                dockOuter = lerp(cs.surfaceContainerHighest, cs.primary, 0.10f),
-                dockTile = lerp(cs.surfaceContainerHigh, cs.primary, 0.16f),
-                popoverOuter = lerp(cs.surfaceContainerHigh, cs.primary, 0.07f),
-                popoverCard = lerp(cs.surfaceContainer, cs.primary, 0.13f),
-                sheetOuter = lerp(cs.surfaceContainerHigh, cs.primary, 0.06f),
-                bentoCard = lerp(cs.surfaceContainer, cs.primary, 0.11f),
+                dockOuter = lerp(cs.surfaceContainerLow, cs.background, 0.35f),
+                dockTile = lerp(cs.surfaceContainerHighest, cs.primaryContainer, 0.16f),
+                popoverOuter = lerp(cs.surfaceContainerLow, cs.background, 0.28f),
+                popoverCard = lerp(cs.surfaceContainerHigh, cs.primaryContainer, 0.14f),
+                sheetOuter = lerp(cs.surfaceContainerLow, cs.background, 0.24f),
+                bentoCard = lerp(cs.surfaceContainerHigh, cs.primaryContainer, 0.12f),
                 idlePill = lerp(cs.secondaryContainer, cs.primaryContainer, 0.24f),
             )
         }
     }
+}
+
+private fun hueAndSaturationOf(color: Color): Pair<Float, Float> {
+    val r = color.red
+    val g = color.green
+    val b = color.blue
+    val max = maxOf(r, g, b)
+    val min = minOf(r, g, b)
+    val delta = max - min
+    if (delta < 0.0001f || max < 0.0001f) return 0f to 0f
+    val sat = delta / max
+    val rawHue = when (max) {
+        r -> 60f * (((g - b) / delta) % 6f)
+        g -> 60f * (((b - r) / delta) + 2f)
+        else -> 60f * (((r - g) / delta) + 4f)
+    }
+    val hue = if (rawHue < 0f) rawHue + 360f else rawHue
+    return hue to sat
+}
+
+private fun hasDistinctAccentHue(a: Color, b: Color): Boolean {
+    val (hA, sA) = hueAndSaturationOf(a)
+    val (hB, sB) = hueAndSaturationOf(b)
+    if (sA < 0.12f || sB < 0.12f) return false
+    val diff = abs(hA - hB)
+    val circularDiff = minOf(diff, 360f - diff)
+    return circularDiff >= 20f
 }
 
 @Composable
@@ -773,6 +800,19 @@ fun TtsPlayerContent(
                 )
             }
         } else {
+            // Solid page-color guard slab extending cleanly through the bottom navigation inset
+            // so zero faint book text ever peeks along the bottom edge of the screen.
+            Box(
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .fillMaxWidth()
+                    .height(navBarBottom + 24.dp)
+                    .graphicsLayer {
+                        val clampedP = progress.value.coerceIn(0f, 1f)
+                        alpha = (clampedP / 0.35f).coerceIn(0f, 1f)
+                    }
+                    .background(purePageBg),
+            )
             // Portrait Full Player with pure edge-to-edge page-theme bottom fade
             Column(
                 modifier = Modifier
@@ -800,11 +840,10 @@ fun TtsPlayerContent(
                         .pointerInput(Unit) {
                             detectTapGestures { /* keep touches inside bottom controls from toggling reader menu */ }
                         }
-                        .navigationBarsPadding()
                         .displayCutoutPadding()
                         .padding(
                             top = 4.dp,
-                            bottom = (effectiveControlsBottom - navBarBottom).coerceAtLeast(0.dp) + 8.dp,
+                            bottom = effectiveControlsBottom + 8.dp,
                         ),
                     contentAlignment = Alignment.BottomCenter,
                 ) {
@@ -931,7 +970,7 @@ fun TtsPlayerContent(
                 shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
                 color = tintedSurfaces.sheetOuter,
                 contentColor = MaterialTheme.colorScheme.onSurface,
-                tonalElevation = 2.dp,
+                tonalElevation = 0.dp,
                 shadowElevation = 12.dp,
                 modifier = Modifier
                     .align(Alignment.BottomCenter)
@@ -1507,12 +1546,45 @@ internal fun ExpressiveListenCardContent(
             }
         }
 
-        // Reusable centered metadata row: elapsed | permanently visible Engine pill | total
-        val timestampsWithEngineRow: @Composable (Dp) -> Unit = { startIndent ->
+        val engineBadgeWithPopover: @Composable () -> Unit = {
+            Box {
+                EngineBadgePill(
+                    engine = activeEngine,
+                    label = engineBadgeLabel,
+                    onClick = { showEnginePopover = true },
+                )
+                EngineQuickSwitcherPopover(
+                    expanded = showEnginePopover,
+                    activeEngine = activeEngine,
+                    liveGeminiModel = liveGeminiModel,
+                    geminiApiKey = geminiApiKey,
+                    ttsPrefs = ttsPrefs,
+                    downloadedVoiceTags = downloadedVoiceTags,
+                    dualVoiceEnabled = dualVoiceEnabled,
+                    showDualVoiceToggle = activeEngine == TTSEngineType.GEMINI,
+                    playingPreviewVoiceId = playingPreviewVoiceId,
+                    loadingPreviewVoiceId = loadingPreviewVoiceId,
+                    onSelectEngine = onEngineSelect,
+                    onSelectGeminiModel = onGeminiModelSelect,
+                    onSaveGeminiApiKey = onSaveGeminiApiKey,
+                    onSelectGeminiVoice = onSelectGeminiVoice,
+                    onSelectEdgeVoice = onSelectEdgeVoice,
+                    onToggleGeminiPreview = onToggleGeminiPreview,
+                    onToggleEdgePreview = onToggleEdgePreview,
+                    onToggleDualVoice = onToggleDualVoice,
+                    onOpenAllSettings = {
+                        showEnginePopover = false
+                        onOpenSettings()
+                    },
+                    onDismiss = { showEnginePopover = false },
+                )
+            }
+        }
+
+        // Classic symmetrical 3-column metadata row: elapsed | centered Engine pill | total
+        val classicTimestampsWithEngineRow: @Composable () -> Unit = {
             Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(start = startIndent),
+                modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween,
             ) {
@@ -1523,40 +1595,7 @@ internal fun ExpressiveListenCardContent(
                     maxLines = 1,
                     softWrap = false,
                 )
-
-                Box {
-                    EngineBadgePill(
-                        engine = activeEngine,
-                        label = engineBadgeLabel,
-                        onClick = { showEnginePopover = true },
-                    )
-                    EngineQuickSwitcherPopover(
-                        expanded = showEnginePopover,
-                        activeEngine = activeEngine,
-                        liveGeminiModel = liveGeminiModel,
-                        geminiApiKey = geminiApiKey,
-                        ttsPrefs = ttsPrefs,
-                        downloadedVoiceTags = downloadedVoiceTags,
-                        dualVoiceEnabled = dualVoiceEnabled,
-                        showDualVoiceToggle = activeEngine == TTSEngineType.GEMINI,
-                        playingPreviewVoiceId = playingPreviewVoiceId,
-                        loadingPreviewVoiceId = loadingPreviewVoiceId,
-                        onSelectEngine = onEngineSelect,
-                        onSelectGeminiModel = onGeminiModelSelect,
-                        onSaveGeminiApiKey = onSaveGeminiApiKey,
-                        onSelectGeminiVoice = onSelectGeminiVoice,
-                        onSelectEdgeVoice = onSelectEdgeVoice,
-                        onToggleGeminiPreview = onToggleGeminiPreview,
-                        onToggleEdgePreview = onToggleEdgePreview,
-                        onToggleDualVoice = onToggleDualVoice,
-                        onOpenAllSettings = {
-                            showEnginePopover = false
-                            onOpenSettings()
-                        },
-                        onDismiss = { showEnginePopover = false },
-                    )
-                }
-
+                engineBadgeWithPopover()
                 Text(
                     text = totalText,
                     style = MaterialTheme.typography.labelSmall,
@@ -1564,6 +1603,24 @@ internal fun ExpressiveListenCardContent(
                     maxLines = 1,
                     softWrap = false,
                 )
+            }
+        }
+
+        // Asymmetric full-width aligned metadata row: slash timestamp flush left | Engine pill flush right
+        val asymmetricTimestampsWithEngineRow: @Composable () -> Unit = {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Text(
+                    text = "$elapsedText / $totalText",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = onPageMutedInk,
+                    maxLines = 1,
+                    softWrap = false,
+                )
+                engineBadgeWithPopover()
             }
         }
 
@@ -1588,12 +1645,17 @@ internal fun ExpressiveListenCardContent(
             )
 
             if (isClassic) {
-                // Classic (Pixel Music hero height hierarchy):
+                // Classic (Pixel Music sculpted circle/squircle width lock):
                 // Horizontal padding: 24dp | Gaps: 8dp
-                // Center Squircle: weight(1.22f), height = 82dp, RoundedCornerShape(24dp) playing ↔ 41dp pill paused
-                // Flanking pills: weight(0.89f) each, height = 62dp (vertically centered in 82dp row), 24dp icons
+                // Center: fixed 82x82dp circle paused ↔ 96x82dp rounded squircle (24dp corner) playing
+                // Flanking pills: weight(1f) each, height = 62dp (vertically centered in 82dp row), 30dp icons
                 val classicHeroHeight = 82.dp
                 val classicSkipHeight = 62.dp
+                val classicPlayWidth by animateDpAsState(
+                    targetValue = if (isPlaying) 96.dp else 82.dp,
+                    animationSpec = M3Motion.spatialDefault(),
+                    label = "classicPlayWidthMorph",
+                )
                 val classicPlayCorner by animateDpAsState(
                     targetValue = if (isPlaying) 24.dp else 41.dp,
                     animationSpec = M3Motion.spatialDefault(),
@@ -1628,7 +1690,7 @@ internal fun ExpressiveListenCardContent(
                             trackHeight = 6.dp,
                             modifier = Modifier.fillMaxWidth(),
                         )
-                        timestampsWithEngineRow(0.dp)
+                        classicTimestampsWithEngineRow()
                     }
 
                     ButtonGroup(
@@ -1642,7 +1704,7 @@ internal fun ExpressiveListenCardContent(
                             buttonGroupContent = {
                                 Box(
                                     modifier = Modifier
-                                        .weight(0.89f)
+                                        .weight(1f)
                                         .height(classicHeroHeight)
                                         .animateWidth(prevInteraction),
                                     contentAlignment = Alignment.Center,
@@ -1652,7 +1714,7 @@ internal fun ExpressiveListenCardContent(
                                         contentDescription = stringResource(R.string.tts_action_prev),
                                         enabled = canSkipPrev,
                                         size = classicSkipHeight,
-                                        iconSize = 24.dp,
+                                        iconSize = 30.dp,
                                         interactionSource = prevInteraction,
                                         modifier = Modifier
                                             .fillMaxWidth()
@@ -1676,17 +1738,16 @@ internal fun ExpressiveListenCardContent(
                                     contentColor = MaterialTheme.colorScheme.onPrimary,
                                     tonalElevation = 2.dp,
                                     modifier = Modifier
-                                        .weight(1.22f)
+                                        .width(classicPlayWidth)
                                         .height(classicHeroHeight)
-                                        .animateWidth(playInteraction)
                                         .scale(playScale),
                                 ) {
                                     Box(contentAlignment = Alignment.Center) {
                                         if (showLoadingRing) {
                                             ExpressiveLoadingIndicator(
-                                                modifier = Modifier.size(30.dp),
+                                                modifier = Modifier.size(32.dp),
                                                 color = MaterialTheme.colorScheme.onPrimary,
-                                                trackColor = MaterialTheme.colorScheme.onPrimary.copy(alpha = 0.26f),
+                                                trackColor = MaterialTheme.colorScheme.onPrimary.copy(alpha = 0.34f),
                                                 strokeWidth = 3.dp,
                                             )
                                         } else {
@@ -1698,7 +1759,7 @@ internal fun ExpressiveListenCardContent(
                                                     stringResource(R.string.tts_action_play)
                                                 },
                                                 tint = MaterialTheme.colorScheme.onPrimary,
-                                                modifier = Modifier.size(34.dp),
+                                                modifier = Modifier.size(36.dp),
                                             )
                                         }
                                     }
@@ -1711,7 +1772,7 @@ internal fun ExpressiveListenCardContent(
                             buttonGroupContent = {
                                 Box(
                                     modifier = Modifier
-                                        .weight(0.89f)
+                                        .weight(1f)
                                         .height(classicHeroHeight)
                                         .animateWidth(nextInteraction),
                                     contentAlignment = Alignment.Center,
@@ -1721,7 +1782,7 @@ internal fun ExpressiveListenCardContent(
                                         contentDescription = stringResource(R.string.tts_action_next),
                                         enabled = canSkipNext,
                                         size = classicSkipHeight,
-                                        iconSize = 24.dp,
+                                        iconSize = 30.dp,
                                         interactionSource = nextInteraction,
                                         modifier = Modifier
                                             .fillMaxWidth()
@@ -1739,7 +1800,7 @@ internal fun ExpressiveListenCardContent(
                 // Horizontal padding: 20dp | Row gap: 12dp
                 // Row 1: Wide Play/Pause pill (weight(1f), 68dp, CircleShape morphing to 22dp on press) + 10dp + 68x68 circle ⏮
                 // Row 2: 68x68 circle ⏭ + 14dp gap (nudges on press) + wavy scrubber (weight(1f))
-                // Timestamps row indented 68 + 14 = 82dp so left timestamp aligns beneath scrubber start.
+                // Full-width metadata row below: "$elapsedText / $totalText" flush left | EngineBadgePill flush right
                 val asymHeight = 68.dp
                 val asymCorner by animateDpAsState(
                     targetValue = if (playPressed) 22.dp else 34.dp,
@@ -1788,9 +1849,9 @@ internal fun ExpressiveListenCardContent(
                                     ) {
                                         if (showLoadingRing) {
                                             ExpressiveLoadingIndicator(
-                                                modifier = Modifier.size(24.dp),
+                                                modifier = Modifier.size(26.dp),
                                                 color = MaterialTheme.colorScheme.onPrimary,
-                                                trackColor = MaterialTheme.colorScheme.onPrimary.copy(alpha = 0.26f),
+                                                trackColor = MaterialTheme.colorScheme.onPrimary.copy(alpha = 0.34f),
                                                 strokeWidth = 2.8.dp,
                                             )
                                         } else {
@@ -1802,7 +1863,7 @@ internal fun ExpressiveListenCardContent(
                                                     stringResource(R.string.tts_action_play)
                                                 },
                                                 tint = MaterialTheme.colorScheme.onPrimary,
-                                                modifier = Modifier.size(26.dp),
+                                                modifier = Modifier.size(28.dp),
                                             )
                                         }
                                         Text(
@@ -1811,9 +1872,11 @@ internal fun ExpressiveListenCardContent(
                                                 isPlaying -> stringResource(R.string.tts_action_pause).uppercase()
                                                 else -> stringResource(R.string.tts_action_play).uppercase()
                                             },
-                                            style = MaterialTheme.typography.titleMedium,
-                                            fontWeight = FontWeight.Bold,
-                                            letterSpacing = 0.6.sp,
+                                            style = MaterialTheme.typography.titleMedium.copy(
+                                                fontSize = 17.sp,
+                                                fontWeight = FontWeight.Bold,
+                                                letterSpacing = 0.7.sp,
+                                            ),
                                             maxLines = 1,
                                             softWrap = false,
                                         )
@@ -1830,7 +1893,7 @@ internal fun ExpressiveListenCardContent(
                                     contentDescription = stringResource(R.string.tts_action_prev),
                                     enabled = canSkipPrev,
                                     size = asymHeight,
-                                    iconSize = 28.dp,
+                                    iconSize = 30.dp,
                                     interactionSource = prevInteraction,
                                     modifier = Modifier.animateWidth(prevInteraction),
                                     onClick = onSkipPrev,
@@ -1840,10 +1903,10 @@ internal fun ExpressiveListenCardContent(
                         )
                     }
 
-                    // Row 2: 68dp circular Skip Next + 14dp gap + wavy scrubber + aligned timestamps below
+                    // Row 2: 68dp circular Skip Next + 14dp gap + wavy scrubber + full-width aligned metadata row
                     Column(
                         modifier = Modifier.fillMaxWidth(),
-                        verticalArrangement = Arrangement.spacedBy(2.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
                     ) {
                         Row(
                             modifier = Modifier.fillMaxWidth(),
@@ -1855,7 +1918,7 @@ internal fun ExpressiveListenCardContent(
                                 contentDescription = stringResource(R.string.tts_action_next),
                                 enabled = canSkipNext,
                                 size = asymHeight,
-                                iconSize = 28.dp,
+                                iconSize = 30.dp,
                                 interactionSource = nextInteraction,
                                 onClick = onSkipNext,
                             )
@@ -1881,8 +1944,8 @@ internal fun ExpressiveListenCardContent(
                             )
                         }
 
-                        // Left timestamp aligned directly beneath scrubber left edge (68dp + 14dp = 82dp)
-                        timestampsWithEngineRow(82.dp)
+                        // Full-width row: "$elapsedText / $totalText" flush with Skip Next, Engine pill flush right
+                        asymmetricTimestampsWithEngineRow()
                     }
                 }
             }
@@ -1893,6 +1956,12 @@ internal fun ExpressiveListenCardContent(
         // and 3 distinct 52dp inner tiles separated by 4dp gaps.
         val dockOuterBg = tintedSurfaces.dockOuter
         val dockTileBg = tintedSurfaces.dockTile
+        val dockSpeedTypography = MaterialTheme.typography.copy(
+            labelLarge = MaterialTheme.typography.labelLarge.copy(
+                fontSize = 15.sp,
+                fontWeight = FontWeight.Bold,
+            ),
+        )
         val leftTileShape = RoundedCornerShape(
             topStart = 26.dp,
             bottomStart = 26.dp,
@@ -1929,18 +1998,28 @@ internal fun ExpressiveListenCardContent(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(4.dp),
                 ) {
-                    GboardSpeedPill(
-                        speed = speed,
-                        onSpeedChange = onSpeedChange,
-                        containerColor = dockTileBg,
-                        contentColor = MaterialTheme.colorScheme.onSurface,
-                        showIcon = false,
-                        shape = leftTileShape,
-                        fillTile = true,
+                    Box(
                         modifier = Modifier
                             .weight(1f)
                             .height(52.dp),
-                    )
+                    ) {
+                        MaterialTheme(
+                            colorScheme = MaterialTheme.colorScheme,
+                            shapes = MaterialTheme.shapes,
+                            typography = dockSpeedTypography,
+                        ) {
+                            GboardSpeedPill(
+                                speed = speed,
+                                onSpeedChange = onSpeedChange,
+                                containerColor = dockTileBg,
+                                contentColor = MaterialTheme.colorScheme.onSurface,
+                                showIcon = false,
+                                shape = leftTileShape,
+                                fillTile = true,
+                                modifier = Modifier.fillMaxSize(),
+                            )
+                        }
+                    }
 
                     Surface(
                         onClick = onOpenSettings,
@@ -1955,7 +2034,7 @@ internal fun ExpressiveListenCardContent(
                             Icon(
                                 imageVector = Icons.Rounded.Tune,
                                 contentDescription = stringResource(R.string.tts_open_settings),
-                                modifier = Modifier.size(21.dp),
+                                modifier = Modifier.size(23.dp),
                             )
                         }
                     }
@@ -1973,7 +2052,7 @@ internal fun ExpressiveListenCardContent(
                             Icon(
                                 imageVector = Icons.Rounded.Close,
                                 contentDescription = stringResource(R.string.close),
-                                modifier = Modifier.size(21.dp),
+                                modifier = Modifier.size(23.dp),
                             )
                         }
                     }
@@ -2044,7 +2123,7 @@ private fun StudyCornerMiniPill(
                         modifier = Modifier.size(36.dp),
                         strokeWidth = 2.6.dp,
                         color = MaterialTheme.colorScheme.primary,
-                        trackColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.22f),
+                        trackColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.30f),
                     )
                 } else {
                     ExpressiveLoadingIndicator(
@@ -2052,7 +2131,7 @@ private fun StudyCornerMiniPill(
                         modifier = Modifier.size(36.dp),
                         strokeWidth = 2.5.dp,
                         color = MaterialTheme.colorScheme.primary,
-                        trackColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.20f),
+                        trackColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.30f),
                     )
                     Icon(
                         imageVector = if (isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
@@ -2154,7 +2233,7 @@ private fun LandscapeFloatingTtsCapsule(
                         ExpressiveLoadingIndicator(
                             modifier = Modifier.size(22.dp),
                             color = MaterialTheme.colorScheme.onPrimary,
-                            trackColor = MaterialTheme.colorScheme.onPrimary.copy(alpha = 0.26f),
+                            trackColor = MaterialTheme.colorScheme.onPrimary.copy(alpha = 0.34f),
                             strokeWidth = 2.4.dp,
                         )
                     } else {
@@ -2358,7 +2437,7 @@ private fun EngineQuickSwitcherPopover(
     if (!expanded) return
     val density = LocalDensity.current
     val provider = remember(density) {
-        val gapPx = with(density) { 6.dp.roundToPx() }
+        val gapPx = with(density) { 12.dp.roundToPx() }
         object : PopupPositionProvider {
             override fun calculatePosition(
                 anchorBounds: IntRect,
@@ -2448,7 +2527,7 @@ internal fun EngineQuickSwitcherPanel(
         shape = outerShape,
         color = tintedSurfaces.popoverOuter,
         contentColor = MaterialTheme.colorScheme.onSurface,
-        tonalElevation = 6.dp,
+        tonalElevation = 0.dp,
         shadowElevation = 10.dp,
         modifier = modifier.widthIn(min = 284.dp, max = 332.dp),
     ) {
@@ -2684,7 +2763,11 @@ internal fun EngineQuickSwitcherPanel(
                                 onCheckedChange = { onSelectGeminiModel(modelId) },
                                 shapes = shapes,
                                 colors = ToggleButtonDefaults.colors(
-                                    containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+                                    containerColor = if (MaterialTheme.colorScheme.surface.luminance() > 0.5f) {
+                                        MaterialTheme.colorScheme.surfaceContainerHigh
+                                    } else {
+                                        MaterialTheme.colorScheme.surfaceContainerHighest
+                                    },
                                     contentColor = MaterialTheme.colorScheme.onSurfaceVariant,
                                     checkedContainerColor = MaterialTheme.colorScheme.primary,
                                     checkedContentColor = MaterialTheme.colorScheme.onPrimary,
@@ -3091,7 +3174,7 @@ private fun SoftTonalPreviewButton(
                 isLoading -> ExpressiveLoadingIndicator(
                     modifier = Modifier.size(18.dp),
                     color = MaterialTheme.colorScheme.onSecondaryContainer,
-                    trackColor = MaterialTheme.colorScheme.onSecondaryContainer.copy(alpha = 0.24f),
+                    trackColor = MaterialTheme.colorScheme.onSecondaryContainer.copy(alpha = 0.32f),
                     strokeWidth = 2.dp,
                 )
                 isPreviewing -> Icon(
@@ -3177,10 +3260,11 @@ private fun EngineBadgePill(
     label: String,
     onClick: () -> Unit,
 ) {
+    val tintedSurfaces = rememberTintedSurfaceTokens()
     Surface(
         onClick = onClick,
         shape = CircleShape,
-        color = MaterialTheme.colorScheme.surfaceContainerHighest,
+        color = tintedSurfaces.dockTile,
         contentColor = MaterialTheme.colorScheme.onSurface,
     ) {
         Row(
@@ -3222,6 +3306,20 @@ private fun CircularTransportButton(
     interactionSource: MutableInteractionSource = remember { MutableInteractionSource() },
     onClick: () -> Unit,
 ) {
+    val cs = MaterialTheme.colorScheme
+    val useTertiaryAccent = remember(cs.primary, cs.tertiary) {
+        hasDistinctAccentHue(cs.primary, cs.tertiary)
+    }
+    val enabledContainer = if (useTertiaryAccent) {
+        cs.tertiaryContainer
+    } else {
+        lerp(cs.secondaryContainer, cs.primaryContainer, 0.28f)
+    }
+    val enabledContent = if (useTertiaryAccent) {
+        cs.onTertiaryContainer
+    } else {
+        cs.onSecondaryContainer
+    }
     val pressed by interactionSource.collectIsPressedAsState()
     val scale by animateFloatAsState(
         targetValue = if (pressed && enabled) 0.90f else 1f,
@@ -3234,14 +3332,14 @@ private fun CircularTransportButton(
         interactionSource = interactionSource,
         shape = CircleShape,
         color = if (enabled) {
-            MaterialTheme.colorScheme.secondaryContainer
+            enabledContainer
         } else {
-            MaterialTheme.colorScheme.surfaceContainerHigh
+            cs.surfaceContainerHigh
         },
         contentColor = if (enabled) {
-            MaterialTheme.colorScheme.onSecondaryContainer
+            enabledContent
         } else {
-            MaterialTheme.colorScheme.onSurface.copy(alpha = 0.38f)
+            cs.onSurface.copy(alpha = 0.38f)
         },
         modifier = modifier
             .scale(scale)
@@ -3604,7 +3702,11 @@ internal fun TtsSettingsCardContent(
                                 onCheckedChange = { onPlayerButtonStyleChange(layoutStyle) },
                                 shapes = shapes,
                                 colors = ToggleButtonDefaults.colors(
-                                    containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+                                    containerColor = if (MaterialTheme.colorScheme.surface.luminance() > 0.5f) {
+                                        MaterialTheme.colorScheme.surfaceContainerHigh
+                                    } else {
+                                        MaterialTheme.colorScheme.surfaceContainerHighest
+                                    },
                                     contentColor = MaterialTheme.colorScheme.onSurfaceVariant,
                                     checkedContainerColor = MaterialTheme.colorScheme.primary,
                                     checkedContentColor = MaterialTheme.colorScheme.onPrimary,
@@ -3693,7 +3795,12 @@ private fun HighlightStyleChip(
         color = if (selected) {
             MaterialTheme.colorScheme.primaryContainer
         } else {
-            lerp(MaterialTheme.colorScheme.surfaceContainerHigh, MaterialTheme.colorScheme.primary, 0.05f)
+            val baseSurface = if (MaterialTheme.colorScheme.surface.luminance() > 0.5f) {
+                MaterialTheme.colorScheme.surfaceContainerHigh
+            } else {
+                MaterialTheme.colorScheme.surfaceContainerHighest
+            }
+            lerp(baseSurface, MaterialTheme.colorScheme.primary, 0.05f)
         },
         contentColor = if (selected) {
             MaterialTheme.colorScheme.onPrimaryContainer
@@ -3794,7 +3901,7 @@ private fun OfflineChapterQuickPill(
                     ExpressiveLoadingIndicator(
                         modifier = Modifier.size(16.dp),
                         color = pillContentColor,
-                        trackColor = pillContentColor.copy(alpha = 0.26f),
+                        trackColor = pillContentColor.copy(alpha = 0.34f),
                         strokeWidth = 2.dp,
                     )
                     Text(
@@ -3814,7 +3921,7 @@ private fun OfflineChapterQuickPill(
                     ExpressiveLoadingIndicator(
                         modifier = Modifier.size(18.dp),
                         color = pillContentColor,
-                        trackColor = pillContentColor.copy(alpha = 0.26f),
+                        trackColor = pillContentColor.copy(alpha = 0.34f),
                         strokeWidth = 2.dp,
                         progress = if (dlProgress > 0.01f) { { dlProgress } } else null,
                     )
@@ -4364,7 +4471,7 @@ private fun VoiceOptionRow(
                             when {
                                 isLoadingPreview -> ExpressiveLoadingIndicator(
                                     color = MaterialTheme.colorScheme.primary,
-                                    trackColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.24f),
+                                    trackColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.32f),
                                     strokeWidth = 2.dp,
                                     modifier = Modifier.size(18.dp),
                                 )

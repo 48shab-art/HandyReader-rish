@@ -36,7 +36,7 @@ fun ExpressiveLoadingIndicator(
     val resolvedTrackColor = if (trackColor != Color.Unspecified) {
         trackColor
     } else {
-        color.copy(alpha = 0.24f)
+        color.copy(alpha = 0.30f)
     }
 
     if (progress != null) {
