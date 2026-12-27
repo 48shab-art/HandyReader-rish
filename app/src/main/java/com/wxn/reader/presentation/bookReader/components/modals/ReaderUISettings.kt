@@ -787,7 +787,7 @@ private fun ReaderThemeCarouselCard(
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.padding(horizontal = 8.dp),
             )
-            AnimatedVisibility(
+            androidx.compose.animation.AnimatedVisibility(
                 visible = isSelected,
                 modifier = Modifier.align(Alignment.TopStart),
                 enter = fadeIn(),
@@ -809,7 +809,7 @@ private fun ReaderThemeCarouselCard(
                     )
                 }
             }
-            AnimatedVisibility(
+            androidx.compose.animation.AnimatedVisibility(
                 visible = isModified,
                 modifier = Modifier.align(Alignment.TopEnd),
                 enter = fadeIn(),
