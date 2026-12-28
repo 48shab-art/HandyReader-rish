@@ -170,6 +170,7 @@ class PageViewController @OptIn(UnstableApi::class)
 
     @Volatile
     override var isInitFinish: Boolean = false
+    internal var hasFinishedInitialPosition: Boolean = false
 
     /**
      * 版本锁：使用 AtomicInteger 保证原子递增操作
@@ -299,6 +300,7 @@ class PageViewController @OptIn(UnstableApi::class)
         durChapterIndex = 0
         isScroll = false
         isInitFinish = false
+        hasFinishedInitialPosition = false
 
         this.book = book
         // F1 修订：字段提前到 try 之前赋值，确保 catch 块能安全触发回调（避免静默失效导致永久 spinner）
@@ -377,6 +379,7 @@ class PageViewController @OptIn(UnstableApi::class)
         durPageIndex = book.scrollOffset.coerceIn(0, (cachedActiveChapter.pageSize - 1).coerceAtLeast(0))
         isScroll = false
         isInitFinish = true
+        hasFinishedInitialPosition = true
         callBack?.upContent()
         callBack?.upView()
         return token
@@ -410,6 +413,7 @@ class PageViewController @OptIn(UnstableApi::class)
         durPageIndex = book.scrollOffset.coerceAtLeast(0)
         isScroll = false
         isInitFinish = true
+        hasFinishedInitialPosition = false
         loadActiveChapterOnly(resetPageOffset = true)
         return token
     }
@@ -801,7 +805,19 @@ class PageViewController @OptIn(UnstableApi::class)
         val curBook = book ?: return
         val lastChapterIndex = durChapterIndex
         val lastPageInChapter = durPageIndex
-        val lastProgress = (progression * 100.0).toFloat()
+        val rawProgress = (progression * 100.0).toFloat()
+        val lastProgress = if (
+            rawProgress <= 0f &&
+            curBook.progress > 0f &&
+            (!hasFinishedInitialPosition || curTextChapter == null || lastChapterIndex > 0 || lastPageInChapter > 0)
+        ) {
+            curBook.progress
+        } else {
+            rawProgress
+        }
+        if (lastProgress <= 0f && curBook.progress > 0f && !hasFinishedInitialPosition) {
+            return
+        }
         BookOpenMemoryCache.updateProgress(
             bookId = curBook.id,
             chapterIndex = lastChapterIndex,
@@ -1130,8 +1146,23 @@ class PageViewController @OptIn(UnstableApi::class)
                 return@withContext null
             }
             try {
-                val readerTexts: List<ReaderText> =
-                    BookHelper.loadChapterContent(context, curBook, chapter, textParser)
+                val cachedTexts = com.wxn.bookparser.domain.file.BookMemoryCache.getActiveChapterData(
+                    bookId = bookId,
+                    chapterIndex = chapterIndex,
+                    filePath = curBook.filePath,
+                )
+                val readerTexts: List<ReaderText> = cachedTexts ?: run {
+                    val loaded = BookHelper.loadChapterContent(context, curBook, chapter, textParser)
+                    if (loaded.isNotEmpty()) {
+                        com.wxn.bookparser.domain.file.BookMemoryCache.putActiveChapterData(
+                            bookId = bookId,
+                            filePath = curBook.filePath,
+                            chapterIndex = chapterIndex,
+                            data = loaded,
+                        )
+                    }
+                    loaded
+                }
                 Logger.i("PageViewController::loadContent:index=$chapterIndex,chapter.index=${chapter.chapterIndex} readerTexts.size=${readerTexts.size}")
 
             var tags = hashMapOf<Int, List<TextTag>>()  //章节全部标签信息

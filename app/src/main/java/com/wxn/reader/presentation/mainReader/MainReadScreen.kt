@@ -307,46 +307,48 @@ fun MainReadScreen(viewModel: MainReadViewModel = hiltViewModel()) {
 
         val latestLoading by androidx.compose.runtime.rememberUpdatedState(isLoading)
         androidx.compose.runtime.DisposableEffect(Unit) {
+            com.wxn.reader.presentation.bookReader.BookOpenPreWarmer.isReaderActive = true
             onDispose {
+                com.wxn.reader.presentation.bookReader.BookOpenPreWarmer.isReaderActive = false
                 com.wxn.reader.navigation.BookTransitionState.isReturningFromBook = true
                 com.wxn.reader.data.source.local.PerfColorTelemetry.markReaderClosed(latestLoading)
             }
         }
-        var showSlowLoadingCover by remember { mutableStateOf(false) }
+        var showSlowLoadingSkeleton by remember { mutableStateOf(false) }
         LaunchedEffect(isLoading) {
             if (isLoading) {
-                delay(300L)
-                showSlowLoadingCover = true
+                delay(420L)
+                showSlowLoadingSkeleton = true
             } else {
-                showSlowLoadingCover = false
+                showSlowLoadingSkeleton = false
             }
         }
 
+        val skeletonInkColor = remember(readerPreferences.textColor, isAppDark) {
+            val rawInk = readerPreferences.textColor.toComposeColor()
+            if (rawInk == Color.Unspecified || rawInk.alpha == 0f || (isLoading && isAppDark)) {
+                Color.Unspecified
+            } else {
+                rawInk
+            }
+        }
         AnimatedVisibility(
-            visible = isLoading && showSlowLoadingCover,
-            enter = fadeIn(animationSpec = tween(180)),
-            exit = fadeOut(animationSpec = tween(180)),
+            visible = isLoading && showSlowLoadingSkeleton,
+            enter = fadeIn(animationSpec = tween(240)),
+            exit = fadeOut(animationSpec = tween(160)),
             modifier = Modifier.fillMaxSize()
         ) {
-            Box(
+            com.wxn.reader.presentation.sharedComponents.CalmBookPageSkeleton(
+                backgroundColor = activePageBgColor,
+                contentColor = if (skeletonInkColor == Color.Unspecified) {
+                    MaterialTheme.colorScheme.onSurface
+                } else {
+                    skeletonInkColor
+                },
                 modifier = Modifier
                     .fillMaxSize()
-                    .background(activePageBgColor)
                     .consumeClick(),
-                contentAlignment = Alignment.Center
-            ) {
-                Column(
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.spacedBy(16.dp),
-                ) {
-                    ExpressiveLoadingIndicator()
-                    Text(
-                        text = stringResource(R.string.loading_chapters),
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                }
-            }
+            )
         }
 
         if (isError) {

@@ -38,6 +38,7 @@ import com.wxn.reader.R
 import com.wxn.reader.data.dto.FileType
 import com.wxn.reader.data.dto.FileType.Companion.stringToFileType
 import com.wxn.reader.data.model.RecentToggle
+import com.wxn.reader.navigation.sharedBookCoverBounds
 import com.wxn.reader.presentation.sharedComponents.BookCover
 
 @Composable
@@ -143,6 +144,7 @@ private fun RecentBookCover(book: Book, onClick: () -> Unit) {
             modifier = Modifier
                 .width(96.dp)
                 .height(144.dp)
+                .sharedBookCoverBounds(book.id)
                 .clip(RoundedCornerShape(16.dp))
                 .background(MaterialTheme.colorScheme.surfaceVariant),
         ) {

@@ -122,6 +122,7 @@ class HomeViewModel
     private val ttsStateHolder: TtsStateHolder,
     private val ttsServiceController: TtsServiceController,
     private val ttsPreferencesUtil: TtsPreferencesUtil,
+    private val bookOpenPreWarmer: com.wxn.reader.presentation.bookReader.BookOpenPreWarmer,
     application: Application,
 ) : AndroidViewModel(application) {
 
@@ -1559,6 +1560,7 @@ class HomeViewModel
         com.wxn.reader.data.source.local.HomeSummaryCache.recordBookOpenedImmediate(context, openedBook)
         com.wxn.reader.data.source.local.PerfColorTelemetry.beginBookOpen(openedBook.id, openedBook.title, openedBook.fileType, sourceTab)
         com.wxn.reader.data.source.local.UiLabPreferences.resetBookOpenMs()
+        bookOpenPreWarmer.preWarm(openedBook, isHeroBackground = false)
         viewModelScope.launch(Dispatchers.IO) {
             runCatching {
                 val pref = appPreferencesUtil.appPrefsFlow.firstOrNull()

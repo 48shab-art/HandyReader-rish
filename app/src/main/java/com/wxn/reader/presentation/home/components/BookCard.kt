@@ -47,6 +47,7 @@ import com.wxn.reader.data.dto.FileType
 import com.wxn.reader.data.dto.FileType.Companion.stringToFileType
 import com.wxn.reader.data.model.AppPreferences
 import com.wxn.reader.data.model.Layout
+import com.wxn.reader.navigation.sharedBookCoverBounds
 import com.wxn.reader.presentation.home.HomeViewModel
 import com.wxn.reader.presentation.sharedComponents.BookCover
 import kotlinx.coroutines.delay
@@ -160,6 +161,7 @@ fun BookCard(
                             modifier = Modifier
                                 .weight(1f)
                                 .fillMaxWidth()
+                                .sharedBookCoverBounds(book.id)
                                 .background(MaterialTheme.colorScheme.surfaceVariant)
                         ) {
                             BookCover(

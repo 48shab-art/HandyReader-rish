@@ -1643,6 +1643,9 @@ class MainReadViewModel @Inject constructor(
         }
     }
 
+    @Volatile
+    var wasLastOpenWarmHit: Boolean = false
+
     init {
         val openedBookId = savedStateHandle.get<String>("bookId")?.toLongOrNull()
         val bookUri = savedStateHandle.get<String>("bookUri")
@@ -1763,6 +1766,7 @@ class MainReadViewModel @Inject constructor(
         ChapterProvider.init(context, readerTipPrefsUtil, readerPrefsUtil)
         resetCurrentDayStartTime()
 
+        com.wxn.reader.presentation.bookReader.BookOpenPreWarmer.isReaderActive = true
         com.wxn.reader.data.source.local.PerfColorTelemetry.markReaderInit(openedBookId ?: -1L)
         val warmEntry = openedBookId?.let { id ->
             BookOpenMemoryCache.get(
@@ -1773,9 +1777,11 @@ class MainReadViewModel @Inject constructor(
                 layoutHeight = ChapterProvider.viewHeight,
             )
         }
+        val warmActiveChapter = warmEntry?.activeTextChapter?.takeIf { it.pages.isNotEmpty() }
 
-        if (warmEntry != null && BookParserEngine.retryLoad()) {
+        if (warmEntry != null && warmActiveChapter != null && BookParserEngine.retryLoad()) {
             val warmBook = warmEntry.book
+            wasLastOpenWarmHit = true
             _currentBookId.value = warmBook.id
             _book.value = warmBook
             if (_displayCover.value.isNullOrEmpty() && !warmBook.coverImage.isNullOrEmpty()) {
@@ -1788,11 +1794,11 @@ class MainReadViewModel @Inject constructor(
             pageControllerOwnerToken = pageController.resetBookWithWarmCache(
                 book = warmBook,
                 chaptersCount = allChapters.size,
-                cachedActiveChapter = warmEntry.activeTextChapter,
+                cachedActiveChapter = warmActiveChapter,
             )
             _uiState.value = BookReaderUiState.LOAD_SUCCESS
             val openDurationMs = SystemClock.elapsedRealtime() - initElapsedMs
-            val warmTotalMs = com.wxn.reader.data.source.local.PerfColorTelemetry.markBookLoaded(
+            com.wxn.reader.data.source.local.PerfColorTelemetry.markBookLoaded(
                 bookId = warmBook.id,
                 title = warmBook.title,
                 fileType = warmBook.fileType,
@@ -1802,7 +1808,6 @@ class MainReadViewModel @Inject constructor(
                 chapterName = getChapterName(pageController.durChapterIndex),
                 chaptersCount = allChapters.size,
             )
-            com.wxn.reader.data.source.local.UiLabPreferences.recordBookOpenMs(warmTotalMs)
             if (BuildConfig.DEBUG) {
                 android.util.Log.d(
                     "StartupPerf",
@@ -2029,6 +2034,8 @@ class MainReadViewModel @Inject constructor(
                 initWatchdogJob.cancel()
                 if (success) {
                     Logger.d("MainReadViewModel:bookload: LOAD_SUCCESS @ ${System.currentTimeMillis()}")
+                    wasLastOpenWarmHit = false
+                    pageController.hasFinishedInitialPosition = true
                     _uiState.value = BookReaderUiState.LOAD_SUCCESS
                     if (BuildConfig.DEBUG) {
                         android.util.Log.d(
@@ -2037,7 +2044,7 @@ class MainReadViewModel @Inject constructor(
                         )
                     }
 
-                    val coldOpenMs = com.wxn.reader.data.source.local.PerfColorTelemetry.markBookLoaded(
+                    com.wxn.reader.data.source.local.PerfColorTelemetry.markBookLoaded(
                         bookId = loadedBook.id,
                         title = loadedBook.title,
                         fileType = loadedBook.fileType,
@@ -2047,7 +2054,6 @@ class MainReadViewModel @Inject constructor(
                         chapterName = getChapterName(pageController.durChapterIndex),
                         chaptersCount = allChapters.size,
                     )
-                    com.wxn.reader.data.source.local.UiLabPreferences.recordBookOpenMs(coldOpenMs)
                     val isMdOrTxt = isMarkdownOrTextBook(loadedBook)
                     _readProgression.value = if (isMdOrTxt && loadedBook.progress <= 0f) {
                         computeMdTxtProgression(
@@ -2313,6 +2319,7 @@ class MainReadViewModel @Inject constructor(
     }
 
     override fun onCleared() {
+        com.wxn.reader.presentation.bookReader.BookOpenPreWarmer.isReaderActive = false
         autoReadController.stop()
         // v2（仲裁方案 §3.2.4 + 审查 N10）：离开阅读页时自动阅读可能仍在运行（H-9 路径）。
         // viewModelScope 已取消 → updateScrollType（launch 于 viewModelScope）不可用，
@@ -2501,16 +2508,29 @@ class MainReadViewModel @Inject constructor(
             _enableTts.value = !pageController.currentPage()?.text.isNullOrEmpty()
             refreshInfoBarPage()
             if (isMdOrTxt && curChapter.totalWordCount <= 0L) {
-                val curBookId = _book.value?.id
+                val activeBook = _book.value
+                val curBookId = activeBook?.id
                 if (curBookId != null) {
-                    viewModelScope.launchIO {
-                        pageController.updateProgressFieldsUseCase(
-                            bookId = curBookId,
-                            lastOpened = System.currentTimeMillis(),
-                            scrollIndex = curChapterIndex,
-                            scrollOffset = curPageInChpaterIndex,
-                            progress = (newProgression * 100.0).toFloat(),
-                        )
+                    val rawProgress = (newProgression * 100.0).toFloat()
+                    val safeProgress = if (
+                        rawProgress <= 0f &&
+                        activeBook.progress > 0f &&
+                        (!pageController.hasFinishedInitialPosition || curChapterIndex > 0 || curPageInChpaterIndex > 0)
+                    ) {
+                        activeBook.progress
+                    } else {
+                        rawProgress
+                    }
+                    if (!(safeProgress <= 0f && activeBook.progress > 0f && !pageController.hasFinishedInitialPosition)) {
+                        viewModelScope.launchIO {
+                            pageController.updateProgressFieldsUseCase(
+                                bookId = curBookId,
+                                lastOpened = System.currentTimeMillis(),
+                                scrollIndex = curChapterIndex,
+                                scrollOffset = curPageInChpaterIndex,
+                                progress = safeProgress,
+                            )
+                        }
                     }
                 }
             }

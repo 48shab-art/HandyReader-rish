@@ -294,7 +294,20 @@ fun ContinuousScrollReaderView(viewModel: MainReadViewModel) {
         RenderResources.onPageBgChanged(readerPreferences.backgroundColor)
     }
 
-    val lazyListState = rememberLazyListState()
+    val initialScrollTarget = remember(mergedPages.isNotEmpty()) {
+        if (mergedPages.isNotEmpty()) {
+            ScrollInitialPositionPolicy.resolve(
+                mergedPages,
+                pageProvider.pageController.durChapterIndex,
+                pageProvider.pageController.durPageIndex,
+            )
+        } else {
+            -1
+        }
+    }
+    val lazyListState = rememberLazyListState(
+        initialFirstVisibleItemIndex = initialScrollTarget.coerceAtLeast(0),
+    )
     val coroutineScope = rememberCoroutineScope()
     val hapticFeedback = LocalHapticFeedback.current
     var isHandleDragging by remember { mutableStateOf(false) }
@@ -491,21 +504,6 @@ fun ContinuousScrollReaderView(viewModel: MainReadViewModel) {
                     isHandleDragging = isHandleDragging,
                 )
 
-                AnimatedVisibility(
-                    visible = showContinuousLoading,
-                    enter = fadeIn(animationSpec = tween(200)),
-                    exit = fadeOut(animationSpec = tween(200)),
-                    modifier = Modifier
-                        .align(Alignment.BottomCenter)
-                        .padding(bottom = loadingBarBottomOffset)
-                ) {
-                    LinearProgressIndicator(
-                        modifier = Modifier.fillMaxWidth(),
-                        color = MaterialTheme.colorScheme.primary,
-                        trackColor = androidx.compose.ui.graphics.Color.Transparent,
-                    )
-                }
-
                 // Translated / Bilingual overlay with native typography, [N-1, N, N+1] sliding window & real TtsPlayer audio
                 val translateState by viewModel.chapterTranslationState.collectAsStateWithLifecycle()
                 val activeCached = translateState.cachedTranslation
@@ -520,21 +518,30 @@ fun ContinuousScrollReaderView(viewModel: MainReadViewModel) {
                 }
             }
         } else {
-            Box(
+            var showSlowSkeleton by remember { mutableStateOf(false) }
+            LaunchedEffect(Unit) {
+                delay(420L)
+                showSlowSkeleton = true
+            }
+            val skeletonInkColor = remember(readerPreferences.textColor) {
+                val rawInk = readerPreferences.textColor.toComposeColor()
+                if (rawInk == Color.Unspecified || rawInk.alpha == 0f) Color.Unspecified else rawInk
+            }
+            AnimatedVisibility(
+                visible = showSlowSkeleton,
+                enter = fadeIn(animationSpec = tween(240)),
+                exit = fadeOut(animationSpec = tween(160)),
                 modifier = Modifier.fillMaxSize(),
-                contentAlignment = Alignment.Center
             ) {
-                Column(
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.Center
-                ) {
-                    ExpressiveLoadingIndicator()
-                    Spacer(modifier = Modifier.height(16.dp))
-                    Text(
-                        text = stringResource(com.wxn.reader.R.string.loading_chapters),
-                        style = MaterialTheme.typography.bodyMedium
-                    )
-                }
+                com.wxn.reader.presentation.sharedComponents.CalmBookPageSkeleton(
+                    backgroundColor = bgColor,
+                    contentColor = if (skeletonInkColor == Color.Unspecified) {
+                        MaterialTheme.colorScheme.onSurface
+                    } else {
+                        skeletonInkColor
+                    },
+                    modifier = Modifier.fillMaxSize(),
+                )
             }
         }
     }
@@ -647,7 +654,38 @@ fun ContinuousScrollContent(
     var currentVisiblePage by remember { mutableIntStateOf(-1) }
     //初始定位是否已解决（F3）：定位成功或超时放弃才置 true；未解决期间观察者/onDispose
     //禁止把列表可见位置写回 pageController（防把 item 0 反推的章节/页码持久化）
-    var initialPositionResolved by remember { mutableStateOf(false) }
+    var initialPositionResolved by remember {
+        mutableStateOf(
+            mergedPages.isNotEmpty() && ScrollInitialPositionPolicy.resolve(
+                mergedPages,
+                pageProvider.pageController.durChapterIndex,
+                pageProvider.pageController.durPageIndex,
+            ) >= 0
+        )
+    }
+
+    LaunchedEffect(initialPositionResolved) {
+        if (initialPositionResolved) {
+            pageProvider.pageController.hasFinishedInitialPosition = true
+        }
+    }
+
+    LaunchedEffect(book?.id, initialPositionResolved, mergedPages.isNotEmpty()) {
+        val activeBook = book
+        if (activeBook != null && initialPositionResolved && mergedPages.isNotEmpty()) {
+            androidx.compose.runtime.withFrameNanos { }
+            val chIdx = pageProvider.pageController.durChapterIndex
+            com.wxn.reader.data.source.local.PerfColorTelemetry.markBookFirstVisiblePaint(
+                bookId = activeBook.id,
+                title = activeBook.title,
+                fileType = activeBook.fileType,
+                warmHit = viewModel.wasLastOpenWarmHit,
+                chapterIndex = chIdx,
+                chapterName = viewModel.getChapterName(chIdx),
+                chaptersCount = pageProvider.pageController.chapterSize,
+            )
+        }
+    }
 
     val lastSaveReadTime = remember { AtomicLong(System.currentTimeMillis()) }
 

@@ -293,6 +293,28 @@ fun ReaderView(
         viewModel.checkAndShowReaderGuide()
     }
 
+    val curChapterIndexForPerf by viewModel.curChapterIndex.collectAsStateWithLifecycle()
+    val curChapterNameForPerf by viewModel.curChapterName.collectAsStateWithLifecycle()
+    val isPaginatedReadyForPerf = readerPreferences.scroll != 6 &&
+        uiState is BookReaderUiState.LOAD_SUCCESS &&
+        viewModel.pageController.curTextChapter != null
+    LaunchedEffect(book?.id, isPaginatedReadyForPerf) {
+        val activeBook = book
+        if (activeBook != null && isPaginatedReadyForPerf) {
+            androidx.compose.runtime.withFrameNanos { }
+            val chIdx = viewModel.pageController.durChapterIndex.coerceAtLeast(curChapterIndexForPerf)
+            com.wxn.reader.data.source.local.PerfColorTelemetry.markBookFirstVisiblePaint(
+                bookId = activeBook.id,
+                title = activeBook.title,
+                fileType = activeBook.fileType,
+                warmHit = viewModel.wasLastOpenWarmHit,
+                chapterIndex = chIdx,
+                chapterName = curChapterNameForPerf.ifBlank { viewModel.getChapterName(chIdx) },
+                chaptersCount = viewModel.pageController.chapterSize,
+            )
+        }
+    }
+
     fun navigateToHref(href: String) {
         try {
             val intent = Intent(Intent.ACTION_VIEW, Uri.parse(href))

@@ -57,6 +57,7 @@ import com.wxn.reader.data.dto.FileType.Companion.stringToFileType
 import com.wxn.reader.data.dto.ReadingStatus
 import com.wxn.reader.data.dto.ReadingStatus.Companion.intToReadStatus
 import com.wxn.reader.data.model.AppPreferences
+import com.wxn.reader.navigation.sharedBookCoverBounds
 import com.wxn.reader.presentation.home.HomeViewModel
 import com.wxn.reader.presentation.sharedComponents.BookCover
 import com.wxn.reader.presentation.sharedComponents.dialogs.ReadingDatesDialog
@@ -165,6 +166,7 @@ fun BookListCard(
                     modifier = Modifier
                         .height(100.dp)
                         .width(70.dp)
+                        .sharedBookCoverBounds(book.id)
                         .background(MaterialTheme.colorScheme.surfaceVariant)
                 ) {
                     BookCover(

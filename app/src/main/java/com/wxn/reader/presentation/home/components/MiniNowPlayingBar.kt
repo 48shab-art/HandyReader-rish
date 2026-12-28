@@ -145,6 +145,7 @@ import com.wxn.reader.ui.theme.SystemBarContrastEffect
 import com.wxn.reader.util.EditorialCoverGenerator
 import com.wxn.reader.util.tts.TtsChunkCache
 import com.wxn.reader.util.tts.TtsVoiceCatalog
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -459,10 +460,11 @@ fun MiniNowPlayingBar(
         if (abs(expandProgress.value - target) > 0.01f) {
             expandProgress.animateTo(
                 targetValue = target,
-                animationSpec = spring(
-                    dampingRatio = if (target == 0f) 0.76f else 0.86f,
-                    stiffness = Spring.StiffnessMediumLow,
-                ),
+                animationSpec = if (target == 0f) {
+                    spring(dampingRatio = 0.72f, stiffness = 720f)
+                } else {
+                    spring(dampingRatio = 0.80f, stiffness = 820f)
+                },
             )
         }
     }
@@ -483,8 +485,8 @@ fun MiniNowPlayingBar(
             expandProgress.animateTo(
                 targetValue = 0f,
                 animationSpec = spring(
-                    dampingRatio = 0.76f,
-                    stiffness = Spring.StiffnessMediumLow,
+                    dampingRatio = 0.72f,
+                    stiffness = 720f,
                 ),
             )
         }
@@ -497,8 +499,8 @@ fun MiniNowPlayingBar(
             expandProgress.animateTo(
                 targetValue = 1f,
                 animationSpec = spring(
-                    dampingRatio = 0.86f,
-                    stiffness = Spring.StiffnessMediumLow,
+                    dampingRatio = 0.80f,
+                    stiffness = 820f,
                 ),
             )
         }
@@ -674,8 +676,8 @@ fun MiniNowPlayingBar(
         val currentHeightDp = lerp(pillHeightDp, fullHeightDp, t)
         val currentCornerDp = lerp(32.dp, 0.dp, t)
 
-        val miniContentAlpha = (1f - t / 0.28f).coerceIn(0f, 1f)
-        val expandedContentAlpha = ((t - 0.14f) / 0.56f).coerceIn(0f, 1f)
+        val miniContentAlpha = (1f - ((t - 0.10f) / 0.14f)).coerceIn(0f, 1f)
+        val expandedContentAlpha = ((t - 0.18f) / 0.20f).coerceIn(0f, 1f)
 
         // Scrim smoothly darkens Home underneath during mid-morph
         if (t > 0.005f) {
@@ -767,13 +769,21 @@ fun MiniNowPlayingBar(
             } else {
                 // Single morphing container: Pill (t=0) <-> Full-Bleed Edge-to-Edge Player (t=1)
                 val dismissThresholdPx = (miniBarWidthPx * 0.35f).coerceAtLeast(with(density) { 100.dp.toPx() })
-                val breakawayPx = with(density) { 56.dp.toPx() }
-                val tensionFrac = (t / 0.09f).coerceIn(0f, 1f)
-                val liftScale = if (t <= 0.14f) (1f + tensionFrac * 0.022f) * detentPop.value else detentPop.value
+                val breakawayPx = with(density) { 36.dp.toPx() }
+                val tensionFrac = (t / 0.10f).coerceIn(0f, 1f)
+                val liftScale = if (t <= 0.14f) (1f + tensionFrac * 0.025f) * detentPop.value else detentPop.value
+                val liftOffsetPx = with(density) {
+                    val liftDp = if (t <= 0.10f) {
+                        -18.dp * tensionFrac
+                    } else {
+                        -18.dp * (1f - ((t - 0.10f) / 0.14f).coerceIn(0f, 1f))
+                    }
+                    liftDp.toPx()
+                }
                 val dynamicShadowDp = when {
                     isAmoled -> 0.dp
-                    t <= 0.09f -> lerp(6.dp, 12.dp, tensionFrac)
-                    else -> lerp(12.dp, 0.dp, ((t - 0.09f) / 0.91f).coerceIn(0f, 1f))
+                    t <= 0.10f -> lerp(6.dp, 12.dp, tensionFrac)
+                    else -> lerp(12.dp, 0.dp, ((t - 0.10f) / 0.90f).coerceIn(0f, 1f))
                 }
                 Surface(
                     shape = RoundedCornerShape(currentCornerDp),
@@ -787,6 +797,7 @@ fun MiniNowPlayingBar(
                         .graphicsLayer {
                             scaleX = liftScale
                             scaleY = liftScale
+                            translationY = liftOffsetPx
                             if (t < 0.05f) {
                                 translationX = swipeX.value
                                 alpha = (1f - (abs(swipeX.value) / (dismissThresholdPx * 1.45f))).coerceIn(0.18f, 1f)
@@ -839,11 +850,11 @@ fun MiniNowPlayingBar(
                                         if (abs(totalDx) > touchSlop && abs(totalDx) > abs(totalDy)) {
                                             lockedAxis = 1
                                             isActivelyDragging = true
-                                            scope.launch { swipeX.stop() }
+                                            scope.launch(start = CoroutineStart.UNDISPATCHED) { swipeX.stop() }
                                         } else if (abs(totalDy) > touchSlop && totalDy < 0f && abs(totalDy) >= abs(totalDx)) {
                                             lockedAxis = 2
                                             isActivelyDragging = true
-                                            scope.launch { expandProgress.stop() }
+                                            scope.launch(start = CoroutineStart.UNDISPATCHED) { expandProgress.stop() }
                                         }
                                     }
 
@@ -862,7 +873,7 @@ fun MiniNowPlayingBar(
                                             hasCrossedDismiss = crossedNow
                                             hostView.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
                                         }
-                                        scope.launch { swipeX.snapTo(mappedX) }
+                                        scope.launch(start = CoroutineStart.UNDISPATCHED) { swipeX.snapTo(mappedX) }
                                     } else if (lockedAxis == 2) {
                                         change.consume()
                                         rawUpPx = (rawUpPx - delta.y).coerceAtLeast(0f)
@@ -870,7 +881,7 @@ fun MiniNowPlayingBar(
                                         if (detachedNow && !hasDetached) {
                                             hasDetached = true
                                             hostView.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
-                                            scope.launch {
+                                            scope.launch(start = CoroutineStart.UNDISPATCHED) {
                                                 detentPop.snapTo(1.036f)
                                                 detentPop.animateTo(
                                                     1f,
@@ -886,15 +897,15 @@ fun MiniNowPlayingBar(
                                         }
 
                                         val nextProgress = if (rawUpPx <= breakawayPx) {
-                                            // Phase 1: tethered damped rubber-band tension (0f -> 0.09f)
+                                            // Phase 1: solid tethered upward lift (0f -> 0.10f)
                                             val damped = (rawUpPx / breakawayPx).coerceIn(0f, 1f)
-                                            damped * 0.09f
+                                            damped * 0.10f
                                         } else {
                                             // Phase 3: free 1:1 flight BOTH up and down seamlessly
-                                            (0.09f + ((rawUpPx - breakawayPx) / (fullHeightPx * 0.62f)) * 0.91f)
-                                                .coerceIn(0.09f, 1f)
+                                            (0.10f + ((rawUpPx - breakawayPx) / (fullHeightPx * 0.62f)) * 0.90f)
+                                                .coerceIn(0.10f, 1f)
                                         }
-                                        scope.launch { expandProgress.snapTo(nextProgress) }
+                                        scope.launch(start = CoroutineStart.UNDISPATCHED) { expandProgress.snapTo(nextProgress) }
                                     }
                                 }
 
@@ -1068,7 +1079,7 @@ fun MiniNowPlayingBar(
                                         isActivelyDragging = true
                                         val next = (expandProgress.value - dragAmount / (fullHeightPx * 0.62f))
                                             .coerceIn(0f, 1f)
-                                        scope.launch { expandProgress.snapTo(next) }
+                                        scope.launch(start = CoroutineStart.UNDISPATCHED) { expandProgress.snapTo(next) }
                                     },
                                     onDragDownFinished = { velocityY ->
                                         if (expandProgress.value <= 0.78f || velocityY > 650f) collapseToMiniBar()
@@ -1199,6 +1210,9 @@ private fun ExpandedNowPlayingFloatingSheet(
                 totalDx += delta.x
                 totalDy += delta.y
                 if (!lockedVertical) {
+                    if (change.isConsumed) {
+                        return@awaitEachGesture
+                    }
                     if (abs(totalDy) > touchSlop && totalDy > 0f && abs(totalDy) >= abs(totalDx)) {
                         lockedVertical = true
                     } else if (abs(totalDx) > touchSlop && abs(totalDx) > abs(totalDy)) {
@@ -1237,6 +1251,7 @@ private fun ExpandedNowPlayingFloatingSheet(
     Box(
         modifier = modifier
             .fillMaxSize()
+            .then(if (mode == NowPlayingSheetMode.COVER) swipeDownModifier else Modifier)
             .statusBarsPadding()
             .navigationBarsPadding(),
     ) {

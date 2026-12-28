@@ -657,11 +657,11 @@ fun HomeScreen(
                         enter = fadeIn() + slideInVertically(initialOffsetY = { it }),
                         exit = fadeOut() + slideOutVertically(targetOffsetY = { it }),
                     ) {
-                        val navSep = ((outerExpandProgress - 0.08f) / 0.30f).coerceIn(0f, 1f)
+                        val navSep = ((outerExpandProgress - 0.08f) / 0.20f).coerceIn(0f, 1f)
                         FloatingPillNavigationBar(
                             selectedTabRow = selectedTabRow,
                             modifier = Modifier.graphicsLayer {
-                                translationY = navSep * 16.dp.toPx()
+                                translationY = navSep * 20.dp.toPx()
                                 val s = 1f - navSep * 0.04f
                                 scaleX = s
                                 scaleY = s

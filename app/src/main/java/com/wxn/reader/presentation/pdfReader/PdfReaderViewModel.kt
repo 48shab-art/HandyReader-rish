@@ -297,6 +297,15 @@ class PdfReaderViewModel @Inject constructor(
     private val initElapsedMs = SystemClock.elapsedRealtime()
     val openedAtElapsedMs: Long get() = initElapsedMs
 
+    @Volatile
+    private var hasResolvedInitialPage: Boolean = false
+
+    @Volatile
+    var wasInitialPageWarmHit: Boolean = false
+
+    @Volatile
+    private var initialPagesStarted: Boolean = false
+
     private val ttsUiPrefs by lazy {
         context.applicationContext.getSharedPreferences("tts_player_ui_prefs", Context.MODE_PRIVATE)
     }
@@ -513,6 +522,8 @@ class PdfReaderViewModel @Inject constructor(
         viewModelScope.launch {
             _isLoading.value = true
             if (pdfId != null && pdfUri != null) {
+                com.wxn.reader.presentation.bookReader.BookOpenPreWarmer.isReaderActive = true
+                com.wxn.reader.data.source.local.PerfColorTelemetry.markReaderInit(pdfId)
                 _pdfId.value = pdfId
                 _displayMode.value = BookTranslationManager.getSavedBookDisplayMode(context, pdfId)
                 contentUri = Uri.parse(pdfUri)
@@ -599,12 +610,36 @@ class PdfReaderViewModel @Inject constructor(
             val savedPage = (savedProgress.toIntOrNull() ?: 0).coerceIn(0, (total - 1).coerceAtLeast(0))
             _initialPage.value = savedPage
             _currentPage.value = savedPage
+            hasResolvedInitialPage = true
+
+            val cachedBitmap = PdfInitialPageCache.get(_pdfId.value, savedPage)
+            val initialSlots = MutableList<Bitmap?>(total) { null }
+            if (cachedBitmap != null) {
+                initialSlots[savedPage] = cachedBitmap
+                wasInitialPageWarmHit = true
+            } else {
+                wasInitialPageWarmHit = false
+            }
+            _pdfPages.value = initialSlots
+
+            val activeBook = _book.value
+            com.wxn.reader.data.source.local.PerfColorTelemetry.markBookLoaded(
+                bookId = _pdfId.value,
+                title = activeBook?.title.orEmpty(),
+                fileType = "PDF",
+                warmHit = wasInitialPageWarmHit,
+                loadMs = SystemClock.elapsedRealtime() - initElapsedMs,
+                chapterIndex = savedPage + 1,
+                chapterName = "p${savedPage + 1}",
+                chaptersCount = total,
+            )
 
             _isLoading.value = false
+            loadInitialPages()
             if (BuildConfig.DEBUG) {
                 android.util.Log.d(
                     "StartupPerf",
-                    "PDF metadata ready in ${SystemClock.elapsedRealtime() - initElapsedMs}ms (pages=$total)",
+                    "PDF metadata ready in ${SystemClock.elapsedRealtime() - initElapsedMs}ms (pages=$total, warm=$wasInitialPageWarmHit)",
                 )
             }
 
@@ -2373,6 +2408,8 @@ class PdfReaderViewModel @Inject constructor(
     }
 
     fun loadInitialPages() {
+        if (initialPagesStarted) return
+        initialPagesStarted = true
         viewModelScope.launch {
             updateReadingTime()
             onCurrentPageChanged(_initialPage.value)
@@ -2390,6 +2427,7 @@ class PdfReaderViewModel @Inject constructor(
         pageRenderJobs[index] = viewModelScope.launch {
             try {
                 val metrics = context.resources.displayMetrics
+                val bid = _book.value?.id ?: _pdfId.value
                 // 1. Fast lower-res preview pass so pages appear almost instantaneously
                 val preview = pdfBitmapConverter.pdfToBitmap(
                     uri,
@@ -2402,6 +2440,9 @@ class PdfReaderViewModel @Inject constructor(
                 if (index < previewUpdated.size && previewUpdated[index] == null) {
                     previewUpdated[index] = preview
                     _pdfPages.value = previewUpdated
+                }
+                if (index == _initialPage.value && bid > 0L) {
+                    PdfInitialPageCache.put(bid, index, preview)
                 }
 
                 // 2. Sharpen to full 2x display resolution if page is still in the active cache window
@@ -2416,6 +2457,9 @@ class PdfReaderViewModel @Inject constructor(
                 if (index < sharpUpdated.size) {
                     sharpUpdated[index] = sharp
                     _pdfPages.value = sharpUpdated
+                }
+                if (index == _initialPage.value && bid > 0L) {
+                    PdfInitialPageCache.put(bid, index, sharp)
                 }
             } catch (ce: kotlinx.coroutines.CancellationException) {
                 throw ce
@@ -2466,18 +2510,24 @@ class PdfReaderViewModel @Inject constructor(
     }
 
     fun saveReadingProgress(currentPage: Int) {
+        if (!hasResolvedInitialPage || _pageCount.value <= 0) return
         viewModelScope.launch {
             _book.value?.let { book ->
                 val currentTime = System.currentTimeMillis()
                 lastSaveTime = currentTime
 
-                val newProgression = when {
+                val rawProgression = when {
                     _pageCount.value == 1 -> 100f
                     _pageCount.value > 1 -> {
                         val denom = (_pageCount.value - 1).coerceAtLeast(1)
                         ((currentPage.toFloat() / denom.toFloat()) * 100f).coerceIn(0f, 100f)
                     }
                     else -> 0f
+                }
+                val newProgression = if (rawProgression <= 0f && book.progress > 0f && currentPage > 0) {
+                    book.progress
+                } else {
+                    rawProgression
                 }
 
                 val newReadingStatus = if (newProgression >= 98f) {
@@ -2560,6 +2610,7 @@ class PdfReaderViewModel @Inject constructor(
     }
 
     override fun onCleared() {
+        com.wxn.reader.presentation.bookReader.BookOpenPreWarmer.isReaderActive = false
         super.onCleared()
         pageRenderJobs.values.forEach { it.cancel() }
         pageRenderJobs.clear()

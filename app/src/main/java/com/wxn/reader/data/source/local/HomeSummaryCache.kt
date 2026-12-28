@@ -100,9 +100,33 @@ object HomeSummaryCache {
 
     fun recordBookOpenedImmediate(context: Context, openedBook: Book) {
         val now = System.currentTimeMillis()
-        val updated = openedBook.copy(lastOpened = now)
         val current = read(context)
         val prevHero = current.hero
+        val knownSameBook = when {
+            prevHero?.id == openedBook.id -> prevHero
+            else -> current.recent.firstOrNull { it.id == openedBook.id }
+        }
+        val safeProgress = if (knownSameBook != null && knownSameBook.progress > openedBook.progress) {
+            knownSameBook.progress
+        } else {
+            openedBook.progress
+        }
+        val safeScrollIndex = if (knownSameBook != null && openedBook.progress <= 0f && knownSameBook.progress > 0f) {
+            maxOf(openedBook.scrollIndex, knownSameBook.scrollIndex)
+        } else {
+            openedBook.scrollIndex
+        }
+        val safeScrollOffset = if (knownSameBook != null && openedBook.progress <= 0f && knownSameBook.progress > 0f) {
+            if (safeScrollIndex == knownSameBook.scrollIndex) knownSameBook.scrollOffset else openedBook.scrollOffset
+        } else {
+            openedBook.scrollOffset
+        }
+        val updated = openedBook.copy(
+            lastOpened = now,
+            progress = safeProgress,
+            scrollIndex = safeScrollIndex,
+            scrollOffset = safeScrollOffset,
+        )
         val updatedRecent = buildList {
             if (prevHero != null && prevHero.id != updated.id) {
                 add(prevHero)

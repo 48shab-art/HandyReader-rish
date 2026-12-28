@@ -15,7 +15,7 @@ object BookOpenMemoryCache {
         val book: Book,
         val chapters: List<BookChapter>,
         val activeChapterIndex: Int,
-        val activeTextChapter: TextChapter,
+        val activeTextChapter: TextChapter?,
         val styleVersion: Int,
         val layoutWidth: Int,
         val layoutHeight: Int,
@@ -42,7 +42,7 @@ object BookOpenMemoryCache {
                 return null
             }
         }
-        if (entry.chapters.isEmpty() || entry.activeTextChapter.pages.isEmpty()) {
+        if (entry.chapters.isEmpty()) {
             return null
         }
         return entry
@@ -53,19 +53,24 @@ object BookOpenMemoryCache {
         book: Book,
         chapters: List<BookChapter>,
         activeChapterIndex: Int,
-        activeTextChapter: TextChapter,
+        activeTextChapter: TextChapter?,
         styleVersion: Int,
         layoutWidth: Int,
         layoutHeight: Int,
     ) {
-        if (book.id <= 0L || chapters.isEmpty() || activeTextChapter.pages.isEmpty()) return
+        if (book.id <= 0L || chapters.isEmpty()) return
+        val existing = cache.get(book.id)
+        val resolvedChapter = activeTextChapter?.takeIf { it.pages.isNotEmpty() }
+            ?: existing?.activeTextChapter?.takeIf {
+                it.pages.isNotEmpty() && existing.activeChapterIndex == activeChapterIndex
+            }
         cache.put(
             book.id,
             WarmBookEntry(
                 book = book,
                 chapters = chapters.toList(),
                 activeChapterIndex = activeChapterIndex,
-                activeTextChapter = activeTextChapter,
+                activeTextChapter = resolvedChapter,
                 styleVersion = styleVersion,
                 layoutWidth = layoutWidth,
                 layoutHeight = layoutHeight,
@@ -84,8 +89,12 @@ object BookOpenMemoryCache {
         layoutWidth: Int,
         layoutHeight: Int,
     ) {
-        if (bookId <= 0L || activeTextChapter == null || activeTextChapter.pages.isEmpty()) return
+        if (bookId <= 0L) return
         val existing = cache.get(bookId) ?: return
+        val resolvedChapter = activeTextChapter?.takeIf { it.pages.isNotEmpty() }
+            ?: existing.activeTextChapter?.takeIf {
+                it.pages.isNotEmpty() && existing.activeChapterIndex == chapterIndex
+            }
         cache.put(
             bookId,
             existing.copy(
@@ -95,7 +104,7 @@ object BookOpenMemoryCache {
                     progress = progress,
                 ),
                 activeChapterIndex = chapterIndex,
-                activeTextChapter = activeTextChapter,
+                activeTextChapter = resolvedChapter,
                 styleVersion = styleVersion,
                 layoutWidth = layoutWidth,
                 layoutHeight = layoutHeight,

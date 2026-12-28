@@ -263,7 +263,7 @@ fun PdfReaderScreen(
     var isDrawerOpen by remember { mutableStateOf(false) }
     var showReaderSettingsCard by remember { mutableStateOf(false) }
     var showStyleCard by remember { mutableStateOf(false) }
-    var hasRenderedInitialPage by remember(book?.id) { mutableStateOf(false) }
+    var hasRenderedInitialPage by remember(book?.id) { mutableStateOf(pdfPages.any { it != null }) }
 
     LaunchedEffect(pdfPages) {
         if (!hasRenderedInitialPage && pdfPages.any { it != null }) {
@@ -277,21 +277,26 @@ fun PdfReaderScreen(
         }
     }
 
+    val isPdfVisibleForPerf = !isLoading && (hasRenderedInitialPage || isReadingTextMode)
+    LaunchedEffect(book?.id, isPdfVisibleForPerf) {
+        val activeBook = book
+        if (activeBook != null && isPdfVisibleForPerf) {
+            androidx.compose.runtime.withFrameNanos { }
+            com.wxn.reader.data.source.local.PerfColorTelemetry.markBookFirstVisiblePaint(
+                bookId = activeBook.id,
+                title = activeBook.title,
+                fileType = "PDF",
+                warmHit = viewModel.wasInitialPageWarmHit,
+                chapterIndex = currentPage + 1,
+                chapterName = "p${currentPage + 1}",
+                chaptersCount = pageCount,
+            )
+        }
+    }
+
     var scale by remember { mutableFloatStateOf(1f) }
     var offsetX by remember { mutableFloatStateOf(0f) }
     var offsetY by remember { mutableFloatStateOf(0f) }
-
-    val isInitialReady = !isLoading && (hasRenderedInitialPage || errorMessage != null || isReadingTextMode)
-    val coverAlpha by animateFloatAsState(
-        targetValue = if (isInitialReady) 0f else 1f,
-        animationSpec = tween(durationMillis = 180),
-        label = "pdfCoverFade",
-    )
-    val readerAlpha by animateFloatAsState(
-        targetValue = if (isInitialReady) 1f else 0f,
-        animationSpec = tween(durationMillis = 180),
-        label = "pdfReaderFade",
-    )
 
     val notificationPermissionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestPermission()
@@ -388,13 +393,13 @@ fun PdfReaderScreen(
         }
     }
 
-    LaunchedEffect(Unit) {
-        viewModel.loadInitialPages()
-    }
-
+    val latestLoadingForPerf by androidx.compose.runtime.rememberUpdatedState(isLoading)
     DisposableEffect(Unit) {
+        com.wxn.reader.presentation.bookReader.BookOpenPreWarmer.isReaderActive = true
         FullScreenManager.registerReadPage()
         onDispose {
+            com.wxn.reader.presentation.bookReader.BookOpenPreWarmer.isReaderActive = false
+            com.wxn.reader.data.source.local.PerfColorTelemetry.markReaderClosed(latestLoadingForPerf)
             FullScreenManager.unregisterReadPage()
             (context as? Activity)?.window?.let { window ->
                 val controller = WindowCompat.getInsetsController(window, window.decorView)
@@ -506,34 +511,9 @@ fun PdfReaderScreen(
                     .sharedBookCoverBounds(book?.id ?: -1L)
                     .background(pageBackdropColor),
             ) {
-                // Cover intro
-                if (coverAlpha > 0.01f) {
-                    Box(
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .background(pageBackdropColor)
-                            .alpha(coverAlpha),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        BookCover(
-                            coverImage = book?.coverImage,
-                            title = displayTitle,
-                            author = book?.author ?: "",
-                            isAudiobook = false,
-                            modifier = Modifier
-                                .fillMaxSize(0.7f)
-                                .padding(16.dp),
-                            shape = RoundedCornerShape(0.dp),
-                            contentScale = ContentScale.Fit,
-                        )
-                    }
-                }
-
                 // Main Reader Content
                 Box(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .alpha(readerAlpha),
+                    modifier = Modifier.fillMaxSize(),
                 ) {
                     val showSingleCenteredLoader = isLoading || (
                         !isReadingTextMode &&
@@ -900,8 +880,26 @@ fun PdfReaderScreen(
                         }
                     }
 
-                    if (showSingleCenteredLoader) {
-                        ExpressiveLoadingIndicator(modifier = Modifier.align(Alignment.Center))
+                    var showSlowPdfSkeleton by remember { mutableStateOf(false) }
+                    LaunchedEffect(showSingleCenteredLoader) {
+                        if (showSingleCenteredLoader) {
+                            delay(420L)
+                            showSlowPdfSkeleton = true
+                        } else {
+                            showSlowPdfSkeleton = false
+                        }
+                    }
+                    AnimatedVisibility(
+                        visible = showSingleCenteredLoader && showSlowPdfSkeleton,
+                        enter = fadeIn(animationSpec = tween(240)),
+                        exit = fadeOut(animationSpec = tween(160)),
+                        modifier = Modifier.fillMaxSize(),
+                    ) {
+                        com.wxn.reader.presentation.sharedComponents.CalmBookPageSkeleton(
+                            backgroundColor = pageBackdropColor,
+                            contentColor = readingTextColor,
+                            modifier = Modifier.fillMaxSize(),
+                        )
                     }
                 }
 

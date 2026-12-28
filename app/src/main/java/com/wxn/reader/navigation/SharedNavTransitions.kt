@@ -36,8 +36,8 @@ val LocalAnimatedContentScope = compositionLocalOf<AnimatedContentScope?> { null
 @OptIn(ExperimentalSharedTransitionApi::class)
 private val BookCoverBoundsTransform = BoundsTransform { _, _ ->
     spring(
-        dampingRatio = 0.86f,
-        stiffness = Spring.StiffnessMediumLow,
+        dampingRatio = 0.88f,
+        stiffness = 620f,
     )
 }
 
@@ -60,7 +60,7 @@ fun Modifier.sharedBookCoverBounds(bookId: Long): Modifier = composed {
             sharedContentState = rememberSharedContentState(key = "book_cover_$bookId"),
             animatedVisibilityScope = animScope,
             boundsTransform = BookCoverBoundsTransform,
-            resizeMode = SharedTransitionScope.ResizeMode.scaleToBounds(),
+            resizeMode = SharedTransitionScope.ResizeMode.RemeasureToBounds,
             clipInOverlayDuringTransition = OverlayClip(RoundedCornerShape(16.dp)),
         )
     }

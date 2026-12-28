@@ -23,7 +23,7 @@ import java.util.Locale
 
 object PerfColorTelemetry {
     private val lock = Any()
-    private const val MAX_EVENTS = 80
+    private const val MAX_EVENTS = 600
     private val events = ArrayDeque<String>(MAX_EVENTS)
 
     private var coldStartMs: Long = 0L
@@ -51,6 +51,9 @@ object PerfColorTelemetry {
     private var activeLoadedMs: Long = 0L
     private var activeLoadedChapter: Int = -1
     private var activeLoadedChapterName: String = ""
+    private var activeWarmHit: Boolean = false
+    private var activeChaptersCount: Int = 0
+    private var activeFirstPaintLogged: Boolean = false
     private var lastManualJumpMs: Long = 0L
     private var activeOpenFinished: Boolean = true
 
@@ -145,6 +148,9 @@ object PerfColorTelemetry {
             activeLoadedMs = 0L
             activeLoadedChapter = -1
             activeLoadedChapterName = ""
+            activeWarmHit = false
+            activeChaptersCount = 0
+            activeFirstPaintLogged = false
             activeOpenFinished = false
         }
     }
@@ -159,6 +165,12 @@ object PerfColorTelemetry {
                 activeBookFormat = "UNKNOWN"
                 activeBookSource = "Direct"
                 activeTapMs = now
+                activeLoadedMs = 0L
+                activeLoadedChapter = -1
+                activeLoadedChapterName = ""
+                activeWarmHit = false
+                activeChaptersCount = 0
+                activeFirstPaintLogged = false
                 activeOpenFinished = false
             }
             activeInitMs = now
@@ -180,7 +192,6 @@ object PerfColorTelemetry {
         synchronized(lock) {
             val safeTitle = title.ifBlank { activeBookTitle.ifBlank { "Book#$bookId" } }.take(40)
             val safeFmt = fileType.uppercase(Locale.US).ifBlank { activeBookFormat.ifBlank { "UNKNOWN" } }
-            val navAnimMs = if (activeTapMs > 0L && activeInitMs >= activeTapMs) activeInitMs - activeTapMs else -1L
             val parseMs = when {
                 loadMs >= 0L -> loadMs
                 activeInitMs > 0L -> (now - activeInitMs).coerceAtLeast(0L)
@@ -192,23 +203,83 @@ object PerfColorTelemetry {
             } else {
                 parseMs
             }
-            val cacheTag = if (warmHit) "WARM_HIT" else "COLD_MISS"
-            val navPart = if (navAnimMs >= 0L) "nav_init=${navAnimMs}ms, " else ""
-            val srcPart = activeBookSource.ifBlank { "Direct" }
-            val chClean = chapterName.take(28)
-            addEventLocked(
-                "BOOK_OPEN [$cacheTag] \"$safeTitle\" ($safeFmt, $chaptersCount ch, from=$srcPart) | " +
-                    "total=${totalMs}ms (${navPart}parse_load=${parseMs}ms) | ch=$chapterIndex \"$chClean\""
-            )
             activeBookId = bookId
             activeBookTitle = safeTitle
             activeBookFormat = safeFmt
             activeLoadedMs = now
             activeLoadedChapter = chapterIndex
-            activeLoadedChapterName = chClean
-            activeOpenFinished = true
+            activeLoadedChapterName = chapterName.take(28)
+            activeWarmHit = warmHit
+            activeChaptersCount = chaptersCount
+            // Do NOT mark activeOpenFinished or update UiLabPreferences.bookOpenMs yet —
+            // wait for markBookFirstVisiblePaint(...) when readable content is actually rendered.
             return totalMs
         }
+    }
+
+    fun markBookFirstVisiblePaint(
+        bookId: Long,
+        title: String,
+        fileType: String,
+        warmHit: Boolean,
+        chapterIndex: Int,
+        chapterName: String,
+        chaptersCount: Int,
+    ): Long {
+        if (!BuildConfig.ENABLE_UI_LAB) return 0L
+        val now = SystemClock.elapsedRealtime()
+        val totalVisibleMs: Long = synchronized(lock) {
+            if (activeFirstPaintLogged && activeBookId == bookId && activeOpenFinished) {
+                return 0L
+            }
+            val safeTitle = title.ifBlank { activeBookTitle.ifBlank { "Book#$bookId" } }.take(40)
+            val safeFmt = fileType.uppercase(Locale.US).ifBlank { activeBookFormat.ifBlank { "UNKNOWN" } }
+            val navInitMs = if (activeTapMs > 0L && activeInitMs >= activeTapMs) {
+                activeInitMs - activeTapMs
+            } else {
+                0L
+            }
+            val parseLoadMs = if (activeLoadedMs > 0L) {
+                val base = if (activeInitMs >= activeTapMs && activeInitMs > 0L) activeInitMs else activeTapMs
+                if (base > 0L && activeLoadedMs >= base) activeLoadedMs - base else 0L
+            } else {
+                0L
+            }
+            val firstPaintMs = if (activeLoadedMs > 0L && now >= activeLoadedMs) {
+                now - activeLoadedMs
+            } else {
+                0L
+            }
+            val totalMs = if (activeTapMs > 0L && (now - activeTapMs) in 0L..120_000L) {
+                now - activeTapMs
+            } else {
+                navInitMs + parseLoadMs + firstPaintMs
+            }
+            val resolvedWarm = warmHit || activeWarmHit
+            val cacheTag = if (resolvedWarm) "WARM_HIT" else "COLD_MISS"
+            val resolvedCount = if (chaptersCount > 0) chaptersCount else activeChaptersCount
+            val unit = if (safeFmt == "PDF") "pg" else "ch"
+            val srcPart = activeBookSource.ifBlank { "Direct" }
+            val chClean = chapterName.ifBlank { activeLoadedChapterName }.take(28)
+            addEventLocked(
+                "BOOK_OPEN [$cacheTag] \"$safeTitle\" ($safeFmt, $resolvedCount $unit, from=$srcPart) | " +
+                    "visible=${totalMs}ms (nav_init=${navInitMs}ms, parse_load=${parseLoadMs}ms, first_paint=${firstPaintMs}ms) | " +
+                    "ch=$chapterIndex \"$chClean\""
+            )
+            activeBookId = bookId
+            activeBookTitle = safeTitle
+            activeBookFormat = safeFmt
+            if (activeLoadedMs <= 0L) activeLoadedMs = now
+            activeLoadedChapter = chapterIndex
+            activeLoadedChapterName = chClean
+            activeWarmHit = resolvedWarm
+            activeChaptersCount = resolvedCount
+            activeFirstPaintLogged = true
+            activeOpenFinished = true
+            totalMs
+        }
+        UiLabPreferences.recordBookOpenMs(totalVisibleMs)
+        return totalVisibleMs
     }
 
     fun markManualChapterJump() {

@@ -40,6 +40,7 @@ class HomeOverviewViewModel @Inject constructor(
     private val getHeroBookUseCase: GetHeroBookUseCase,
     private val getRecentBooksUseCase: GetRecentBooksUseCase,
     private val getHomeHeatmapUseCase: GetHomeHeatmapUseCase,
+    private val bookOpenPreWarmer: com.wxn.reader.presentation.bookReader.BookOpenPreWarmer,
 ) : ViewModel() {
 
     private val cachedSnapshot = HomeSummaryCache.read(application)
@@ -63,6 +64,9 @@ class HomeOverviewViewModel @Inject constructor(
 
     @Volatile
     private var recentLoaded = false
+
+    @Volatile
+    private var lastPreWarmedHeroId: Long = -1L
 
     init {
         if (_isInitialLoading.value) {
@@ -126,17 +130,28 @@ class HomeOverviewViewModel @Inject constructor(
         when {
             liveHero == null -> dbHero
             dbHero == null -> liveHero
-            liveHero.id == dbHero.id -> {
-                if ((dbHero.lastOpened ?: 0L) >= (liveHero.lastOpened ?: 0L) || dbHero.progress > liveHero.progress) {
-                    dbHero
-                } else {
-                    liveHero.copy(progress = maxOf(liveHero.progress, dbHero.progress))
-                }
-            }
+            // Always prefer fresh Room DB book when IDs match so stale snapshot never resets progress/status
+            liveHero.id == dbHero.id -> dbHero
             (liveHero.lastOpened ?: 0L) > (dbHero.lastOpened ?: 0L) -> liveHero
             else -> dbHero
         }
     }.stateIn(viewModelScope, SharingStarted.Eagerly, initialHero)
+
+    init {
+        viewModelScope.launch {
+            heroBook
+                .distinctUntilChanged { old, new -> old?.id == new?.id }
+                .collect { hero ->
+                    if (hero != null && hero.id > 0L && hero.id != lastPreWarmedHeroId) {
+                        delay(700L)
+                        if (heroBook.value?.id == hero.id && !com.wxn.reader.presentation.bookReader.BookOpenPreWarmer.isReaderActive) {
+                            lastPreWarmedHeroId = hero.id
+                            bookOpenPreWarmer.preWarm(hero, isHeroBackground = true)
+                        }
+                    }
+                }
+        }
+    }
 
     val recentBooks: StateFlow<List<Book>> = combine(
         dbRecentBooks,

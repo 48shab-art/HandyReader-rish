@@ -1,5 +1,6 @@
 package com.wxn.reader.navigation
 
+import androidx.compose.animation.EnterTransition
 import androidx.compose.animation.ExitTransition
 import androidx.compose.animation.ExperimentalSharedTransitionApi
 import androidx.compose.animation.SharedTransitionLayout
@@ -61,8 +62,8 @@ fun SetupNavGraph(startDestination: String) {
                 composable(
                     route = Screens.HomeScreen.route,
                     enterTransition = { fadeIn(animationSpec = tween(M3Motion.Duration.LONG, easing = M3Motion.EmphasizedDecelerate)) },
-                    exitTransition = { fadeOut(animationSpec = tween(M3Motion.Duration.SHORT)) },
-                    popEnterTransition = { fadeIn(animationSpec = tween(200)) },
+                    exitTransition = { ExitTransition.None },
+                    popEnterTransition = { EnterTransition.None },
                 ) {
                     CompositionLocalProvider(LocalAnimatedContentScope provides this) {
                         HomeScreen()
@@ -70,13 +71,13 @@ fun SetupNavGraph(startDestination: String) {
                 }
                 composable(
                     route = Screens.MainReaderScreen.route + "/{bookId}/{bookUri}/{coverImage}/{title}/{author}",
-                    enterTransition = { fadeIn(animationSpec = tween(260)) },
+                    enterTransition = { fadeIn(animationSpec = tween(durationMillis = 90)) },
                     exitTransition = { fadeOut(animationSpec = tween(180)) },
                     popExitTransition = {
                         scaleOut(
-                            targetScale = 0.88f,
-                            animationSpec = tween(240),
-                        ) + fadeOut(animationSpec = tween(220))
+                            targetScale = 0.86f,
+                            animationSpec = tween(320),
+                        ) + fadeOut(animationSpec = tween(durationMillis = 100, delayMillis = 200))
                     },
                 ) {
                     CompositionLocalProvider(LocalAnimatedContentScope provides this) {
@@ -85,13 +86,13 @@ fun SetupNavGraph(startDestination: String) {
                 }
         composable(
             route = Screens.PdfReaderScreen.route + "/{bookId}/{bookUri}",
-            enterTransition = { fadeIn(animationSpec = tween(260)) },
+            enterTransition = { fadeIn(animationSpec = tween(durationMillis = 90)) },
             exitTransition = { fadeOut(animationSpec = tween(180)) },
             popExitTransition = {
                 scaleOut(
-                    targetScale = 0.88f,
-                    animationSpec = tween(240),
-                ) + fadeOut(animationSpec = tween(220))
+                    targetScale = 0.86f,
+                    animationSpec = tween(320),
+                ) + fadeOut(animationSpec = tween(durationMillis = 100, delayMillis = 200))
             },
         ) {
             CompositionLocalProvider(LocalAnimatedContentScope provides this) {
