@@ -95,7 +95,7 @@ object UiLabPreferences {
     }
 
     fun recordColdStartMs(ms: Long) {
-        if (BuildConfig.ENABLE_UI_LAB && ms > 0L && _coldStartMs.value == 0L) {
+        if (BuildConfig.ENABLE_UI_LAB && ms in 1L..30_000L && _coldStartMs.value == 0L) {
             _coldStartMs.value = ms
             PerfColorTelemetry.recordColdStart(ms)
         }

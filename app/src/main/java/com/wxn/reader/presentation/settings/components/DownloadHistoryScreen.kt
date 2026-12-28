@@ -1,9 +1,10 @@
 package com.wxn.reader.presentation.settings.components
 
-
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.asPaddingValues
@@ -14,19 +15,19 @@ import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.ArrowBack
-import androidx.compose.material.icons.filled.Download
+import androidx.compose.material.icons.outlined.Download
+import androidx.compose.material.icons.outlined.ErrorOutline
+import androidx.compose.material.icons.outlined.FileDownloadDone
 import androidx.compose.material3.Button
-import androidx.compose.material3.Card
-import com.wxn.reader.ui.theme.ExpressiveLoadingIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
@@ -35,7 +36,11 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.hilt.navigation.compose.hiltViewModel
 import com.wxn.reader.R
@@ -44,6 +49,21 @@ import com.wxn.reader.domain.model.DownloadStatus
 import com.wxn.reader.navigation.LocalNavController
 import com.wxn.reader.presentation.settings.viewmodels.DownloadHistoryViewModel
 import com.wxn.reader.presentation.sharedComponents.ExpressiveSubPageScaffold
+import com.wxn.reader.ui.theme.ExpressiveLoadingIndicator
+import com.wxn.reader.ui.theme.LocalAmoledBlack
+import java.util.Locale
+
+private fun downloadSegmentedShape(index: Int, count: Int): RoundedCornerShape = when {
+    count <= 1 -> RoundedCornerShape(24.dp)
+    index == 0 -> RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp, bottomStart = 4.dp, bottomEnd = 4.dp)
+    index == count - 1 -> RoundedCornerShape(topStart = 4.dp, topEnd = 4.dp, bottomStart = 24.dp, bottomEnd = 24.dp)
+    else -> RoundedCornerShape(4.dp)
+}
+
+private fun formatDownloadSize(bytes: Long): String = when {
+    bytes >= 1024L * 1024L -> String.format(Locale.getDefault(), "%.1f MB", bytes / (1024f * 1024f))
+    else -> "${bytes / 1024L} kB"
+}
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -59,42 +79,150 @@ fun DownloadHistoryScreen(
         }
     }
     val navBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
+    val isAmoled = LocalAmoledBlack.current
+    val cardColor = if (isAmoled) Color(0xFF101014) else MaterialTheme.colorScheme.surfaceContainerLow
 
     ExpressiveSubPageScaffold(
         title = stringResource(R.string.download_history),
         onBack = { navController.navigateUp() },
         isScrolled = isScrolled,
     ) { topContentPadding ->
-        Box(
-            modifier = Modifier.fillMaxSize()
-        ) {
-            if (uiState.isLoading) {
-                ExpressiveLoadingIndicator(modifier = Modifier.align(Alignment.Center))
-            } else if (uiState.error != null) {
-                Column(
-                    modifier = Modifier.align(Alignment.Center).padding(top = topContentPadding),
-                    horizontalAlignment = Alignment.CenterHorizontally
+        when {
+            uiState.isLoading -> {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(top = topContentPadding),
+                    contentAlignment = Alignment.Center,
                 ) {
-                    Text(stringResource(R.string.error_loading_history))
-                    Text(uiState.error ?: stringResource(R.string.unknown_error))
-                    Button(onClick = { viewModel.loadDownloadHistory() }) {
-                        Text(stringResource(R.string.retry))
+                    ExpressiveLoadingIndicator()
+                }
+            }
+
+            uiState.error != null -> {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(
+                            start = 24.dp,
+                            top = topContentPadding + 16.dp,
+                            end = 24.dp,
+                            bottom = navBottom + 32.dp,
+                        ),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Surface(
+                        shape = RoundedCornerShape(24.dp),
+                        color = cardColor,
+                        shadowElevation = 0.dp,
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 24.dp, vertical = 32.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(12.dp),
+                        ) {
+                            Surface(
+                                shape = CircleShape,
+                                color = MaterialTheme.colorScheme.surfaceContainerHighest,
+                                contentColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                                shadowElevation = 0.dp,
+                                modifier = Modifier.size(56.dp),
+                            ) {
+                                Box(contentAlignment = Alignment.Center) {
+                                    Icon(
+                                        imageVector = Icons.Outlined.ErrorOutline,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(28.dp),
+                                    )
+                                }
+                            }
+                            Text(
+                                text = stringResource(R.string.error_loading_history),
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.Bold,
+                                color = MaterialTheme.colorScheme.onSurface,
+                                textAlign = TextAlign.Center,
+                            )
+                            Text(
+                                text = uiState.error ?: stringResource(R.string.unknown_error),
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                textAlign = TextAlign.Center,
+                            )
+                            Spacer(modifier = Modifier.height(4.dp))
+                            Button(
+                                onClick = { viewModel.loadDownloadHistory() },
+                                shape = CircleShape,
+                            ) {
+                                Text(stringResource(R.string.retry))
+                            }
+                        }
                     }
                 }
-            } else if (uiState.downloadHistory.isEmpty()) {
-                Column(
-                    modifier = Modifier.align(Alignment.Center).padding(top = topContentPadding),
-                    horizontalAlignment = Alignment.CenterHorizontally
+            }
+
+            uiState.downloadHistory.isEmpty() -> {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(
+                            start = 24.dp,
+                            top = topContentPadding + 16.dp,
+                            end = 24.dp,
+                            bottom = navBottom + 32.dp,
+                        ),
+                    contentAlignment = Alignment.Center,
                 ) {
-                    Icon(
-                        Icons.Default.Download,
-                        contentDescription = null,
-                        modifier = Modifier.size(64.dp)
-                    )
-                    Spacer(modifier = Modifier.height(16.dp))
-                    Text(stringResource(R.string.no_download_history))
+                    Surface(
+                        shape = RoundedCornerShape(24.dp),
+                        color = cardColor,
+                        shadowElevation = 0.dp,
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 24.dp, vertical = 32.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(12.dp),
+                        ) {
+                            Surface(
+                                shape = CircleShape,
+                                color = MaterialTheme.colorScheme.surfaceContainerHighest,
+                                contentColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                                shadowElevation = 0.dp,
+                                modifier = Modifier.size(56.dp),
+                            ) {
+                                Box(contentAlignment = Alignment.Center) {
+                                    Icon(
+                                        imageVector = Icons.Outlined.Download,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(28.dp),
+                                    )
+                                }
+                            }
+                            Text(
+                                text = stringResource(R.string.no_download_history),
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.Bold,
+                                color = MaterialTheme.colorScheme.onSurface,
+                                textAlign = TextAlign.Center,
+                            )
+                            Text(
+                                text = "Downloaded fonts, audio, and dictionaries will appear here.",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                textAlign = TextAlign.Center,
+                            )
+                        }
+                    }
                 }
-            } else {
+            }
+
+            else -> {
                 LazyColumn(
                     state = listState,
                     modifier = Modifier.fillMaxSize(),
@@ -102,12 +230,16 @@ fun DownloadHistoryScreen(
                         start = 16.dp,
                         top = topContentPadding + 8.dp,
                         end = 16.dp,
-                        bottom = navBottom + 24.dp,
-                    )
+                        bottom = navBottom + 32.dp,
+                    ),
+                    verticalArrangement = Arrangement.spacedBy(2.dp),
                 ) {
-                    items(uiState.downloadHistory) { item ->
-                        DownloadHistoryItem(item)
-                        Spacer(modifier = Modifier.height(8.dp))
+                    itemsIndexed(uiState.downloadHistory) { index, item ->
+                        DownloadHistoryItem(
+                            history = item,
+                            shape = downloadSegmentedShape(index, uiState.downloadHistory.size),
+                            cardColor = cardColor,
+                        )
                     }
                 }
             }
@@ -116,27 +248,87 @@ fun DownloadHistoryScreen(
 }
 
 @Composable
-fun DownloadHistoryItem(history: DownloadHistoryEntity) {
-    Card(
-        modifier = Modifier.fillMaxWidth()
+fun DownloadHistoryItem(
+    history: DownloadHistoryEntity,
+    shape: RoundedCornerShape = RoundedCornerShape(24.dp),
+    cardColor: Color = if (LocalAmoledBlack.current) Color(0xFF101014) else MaterialTheme.colorScheme.surfaceContainerLow,
+) {
+    val statusIcon = when (history.status) {
+        DownloadStatus.COMPLETED -> Icons.Outlined.FileDownloadDone
+        DownloadStatus.FAILED -> Icons.Outlined.ErrorOutline
+        else -> Icons.Outlined.Download
+    }
+    val statusText = getDownloadStatusRes(history.status)
+
+    Surface(
+        modifier = Modifier.fillMaxWidth(),
+        shape = shape,
+        color = cardColor,
+        shadowElevation = 0.dp,
     ) {
-        Column(
-            modifier = Modifier.padding(16.dp)
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp, vertical = 14.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(14.dp),
         ) {
-            Text(
-                text = history.fileName ?: history.fileId,
-                style = MaterialTheme.typography.titleMedium
-            )
-            Spacer(modifier = Modifier.height(4.dp))
-            Text(
-                text = getDownloadStatusRes(history.status),
-                style = MaterialTheme.typography.bodySmall
-            )
-            if (history.fileSize > 0) {
+            Surface(
+                shape = CircleShape,
+                color = MaterialTheme.colorScheme.surfaceContainerHighest,
+                contentColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                shadowElevation = 0.dp,
+                modifier = Modifier.size(40.dp),
+            ) {
+                Box(contentAlignment = Alignment.Center) {
+                    Icon(
+                        imageVector = statusIcon,
+                        contentDescription = null,
+                        modifier = Modifier.size(20.dp),
+                    )
+                }
+            }
+
+            Column(
+                modifier = Modifier.weight(1f),
+                verticalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
                 Text(
-                    text = stringResource(R.string.downloaded_size, "${history.fileSize / 1024}kB"),
-                    style = MaterialTheme.typography.bodySmall
+                    text = history.fileName ?: history.fileId,
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.SemiBold,
+                    color = MaterialTheme.colorScheme.onSurface,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
                 )
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    if (statusText.isNotBlank()) {
+                        Surface(
+                            shape = CircleShape,
+                            color = MaterialTheme.colorScheme.surfaceContainerHighest,
+                            contentColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                            shadowElevation = 0.dp,
+                        ) {
+                            Text(
+                                text = statusText,
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.Medium,
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
+                            )
+                        }
+                    }
+                    if (history.fileSize > 0) {
+                        Text(
+                            text = stringResource(R.string.downloaded_size, formatDownloadSize(history.fileSize)),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                        )
+                    }
+                }
             }
         }
     }

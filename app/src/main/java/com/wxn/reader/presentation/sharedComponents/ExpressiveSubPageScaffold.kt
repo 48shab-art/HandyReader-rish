@@ -179,19 +179,13 @@ fun ExpressiveHeaderActionPill(
     modifier: Modifier = Modifier,
     content: @Composable RowScope.() -> Unit,
 ) {
-    val isLightTheme = MaterialTheme.colorScheme.surface.luminance() > 0.5f
     Surface(
         shape = CircleShape,
         color = MaterialTheme.colorScheme.surfaceContainerHigh,
         contentColor = MaterialTheme.colorScheme.onSurface,
-        tonalElevation = 4.dp,
-        shadowElevation = 6.dp,
-        border = BorderStroke(
-            width = 1.dp,
-            color = MaterialTheme.colorScheme.outlineVariant.copy(
-                alpha = if (isLightTheme) 0.50f else 0.30f,
-            ),
-        ),
+        tonalElevation = 0.dp,
+        shadowElevation = 0.dp,
+        border = null,
         modifier = modifier,
     ) {
         Row(

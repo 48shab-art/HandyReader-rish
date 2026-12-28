@@ -1,29 +1,33 @@
 package com.wxn.reader.presentation.notes
 
-
-import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.wrapContentSize
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.automirrored.outlined.StickyNote2
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -32,9 +36,11 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Tab
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextField
+import androidx.compose.material3.TextFieldDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -45,11 +51,11 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -57,17 +63,82 @@ import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.github.skydoves.colorpicker.compose.HsvColorPicker
 import com.github.skydoves.colorpicker.compose.rememberColorPickerController
-import com.wxn.reader.R
-import com.wxn.reader.data.model.AppPreferences
 import com.wxn.base.bean.Book
 import com.wxn.base.ext.toComposeColor
 import com.wxn.base.ext.toStringColor
+import com.wxn.reader.R
+import com.wxn.reader.data.model.AppPreferences
 import com.wxn.reader.domain.model.Note
 import com.wxn.reader.navigation.LocalNavController
 import com.wxn.reader.navigation.Screens
 import com.wxn.reader.presentation.bookReader.components.dialogs.NoteContent
 import com.wxn.reader.presentation.sharedComponents.AppTopAppBar
+import com.wxn.reader.ui.theme.LocalAmoledBlack
 import com.wxn.reader.util.SafeScrollableTabRow
+
+private fun legacyNoteSegmentedShape(index: Int, count: Int): RoundedCornerShape = when {
+    count <= 1 -> RoundedCornerShape(24.dp)
+    index == 0 -> RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp, bottomStart = 4.dp, bottomEnd = 4.dp)
+    index == count - 1 -> RoundedCornerShape(topStart = 4.dp, topEnd = 4.dp, bottomStart = 24.dp, bottomEnd = 24.dp)
+    else -> RoundedCornerShape(4.dp)
+}
+
+@Composable
+private fun LegacyNotesEmptyCard(
+    cardColor: Color,
+    modifier: Modifier = Modifier,
+) {
+    Box(
+        modifier = modifier
+            .fillMaxSize()
+            .padding(24.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        Surface(
+            shape = RoundedCornerShape(24.dp),
+            color = cardColor,
+            shadowElevation = 0.dp,
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 24.dp, vertical = 32.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                Surface(
+                    shape = CircleShape,
+                    color = MaterialTheme.colorScheme.surfaceContainerHighest,
+                    contentColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                    shadowElevation = 0.dp,
+                    modifier = Modifier.size(56.dp),
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Outlined.StickyNote2,
+                            contentDescription = null,
+                            modifier = Modifier.size(28.dp),
+                        )
+                    }
+                }
+                Text(
+                    text = stringResource(R.string.no_notes_found),
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.Bold,
+                    color = MaterialTheme.colorScheme.onSurface,
+                    textAlign = TextAlign.Center,
+                )
+                Text(
+                    text = stringResource(R.string.start_adding_notes_to_your_books),
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    textAlign = TextAlign.Center,
+                )
+            }
+        }
+    }
+}
 
 /****
  * 已经被替换掉了，这个后续会删除掉
@@ -91,6 +162,8 @@ fun NotesScreen(
     var isSearchActive by remember { mutableStateOf(false) }
 
     val searchFocusRequester = remember { FocusRequester() }
+    val isAmoled = LocalAmoledBlack.current
+    val cardColor = if (isAmoled) Color(0xFF101014) else MaterialTheme.colorScheme.surfaceContainerLow
 
     LaunchedEffect(sortedBooksWithNotes.size) {
         if (sortedBooksWithNotes.isEmpty() || selectedTabIndex >= sortedBooksWithNotes.size) {
@@ -126,10 +199,24 @@ fun NotesScreen(
                 AppTopAppBar(
                     title = { Text(stringResource(R.string.notes)) },
                     navigationIcon = {
-                        IconButton(onClick = {
-                            navController.popBackStack()
-                        }) {
-                            Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
+                        Surface(
+                            onClick = { navController.popBackStack() },
+                            shape = CircleShape,
+                            color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                            contentColor = MaterialTheme.colorScheme.onSurface,
+                            shadowElevation = 0.dp,
+                            border = null,
+                            modifier = Modifier
+                                .padding(start = 8.dp)
+                                .size(40.dp),
+                        ) {
+                            Box(contentAlignment = Alignment.Center) {
+                                Icon(
+                                    Icons.AutoMirrored.Filled.ArrowBack,
+                                    contentDescription = stringResource(R.string.cd_navigate_back),
+                                    modifier = Modifier.size(20.dp),
+                                )
+                            }
                         }
                     },
                     actions = {
@@ -152,10 +239,19 @@ fun NotesScreen(
                     .fillMaxSize()
                     .padding(innerPadding)
             ) {
-                AnimatedVisibility(visible = isSearchActive) {
+                androidx.compose.animation.AnimatedVisibility(visible = isSearchActive) {
                     TextField(
                         value = searchQuery,
                         onValueChange = { searchQuery = it },
+                        singleLine = true,
+                        shape = RoundedCornerShape(24.dp),
+                        colors = TextFieldDefaults.colors(
+                            focusedContainerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+                            unfocusedContainerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+                            focusedIndicatorColor = Color.Transparent,
+                            unfocusedIndicatorColor = Color.Transparent,
+                            disabledIndicatorColor = Color.Transparent,
+                        ),
                         modifier = Modifier
                             .fillMaxWidth()
                             .padding(16.dp)
@@ -168,20 +264,7 @@ fun NotesScreen(
                 }
 
                 if (sortedBooksWithNotes.isEmpty()) {
-                    Column(
-                        modifier = Modifier.fillMaxSize(),
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.Center
-                    ) {
-                        Text(
-                            stringResource(R.string.no_notes_found),
-                            textAlign = TextAlign.Center
-                        )
-                        Text(
-                            stringResource(R.string.start_adding_notes_to_your_books),
-                            textAlign = TextAlign.Center
-                        )
-                    }
+                    LegacyNotesEmptyCard(cardColor = cardColor)
                 } else {
                     val safeTabIndex =
                         selectedTabIndex.coerceIn(0, sortedBooksWithNotes.lastIndex)
@@ -241,7 +324,6 @@ fun NotesScreen(
     }
 }
 
-
 @Composable
 fun BookNotesContent(
     appPreferences: AppPreferences,
@@ -252,42 +334,40 @@ fun BookNotesContent(
     onRemoveNote: (Note) -> Unit,
     showPremiumModal: () -> Unit
 ) {
+    val isAmoled = LocalAmoledBlack.current
+    val cardColor = if (isAmoled) Color(0xFF101014) else MaterialTheme.colorScheme.surfaceContainerLow
+    val navBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
+
     val filteredNotes = remember(searchQuery, bookWithNotes) {
         bookWithNotes.notes.filter { note ->
             note.note.contains(searchQuery, ignoreCase = true) ||
-                    note.selectedText.contains(searchQuery, ignoreCase = true)
+                note.selectedText.contains(searchQuery, ignoreCase = true)
         }
     }
 
     if (filteredNotes.isEmpty() && searchQuery.isNotBlank()) {
-        Column(
-            modifier = Modifier.fillMaxSize(),
-            horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.Center
-        ) {
-            Text(
-                text = stringResource(R.string.no_notes_found),
-                textAlign = TextAlign.Center,
-                style = MaterialTheme.typography.bodyLarge,
-                color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f)
-            )
-        }
+        LegacyNotesEmptyCard(cardColor = cardColor)
     } else {
         LazyColumn(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(16.dp)
+            modifier = Modifier.fillMaxSize(),
+            contentPadding = PaddingValues(
+                start = 16.dp,
+                top = 12.dp,
+                end = 16.dp,
+                bottom = navBottom + 32.dp,
+            ),
+            verticalArrangement = Arrangement.spacedBy(2.dp),
         ) {
-            items(filteredNotes, key = { it.id }) { note ->
+            itemsIndexed(filteredNotes, key = { _, it -> it.id }) { index, note ->
                 NoteItem(
                     appPreferences = appPreferences,
                     note = note,
+                    shape = legacyNoteSegmentedShape(index, filteredNotes.size),
                     onClick = { onNoteClick(note) },
                     onUpdateNote = { updatedNote -> onUpdateNote(updatedNote) },
                     onRemoveNote = { onRemoveNote(note) },
                     showPremiumModal = { showPremiumModal() }
                 )
-                Spacer(modifier = Modifier.height(16.dp))
             }
         }
     }
@@ -297,39 +377,32 @@ fun BookNotesContent(
 fun NoteItem(
     appPreferences: AppPreferences,
     note: Note,
+    shape: RoundedCornerShape = RoundedCornerShape(24.dp),
     onClick: () -> Unit,
     onUpdateNote: (Note) -> Unit,
     onRemoveNote: () -> Unit,
     showPremiumModal: () -> Unit,
 ) {
-
+    val isAmoled = LocalAmoledBlack.current
+    val cardColor = if (isAmoled) Color(0xFF101014) else MaterialTheme.colorScheme.surfaceContainerLow
     var showRemoveNoteDialog by remember { mutableStateOf(false) }
-
     var isPaletteVisible by remember { mutableStateOf(false) }
-
     var selectedColor by remember(note.color) {
         mutableStateOf(note.color.toComposeColor())
     }
     val controller = rememberColorPickerController()
 
-    Box(
-        modifier = Modifier
-            .fillMaxWidth()
-            .shadow(
-                elevation = 8.dp,
-                shape = RoundedCornerShape(8.dp),
-                clip = true
-            )
-            .clip(RoundedCornerShape(8.dp))
-            .clickable(onClick = onClick)
-            .background(MaterialTheme.colorScheme.surfaceContainer)
-            .padding(16.dp)
-
-
+    Surface(
+        shape = shape,
+        color = cardColor,
+        shadowElevation = 0.dp,
+        modifier = Modifier.fillMaxWidth(),
     ) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
+                .clickable(onClick = onClick)
+                .padding(16.dp)
         ) {
             Row(
                 horizontalArrangement = Arrangement.SpaceBetween,
@@ -338,11 +411,10 @@ fun NoteItem(
             ) {
                 Box(
                     modifier = Modifier
-                        .size(18.dp)
-                        .clip(RoundedCornerShape(4.dp))
-                        .background(
-                            note.color.toComposeColor()
-                        )
+                        .padding(top = 2.dp)
+                        .size(16.dp)
+                        .clip(CircleShape)
+                        .background(note.color.toComposeColor())
                         .clickable(onClick = {
                             if (appPreferences.isPremium) {
                                 isPaletteVisible = !isPaletteVisible
@@ -351,37 +423,45 @@ fun NoteItem(
                             }
                         })
                 )
-                Spacer(modifier = Modifier.width(8.dp))
+                Spacer(modifier = Modifier.width(10.dp))
                 Text(
                     text = note.note,
                     style = MaterialTheme.typography.bodyLarge,
+                    fontWeight = FontWeight.Medium,
+                    color = MaterialTheme.colorScheme.onSurface,
                     maxLines = 2,
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f)
                 )
                 IconButton(
                     onClick = { showRemoveNoteDialog = true },
-                    modifier = Modifier.size(24.dp)
+                    modifier = Modifier.size(28.dp)
                 ) {
-                    Icon(Icons.Default.DeleteOutline, contentDescription = "Remove Note")
+                    Icon(
+                        Icons.Default.DeleteOutline,
+                        contentDescription = "Remove Note",
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.size(20.dp),
+                    )
                 }
             }
 
-            Spacer(modifier = Modifier.height(8.dp))
-            Text(
-                text = note.selectedText,
-                style = MaterialTheme.typography.bodyMedium,
-                color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f),
-                maxLines = 3,
-                overflow = TextOverflow.Ellipsis
-            )
+            if (note.selectedText.isNotBlank()) {
+                Spacer(modifier = Modifier.height(8.dp))
+                Text(
+                    text = note.selectedText,
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 3,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
 
-
-            AnimatedVisibility(
+            androidx.compose.animation.AnimatedVisibility(
                 visible = isPaletteVisible,
             ) {
                 Box(
-                    modifier = Modifier.fillMaxSize(),
+                    modifier = Modifier.fillMaxWidth(),
                     contentAlignment = Alignment.Center
                 ) {
                     Column(
@@ -403,7 +483,7 @@ fun NoteItem(
                         Box(
                             modifier = Modifier
                                 .size(50.dp)
-                                .clip(RoundedCornerShape(8.dp))
+                                .clip(CircleShape)
                                 .background(selectedColor)
                         )
                         Spacer(modifier = Modifier.height(16.dp))
@@ -413,7 +493,8 @@ fun NoteItem(
                                     note.copy(color = selectedColor.toStringColor())
                                 onUpdateNote(updatedNote)
                                 isPaletteVisible = false
-                            }
+                            },
+                            shape = CircleShape,
                         ) {
                             Text(stringResource(R.string.select))
                         }
@@ -422,9 +503,6 @@ fun NoteItem(
             }
         }
     }
-
-
-
 
     if (showRemoveNoteDialog) {
         AlertDialog(

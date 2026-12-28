@@ -67,6 +67,9 @@ fun HomeOverviewPanel(
     isAudioPlaying: Boolean = false,
     listState: LazyListState = rememberLazyListState(),
     extraBottomPadding: Dp = 0.dp,
+    showRecentlyRead: Boolean = true,
+    showReadingHabits: Boolean = true,
+    showGreeting: Boolean = false,
     viewModel: HomeOverviewViewModel = hiltViewModel(),
 ) {
     val heroBook by viewModel.heroBook.collectAsStateWithLifecycle()
@@ -83,6 +86,19 @@ fun HomeOverviewPanel(
     val headerTop = contentPadding.calculateTopPadding().coerceAtLeast(statusBarTop + 64.dp)
     val bottomContentPadding = (contentPadding.calculateBottomPadding() + 48.dp)
         .coerceAtLeast(156.dp + navBarBottom) + extraBottomPadding
+
+    val greetingText = remember(showGreeting) {
+        if (!showGreeting) {
+            ""
+        } else {
+            when (java.util.Calendar.getInstance().get(java.util.Calendar.HOUR_OF_DAY)) {
+                in 5..11 -> "Good morning"
+                in 12..16 -> "Good afternoon"
+                in 17..20 -> "Good evening"
+                else -> "Good night"
+            }
+        }
+    }
 
     val collapseRangePx = with(density) { 52.dp.toPx() }
     val collapseProgress by remember(listState, collapseRangePx) {
@@ -121,7 +137,7 @@ fun HomeOverviewPanel(
                 verticalArrangement = Arrangement.spacedBy(16.dp),
             ) {
                 item(key = "home_large_header") {
-                    Box(
+                    Column(
                         modifier = Modifier
                             .fillMaxWidth()
                             .defaultMinSize(minHeight = 48.dp)
@@ -130,8 +146,17 @@ fun HomeOverviewPanel(
                                 alpha = (1f - collapseProgress * 1.45f).coerceIn(0f, 1f)
                                 translationY = -collapseProgress * 8.dp.toPx()
                             },
-                        contentAlignment = Alignment.CenterStart,
+                        verticalArrangement = Arrangement.spacedBy(2.dp),
                     ) {
+                        if (showGreeting && greetingText.isNotBlank()) {
+                            Text(
+                                text = greetingText,
+                                style = MaterialTheme.typography.labelLarge,
+                                fontWeight = FontWeight.Medium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                            )
+                        }
                         Text(
                             text = stringResource(R.string.home),
                             style = MaterialTheme.typography.displaySmall.copy(
@@ -159,22 +184,26 @@ fun HomeOverviewPanel(
                     )
                 }
 
-                item(key = "home_recent") {
-                    RecentBooksSection(
-                        books = recentBooks,
-                        isLoading = false,
-                        currentToggle = recentToggle,
-                        onToggleSelected = viewModel::updateRecentToggle,
-                        onOpenBook = onOpenBook,
-                    )
+                if (showRecentlyRead) {
+                    item(key = "home_recent") {
+                        RecentBooksSection(
+                            books = recentBooks,
+                            isLoading = false,
+                            currentToggle = recentToggle,
+                            onToggleSelected = viewModel::updateRecentToggle,
+                            onOpenBook = onOpenBook,
+                        )
+                    }
                 }
 
-                item(key = "home_heatmap") {
-                    HeatmapCard(
-                        readingActivities = heatmapData,
-                        windowStartMillis = viewModel.heatmapWindowStart,
-                        onClick = onNavigateToStatistics,
-                    )
+                if (showReadingHabits) {
+                    item(key = "home_heatmap") {
+                        HeatmapCard(
+                            readingActivities = heatmapData,
+                            windowStartMillis = viewModel.heatmapWindowStart,
+                            onClick = onNavigateToStatistics,
+                        )
+                    }
                 }
             }
         }

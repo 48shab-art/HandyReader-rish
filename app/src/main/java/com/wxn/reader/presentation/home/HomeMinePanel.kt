@@ -5,18 +5,15 @@ import android.content.Intent
 import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkVertically
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -24,9 +21,11 @@ import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.calculateEndPadding
 import androidx.compose.foundation.layout.calculateStartPadding
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.displayCutout
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
@@ -35,6 +34,8 @@ import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.union
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -68,24 +69,27 @@ import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
+import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
@@ -94,6 +98,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.wxn.base.bean.MiniBarThumbnailShape
@@ -106,34 +111,72 @@ import com.wxn.reader.navigation.LocalNavController
 import com.wxn.reader.navigation.Screens
 import com.wxn.reader.presentation.home.components.TopHeaderScrollFade
 import com.wxn.reader.presentation.settings.SettingsViewModel
+import com.wxn.reader.presentation.settings.components.ConnectedChoiceButtonGroup
 import com.wxn.reader.presentation.settings.components.DeleteDirectoryDialogHost
 import com.wxn.reader.presentation.settings.components.SegmentedThemeControl
 import com.wxn.reader.presentation.settings.components.formatBytesLabel
 import com.wxn.reader.presentation.settings.viewmodels.AudioPlayerSettingsViewModel
 import com.wxn.reader.presentation.settings.viewmodels.ThemeViewModel
 import com.wxn.reader.presentation.sharedComponents.HomeBackgroundImageDialogHost
+import com.wxn.reader.ui.theme.LocalAmoledBlack
+import com.wxn.reader.ui.theme.LocalIsDarkTheme
 import com.wxn.reader.util.LanguageInfo
 import com.wxn.reader.util.LanguageUtil
 import com.wxn.reader.util.tts.TtsVoiceCatalog
+
+private data class PastelBadgeColors(val container: Color, val content: Color)
+
+@Composable
+private fun minePastel(
+    lightBg: Long,
+    lightFg: Long,
+    darkBg: Long,
+    darkFg: Long,
+): PastelBadgeColors {
+    val isDark = LocalIsDarkTheme.current
+    return if (isDark) {
+        PastelBadgeColors(container = Color(darkBg), content = Color(darkFg))
+    } else {
+        PastelBadgeColors(container = Color(lightBg), content = Color(lightFg))
+    }
+}
 
 @Composable
 fun HomeMinePanel(
     innerPadding: PaddingValues,
     viewModel: HomeViewModel,
     extraBottomPadding: Dp = 0.dp,
+    listState: LazyListState = rememberLazyListState(),
     settingsViewModel: SettingsViewModel = hiltViewModel(),
     themeViewModel: ThemeViewModel = hiltViewModel(),
     audioViewModel: AudioPlayerSettingsViewModel = hiltViewModel(),
 ) {
     val navController = LocalNavController.current
     val context = LocalContext.current
+    val density = LocalDensity.current
     val layoutDirection = LocalLayoutDirection.current
+    val isAmoled = LocalAmoledBlack.current
     val navBarBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
     val statusBarTop = WindowInsets.statusBars.union(WindowInsets.displayCutout)
         .asPaddingValues().calculateTopPadding()
     val headerTop = innerPadding.calculateTopPadding().coerceAtLeast(statusBarTop + 64.dp)
     val bottomContentPadding = (innerPadding.calculateBottomPadding() + 48.dp)
-        .coerceAtLeast(156.dp + navBarBottom) + extraBottomPadding
+        .coerceAtLeast(164.dp + navBarBottom) + extraBottomPadding
+    val stackColor = if (isAmoled) Color(0xFF101014) else MaterialTheme.colorScheme.surfaceContainerLow
+
+    val collapseRangePx = with(density) { 52.dp.toPx() }
+    val collapseProgress by remember(listState, collapseRangePx) {
+        derivedStateOf {
+            if (listState.firstVisibleItemIndex > 0) {
+                1f
+            } else {
+                (listState.firstVisibleItemScrollOffset / collapseRangePx).coerceIn(0f, 1f)
+            }
+        }
+    }
+    val scrollFadeAlpha by remember {
+        derivedStateOf { ((collapseProgress - 0.08f) / 0.52f).coerceIn(0f, 1f) }
+    }
 
     val appPrefs by settingsViewModel.appPreferences.collectAsStateWithLifecycle()
     val opdsPrefs by settingsViewModel.opdsDownloadPrefs.collectAsStateWithLifecycle()
@@ -162,22 +205,76 @@ fun HomeMinePanel(
             }
         }
 
+    // Pastel category badge palettes (ONLY used on Mine Hub per M3 Expressive rules)
+    val badgeNotes = minePastel(0xFFFFF0C8, 0xFF6B4E00, 0xFF3E3114, 0xFFFAD88A)
+    val badgeStats = minePastel(0xFFD4F4EA, 0xFF005240, 0xFF153831, 0xFF8CE2C9)
+
+    val badgeCoral = minePastel(0xFFFFE2DA, 0xFF7D2E1D, 0xFF3F221C, 0xFFFFB5A3)
+    val badgeRose = minePastel(0xFFFFE0EC, 0xFF7A2245, 0xFF3D1F2C, 0xFFFFB1CD)
+    val badgeViolet = minePastel(0xFFEDE2FF, 0xFF4A2C82, 0xFF2D2145, 0xFFD4BDFF)
+    val badgeIndigo = minePastel(0xFFE1E8FF, 0xFF263E8A, 0xFF1E2947, 0xFFB8C9FF)
+    val badgeAmber = minePastel(0xFFFFEBCC, 0xFF6E4300, 0xFF3E2B12, 0xFFFFCF86)
+
+    val badgeOrchid = minePastel(0xFFF6E0FF, 0xFF63217A, 0xFF361F3E, 0xFFE6B5FA)
+    val badgeSky = minePastel(0xFFDDF0FF, 0xFF0D4E73, 0xFF163242, 0xFF9AD4FA)
+    val badgePink = minePastel(0xFFFFE3F1, 0xFF7B2150, 0xFF3C1F2F, 0xFFFFB4DA)
+
+    val badgeEmerald = minePastel(0xFFDCF5E0, 0xFF1A5A2A, 0xFF193720, 0xFF9EE0AC)
+    val badgeSage = minePastel(0xFFE6F2DF, 0xFF2F5320, 0xFF23331C, 0xFFB6DA9F)
+    val badgeOcean = minePastel(0xFFD7F2F7, 0xFF005161, 0xFF14353C, 0xFF90DDE9)
+    val badgeSand = minePastel(0xFFFCECD9, 0xFF6A4016, 0xFF3B2817, 0xFFF2C697)
+
+    val badgeCyan = minePastel(0xFFD9F3F8, 0xFF005261, 0xFF15343A, 0xFF92DEE9)
+    val badgeSlate = minePastel(0xFFE3E8F0, 0xFF2F3E52, 0xFF232A34, 0xFFB8C7DC)
+    val badgePeach = minePastel(0xFFFFE7D9, 0xFF7A3A18, 0xFF3D2518, 0xFFFFC09D)
+
     Box(modifier = Modifier.fillMaxSize()) {
         LazyColumn(
+            state = listState,
             modifier = Modifier.fillMaxSize(),
+            flingBehavior = com.wxn.reader.navigation.rememberConfiguredFlingBehavior(),
             contentPadding = PaddingValues(
                 start = innerPadding.calculateStartPadding(layoutDirection) + 16.dp,
-                top = headerTop + 16.dp,
+                top = statusBarTop + 8.dp,
                 end = innerPadding.calculateEndPadding(layoutDirection) + 16.dp,
                 bottom = bottomContentPadding,
             ),
-            verticalArrangement = Arrangement.spacedBy(16.dp),
+            verticalArrangement = Arrangement.spacedBy(18.dp),
         ) {
-            item {
-                MineBrandHeaderCard()
+            // Bold collapsing "Mine" heading matching Home / Library
+            item(key = "mine_large_header") {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .defaultMinSize(minHeight = 48.dp)
+                        .padding(start = 4.dp, end = 56.dp, top = 4.dp, bottom = 2.dp)
+                        .graphicsLayer {
+                            alpha = (1f - collapseProgress * 1.45f).coerceIn(0f, 1f)
+                            translationY = -collapseProgress * 8.dp.toPx()
+                        },
+                    contentAlignment = Alignment.CenterStart,
+                ) {
+                    Text(
+                        text = stringResource(R.string.mine),
+                        style = MaterialTheme.typography.displaySmall.copy(
+                            fontSize = 32.sp,
+                            lineHeight = 38.sp,
+                            fontWeight = FontWeight.Bold,
+                            letterSpacing = (-0.5).sp,
+                        ),
+                        color = MaterialTheme.colorScheme.onBackground,
+                        maxLines = 1,
+                    )
+                }
             }
 
-            item {
+            // Upgraded 28.dp tonal app banner
+            item(key = "mine_brand_banner") {
+                MineBrandHeaderCard(containerColor = stackColor, isAmoled = isAmoled)
+            }
+
+            // 2-column Bento Notes | Statistics cards
+            item(key = "mine_bento_actions") {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(12.dp),
@@ -185,21 +282,27 @@ fun HomeMinePanel(
                 ) {
                     MineQuickActionCard(
                         title = stringResource(R.string.notes),
+                        subtitle = "Highlights & memos",
                         icon = Icons.AutoMirrored.Outlined.StickyNote2,
+                        badge = badgeNotes,
+                        containerColor = stackColor,
                         onClick = { navController.navigate(Screens.NotesScreen.route) },
                         modifier = Modifier.weight(1f),
                     )
                     MineQuickActionCard(
                         title = stringResource(R.string.statistics),
+                        subtitle = "Streaks & habits",
                         icon = Icons.Outlined.QueryStats,
+                        badge = badgeStats,
+                        containerColor = stackColor,
                         onClick = { navController.navigate(Screens.StatisticsScreen.route) },
                         modifier = Modifier.weight(1f),
                     )
                 }
             }
 
-            // Card (a): Audio & Player
-            item {
+            // Section (a): Audio & Player
+            item(key = "mine_audio_player") {
                 val activeEngineSummary = when (ttsPrefs?.ttsEngineType) {
                     TTSEngineType.GEMINI -> {
                         val voice = TtsVoiceCatalog.findGeminiVoice(ttsPrefs?.geminiVoice)
@@ -242,397 +345,480 @@ fun HomeMinePanel(
                 val totalOfflineBytes = remember(downloadedAudio) {
                     downloadedAudio.sumOf { it.summary.totalBytes }
                 }
+                val offlinePill = if (totalOfflineChapters > 0) {
+                    stringResource(
+                        R.string.audio_offline_summary,
+                        totalOfflineChapters,
+                        formatBytesLabel(totalOfflineBytes),
+                    )
+                } else {
+                    stringResource(R.string.audio_offline_none)
+                }
 
-                MineExpressiveCardGroup(title = stringResource(R.string.mine_section_audio_player)) {
-                    MineCardRow(
-                        title = stringResource(R.string.audio_engines_voices_title),
-                        subtitle = activeEngineSummary,
-                        icon = Icons.Outlined.RecordVoiceOver,
-                        onClick = { navController.navigate(Screens.AudioEnginesVoicesScreen.route) },
-                    )
-                    MineCardDivider()
-                    MineCardRow(
-                        title = stringResource(R.string.audio_player_highlights_title),
-                        subtitle = "$playerLayoutLabel · $highlightLabel",
-                        icon = Icons.Outlined.GraphicEq,
-                        onClick = { navController.navigate(Screens.AudioPlayerHighlightsScreen.route) },
-                    )
-                    MineCardDivider()
-                    MineCardRow(
-                        title = stringResource(R.string.audio_minibar_covers_title),
-                        subtitle = miniBarShapeLabel,
-                        icon = Icons.Outlined.PlayCircle,
-                        onClick = { navController.navigate(Screens.AudioMiniBarCoversScreen.route) },
-                    )
-                    MineCardDivider()
-                    MineCardSwitchRow(
-                        title = stringResource(R.string.editorial_covers_toggle_label),
-                        subtitle = stringResource(R.string.editorial_covers_toggle_desc),
-                        icon = Icons.Outlined.AutoStories,
-                        checked = ttsPrefs?.autoGenerateEditorialCovers ?: true,
-                        onCheckedChange = { audioViewModel.updateAutoGenerateEditorialCovers(it) },
-                    )
-                    MineCardDivider()
-                    MineCardRow(
-                        title = stringResource(R.string.audio_offline_manager_title),
-                        subtitle = if (totalOfflineChapters > 0) {
-                            stringResource(
-                                R.string.audio_offline_summary,
-                                totalOfflineChapters,
-                                formatBytesLabel(totalOfflineBytes),
+                MineSectionGroup(title = stringResource(R.string.mine_section_audio_player)) {
+                    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        MineStackItem(index = 0, count = 5, containerColor = stackColor) {
+                            MineCardRow(
+                                title = stringResource(R.string.audio_engines_voices_title),
+                                valuePill = activeEngineSummary,
+                                icon = Icons.Outlined.RecordVoiceOver,
+                                badge = badgeCoral,
+                                isAmoled = isAmoled,
+                                onClick = { navController.navigate(Screens.AudioEnginesVoicesScreen.route) },
                             )
-                        } else {
-                            stringResource(R.string.audio_offline_none)
-                        },
-                        icon = Icons.Outlined.CloudDownload,
-                        onClick = { navController.navigate(Screens.AudioOfflineManagerScreen.route) },
-                    )
+                        }
+                        MineStackItem(index = 1, count = 5, containerColor = stackColor) {
+                            MineCardRow(
+                                title = stringResource(R.string.audio_player_highlights_title),
+                                valuePill = "$playerLayoutLabel · $highlightLabel",
+                                icon = Icons.Outlined.GraphicEq,
+                                badge = badgeViolet,
+                                isAmoled = isAmoled,
+                                onClick = { navController.navigate(Screens.AudioPlayerHighlightsScreen.route) },
+                            )
+                        }
+                        MineStackItem(index = 2, count = 5, containerColor = stackColor) {
+                            MineCardRow(
+                                title = "Now Playing",
+                                subtitle = "Mini-bar shape & cover art",
+                                valuePill = miniBarShapeLabel,
+                                icon = Icons.Outlined.PlayCircle,
+                                badge = badgeRose,
+                                isAmoled = isAmoled,
+                                onClick = { navController.navigate(Screens.AudioMiniBarCoversScreen.route) },
+                            )
+                        }
+                        MineStackItem(index = 3, count = 5, containerColor = stackColor) {
+                            MineCardSwitchRow(
+                                title = "Auto-Generated Covers",
+                                subtitle = stringResource(R.string.editorial_covers_toggle_desc),
+                                icon = Icons.Outlined.AutoStories,
+                                badge = badgeAmber,
+                                checked = ttsPrefs?.autoGenerateEditorialCovers ?: true,
+                                onCheckedChange = { audioViewModel.updateAutoGenerateEditorialCovers(it) },
+                            )
+                        }
+                        MineStackItem(index = 4, count = 5, containerColor = stackColor) {
+                            MineCardRow(
+                                title = stringResource(R.string.audio_offline_manager_title),
+                                valuePill = offlinePill,
+                                icon = Icons.Outlined.CloudDownload,
+                                badge = badgeIndigo,
+                                isAmoled = isAmoled,
+                                onClick = { navController.navigate(Screens.AudioOfflineManagerScreen.route) },
+                            )
+                        }
+                    }
                 }
             }
 
-            // Card (b): Appearance & Theme
-            item {
+            // Section (b): Appearance & Theme
+            item(key = "mine_appearance_theme") {
                 val theme = themePrefs
-                MineExpressiveCardGroup(title = stringResource(R.string.mine_section_appearance_theme)) {
+                MineSectionGroup(title = stringResource(R.string.mine_section_appearance_theme)) {
                     if (theme != null) {
-                        Box(modifier = Modifier.padding(horizontal = 16.dp, vertical = 14.dp)) {
-                            SegmentedThemeControl(
-                                selectedTheme = theme.appTheme,
-                                onThemeSelected = { selected ->
-                                    themeViewModel.updateAppThemePreferences(selected)
-                                },
-                            )
-                        }
-                        MineCardDivider()
-                        MineCardRow(
-                            title = stringResource(R.string.color_schemes_label),
-                            subtitle = stringResource(theme.colorScheme.displayNameRes),
-                            icon = Icons.Outlined.Palette,
-                            onClick = { navController.navigate(Screens.ThemeScreen.route) },
-                        )
-                        MineCardDivider()
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clickable { showBgPickerDialog = true }
-                                .padding(horizontal = 16.dp, vertical = 14.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            MineRowIconBox(Icons.Outlined.ImageSearch)
-                            Spacer(modifier = Modifier.width(14.dp))
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(
-                                    text = stringResource(R.string.home_background_label),
-                                    style = MaterialTheme.typography.bodyLarge,
-                                    fontWeight = FontWeight.Medium,
-                                    color = MaterialTheme.colorScheme.onSurface,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
-                                Text(
-                                    text = if (theme.homeBackgroundImage.isNotBlank()) {
-                                        stringResource(R.string.home_background_custom)
-                                    } else {
-                                        stringResource(R.string.home_background_default)
-                                    },
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
-                            }
-                            if (theme.homeBackgroundImage.isNotBlank()) {
-                                TextButton(
-                                    onClick = { themeViewModel.updateHomeBgImage("") },
-                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
-                                ) {
-                                    Text(stringResource(R.string.home_background_clear))
+                        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                            MineStackItem(index = 0, count = 4, containerColor = stackColor) {
+                                Box(modifier = Modifier.padding(horizontal = 16.dp, vertical = 14.dp)) {
+                                    SegmentedThemeControl(
+                                        selectedTheme = theme.appTheme,
+                                        onThemeSelected = { selected ->
+                                            themeViewModel.updateAppThemePreferences(selected)
+                                        },
+                                    )
                                 }
-                            } else {
-                                Icon(
-                                    imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
-                                    contentDescription = null,
-                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            }
+                            MineStackItem(index = 1, count = 4, containerColor = stackColor) {
+                                MineCardRow(
+                                    title = stringResource(R.string.mine_section_appearance_theme),
+                                    subtitle = "Live preview, palette, NavBar & Home",
+                                    valuePill = stringResource(theme.colorScheme.displayNameRes),
+                                    icon = Icons.Outlined.Palette,
+                                    badge = badgeOrchid,
+                                    isAmoled = isAmoled,
+                                    onClick = { navController.navigate(Screens.ThemeScreen.route) },
                                 )
                             }
-                        }
-                        MineCardDivider()
-                        MineCardSwitchRow(
-                            title = stringResource(R.string.google_sans_flex_label),
-                            subtitle = stringResource(R.string.google_sans_flex_desc),
-                            icon = Icons.Outlined.FontDownload,
-                            checked = theme.useGoogleSansFlex,
-                            onCheckedChange = { themeViewModel.updateUseGoogleSansFlex(it) },
-                        )
-                    }
-                }
-            }
-
-            // Card (c): Library & Files
-            item {
-                val prefs = appPrefs
-                MineExpressiveCardGroup(title = stringResource(R.string.mine_section_library_files)) {
-                    // Scan Directories (expandable inline + Add/Delete)
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clickable { isDirectoryExpanded = !isDirectoryExpanded }
-                            .padding(horizontal = 16.dp, vertical = 14.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        MineRowIconBox(Icons.Outlined.FolderCopy)
-                        Spacer(modifier = Modifier.width(14.dp))
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = stringResource(R.string.scan_directories),
-                                style = MaterialTheme.typography.bodyLarge,
-                                fontWeight = FontWeight.Medium,
-                                color = MaterialTheme.colorScheme.onSurface,
-                            )
-                            val count = prefs?.scanDirectories?.size ?: 0
-                            if (count > 0) {
-                                Text(
-                                    text = "$count",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                )
-                            }
-                        }
-                        IconButton(
-                            onClick = {
-                                try {
-                                    addScanDirLauncher.launch(null)
-                                } catch (_: ActivityNotFoundException) {
-                                    ToastUtil.show(R.string.no_file_manager_found)
-                                }
-                            },
-                            modifier = Modifier.size(34.dp),
-                        ) {
-                            Icon(
-                                imageVector = Icons.Default.Add,
-                                contentDescription = stringResource(R.string.add_scan_directory),
-                                tint = MaterialTheme.colorScheme.primary,
-                            )
-                        }
-                        Icon(
-                            imageVector = if (isDirectoryExpanded) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
-                            contentDescription = null,
-                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    }
-                    androidx.compose.animation.AnimatedVisibility(
-                        visible = isDirectoryExpanded && prefs != null,
-                        enter = fadeIn() + expandVertically(clip = false),
-                        exit = fadeOut() + shrinkVertically(clip = false),
-                    ) {
-                        Column(modifier = Modifier.padding(start = 20.dp, end = 12.dp, bottom = 8.dp)) {
-                            prefs?.scanDirectories?.forEach { directory ->
-                                val uri = Uri.parse(directory)
-                                val directoryName = uri.lastPathSegment?.substringAfter(":") ?: directory
+                            MineStackItem(index = 2, count = 4, containerColor = stackColor) {
                                 Row(
                                     modifier = Modifier
                                         .fillMaxWidth()
-                                        .padding(vertical = 4.dp),
+                                        .heightIn(min = 60.dp)
+                                        .clickable { showBgPickerDialog = true }
+                                        .padding(horizontal = 16.dp, vertical = 14.dp),
                                     verticalAlignment = Alignment.CenterVertically,
                                 ) {
-                                    Icon(
-                                        imageVector = Icons.Outlined.Folder,
-                                        contentDescription = null,
-                                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                        modifier = Modifier.size(18.dp),
-                                    )
-                                    Spacer(modifier = Modifier.width(10.dp))
-                                    Text(
-                                        text = directoryName,
-                                        style = MaterialTheme.typography.bodyMedium,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
+                                    MinePastelIconBadge(Icons.Outlined.ImageSearch, badgeSky)
+                                    Spacer(modifier = Modifier.width(14.dp))
+                                    Column(
                                         modifier = Modifier.weight(1f),
-                                    )
+                                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                                    ) {
+                                        Text(
+                                            text = stringResource(R.string.home_background_label),
+                                            style = MaterialTheme.typography.bodyLarge,
+                                            fontWeight = FontWeight.Medium,
+                                            color = MaterialTheme.colorScheme.onSurface,
+                                            maxLines = 2,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                        MineValuePill(
+                                            text = if (theme.homeBackgroundImage.isNotBlank()) {
+                                                stringResource(R.string.home_background_custom)
+                                            } else {
+                                                stringResource(R.string.home_background_default)
+                                            },
+                                            isAmoled = isAmoled,
+                                        )
+                                    }
+                                    if (theme.homeBackgroundImage.isNotBlank()) {
+                                        TextButton(
+                                            onClick = { themeViewModel.updateHomeBgImage("") },
+                                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                                        ) {
+                                            Text(stringResource(R.string.home_background_clear))
+                                        }
+                                    } else {
+                                        Icon(
+                                            imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                                            contentDescription = null,
+                                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        )
+                                    }
+                                }
+                            }
+                            MineStackItem(index = 3, count = 4, containerColor = stackColor) {
+                                MineCardSwitchRow(
+                                    title = stringResource(R.string.google_sans_flex_label),
+                                    subtitle = stringResource(R.string.google_sans_flex_desc),
+                                    icon = Icons.Outlined.FontDownload,
+                                    badge = badgePink,
+                                    checked = theme.useGoogleSansFlex,
+                                    onCheckedChange = { themeViewModel.updateUseGoogleSansFlex(it) },
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Section (c): Library & Files
+            item(key = "mine_library_files") {
+                val prefs = appPrefs
+                val opdsSubtitle = when (opdsPrefs.opdsDownloadLocation) {
+                    "saf_tree" -> {
+                        val dirName = Uri.parse(opdsPrefs.opdsSafTreeUri).lastPathSegment?.substringAfter(":")
+                            ?: stringResource(R.string.opds_location_external)
+                        stringResource(R.string.opds_location_external_with_path, dirName)
+                    }
+                    else -> stringResource(R.string.opds_location_app_internal)
+                }
+
+                MineSectionGroup(title = stringResource(R.string.mine_section_library_files)) {
+                    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        // Scan Directories (expandable inline + Add/Delete)
+                        MineStackItem(index = 0, count = 5, containerColor = stackColor) {
+                            Column(modifier = Modifier.fillMaxWidth()) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .heightIn(min = 60.dp)
+                                        .clickable { isDirectoryExpanded = !isDirectoryExpanded }
+                                        .padding(horizontal = 16.dp, vertical = 14.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    MinePastelIconBadge(Icons.Outlined.FolderCopy, badgeEmerald)
+                                    Spacer(modifier = Modifier.width(14.dp))
+                                    Column(
+                                        modifier = Modifier.weight(1f),
+                                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                                    ) {
+                                        Text(
+                                            text = stringResource(R.string.scan_directories),
+                                            style = MaterialTheme.typography.bodyLarge,
+                                            fontWeight = FontWeight.Medium,
+                                            color = MaterialTheme.colorScheme.onSurface,
+                                            maxLines = 2,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                        val count = prefs?.scanDirectories?.size ?: 0
+                                        if (count > 0) {
+                                            MineValuePill(
+                                                text = if (count == 1) "1 folder" else "$count folders",
+                                                isAmoled = isAmoled,
+                                            )
+                                        }
+                                    }
                                     IconButton(
-                                        onClick = { settingsViewModel.prepareDeleteDirectory(directory) },
-                                        modifier = Modifier.size(32.dp),
+                                        onClick = {
+                                            try {
+                                                addScanDirLauncher.launch(null)
+                                            } catch (_: ActivityNotFoundException) {
+                                                ToastUtil.show(R.string.no_file_manager_found)
+                                            }
+                                        },
+                                        modifier = Modifier.size(34.dp),
                                     ) {
                                         Icon(
-                                            imageVector = Icons.Outlined.Delete,
-                                            contentDescription = null,
-                                            tint = MaterialTheme.colorScheme.error,
-                                            modifier = Modifier.size(18.dp),
+                                            imageVector = Icons.Default.Add,
+                                            contentDescription = stringResource(R.string.add_scan_directory),
+                                            tint = MaterialTheme.colorScheme.primary,
+                                        )
+                                    }
+                                    Icon(
+                                        imageVector = if (isDirectoryExpanded) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                }
+                                androidx.compose.animation.AnimatedVisibility(
+                                    visible = isDirectoryExpanded && prefs != null,
+                                    enter = fadeIn() + expandVertically(clip = false),
+                                    exit = fadeOut() + shrinkVertically(clip = false),
+                                ) {
+                                    Column(modifier = Modifier.padding(start = 20.dp, end = 12.dp, bottom = 10.dp)) {
+                                        prefs?.scanDirectories?.forEach { directory ->
+                                            val uri = Uri.parse(directory)
+                                            val directoryName = uri.lastPathSegment?.substringAfter(":") ?: directory
+                                            Row(
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .padding(vertical = 4.dp),
+                                                verticalAlignment = Alignment.CenterVertically,
+                                            ) {
+                                                Icon(
+                                                    imageVector = Icons.Outlined.Folder,
+                                                    contentDescription = null,
+                                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                    modifier = Modifier.size(18.dp),
+                                                )
+                                                Spacer(modifier = Modifier.width(10.dp))
+                                                Text(
+                                                    text = directoryName,
+                                                    style = MaterialTheme.typography.bodyMedium,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis,
+                                                    modifier = Modifier.weight(1f),
+                                                )
+                                                IconButton(
+                                                    onClick = { settingsViewModel.prepareDeleteDirectory(directory) },
+                                                    modifier = Modifier.size(32.dp),
+                                                ) {
+                                                    Icon(
+                                                        imageVector = Icons.Outlined.Delete,
+                                                        contentDescription = null,
+                                                        tint = MaterialTheme.colorScheme.error,
+                                                        modifier = Modifier.size(18.dp),
+                                                    )
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        MineStackItem(index = 1, count = 5, containerColor = stackColor) {
+                            MineCardRow(
+                                title = stringResource(R.string.shelves),
+                                icon = Icons.Outlined.LibraryBooks,
+                                badge = badgeSage,
+                                isAmoled = isAmoled,
+                                onClick = { navController.navigate(Screens.ShelvesScreen.route) },
+                            )
+                        }
+
+                        // OPDS Download Location
+                        MineStackItem(index = 2, count = 5, containerColor = stackColor) {
+                            Column(modifier = Modifier.fillMaxWidth()) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .heightIn(min = 60.dp)
+                                        .clickable {
+                                            if (opdsPrefs.opdsDownloadLocation == "saf_tree") {
+                                                isOpdsExpanded = !isOpdsExpanded
+                                            } else {
+                                                try {
+                                                    opdsDirPickerLauncher.launch(null)
+                                                } catch (_: ActivityNotFoundException) {
+                                                    ToastUtil.show(R.string.no_file_manager_found)
+                                                }
+                                            }
+                                        }
+                                        .padding(horizontal = 16.dp, vertical = 14.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    MinePastelIconBadge(Icons.Outlined.DownloadForOffline, badgeOcean)
+                                    Spacer(modifier = Modifier.width(14.dp))
+                                    Column(
+                                        modifier = Modifier.weight(1f),
+                                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                                    ) {
+                                        Text(
+                                            text = stringResource(R.string.opds_download_location),
+                                            style = MaterialTheme.typography.bodyLarge,
+                                            fontWeight = FontWeight.Medium,
+                                            color = MaterialTheme.colorScheme.onSurface,
+                                            maxLines = 2,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                        MineValuePill(text = opdsSubtitle, isAmoled = isAmoled)
+                                    }
+                                    Icon(
+                                        imageVector = if (opdsPrefs.opdsDownloadLocation == "saf_tree" && isOpdsExpanded) {
+                                            Icons.Default.ExpandLess
+                                        } else {
+                                            Icons.AutoMirrored.Filled.KeyboardArrowRight
+                                        },
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                }
+                                androidx.compose.animation.AnimatedVisibility(
+                                    visible = isOpdsExpanded && opdsPrefs.opdsDownloadLocation == "saf_tree",
+                                    enter = fadeIn() + expandVertically(clip = false),
+                                    exit = fadeOut() + shrinkVertically(clip = false),
+                                ) {
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(start = 66.dp, end = 16.dp, bottom = 10.dp),
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    ) {
+                                        TextButton(
+                                            onClick = {
+                                                isOpdsExpanded = false
+                                                settingsViewModel.updateOpdsDownloadPrefs("app_internal")
+                                            },
+                                        ) {
+                                            Text(stringResource(R.string.opds_location_app_internal))
+                                        }
+                                        TextButton(
+                                            onClick = {
+                                                isOpdsExpanded = false
+                                                try {
+                                                    opdsDirPickerLauncher.launch(null)
+                                                } catch (_: ActivityNotFoundException) {
+                                                    ToastUtil.show(R.string.no_file_manager_found)
+                                                }
+                                            },
+                                        ) {
+                                            Text(stringResource(R.string.opds_location_pick_other))
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        MineStackItem(index = 3, count = 5, containerColor = stackColor) {
+                            MineCardRow(
+                                title = stringResource(R.string.backup_restore_title),
+                                icon = Icons.Outlined.CloudSync,
+                                badge = badgeIndigo,
+                                isAmoled = isAmoled,
+                                onClick = { navController.navigate(Screens.BackupSettingsScreen.route) },
+                            )
+                        }
+
+                        MineStackItem(index = 4, count = 5, containerColor = stackColor) {
+                            MineCardRow(
+                                title = stringResource(R.string.download_records_title),
+                                icon = Icons.Outlined.FileDownloadDone,
+                                badge = badgeSand,
+                                isAmoled = isAmoled,
+                                onClick = { navController.navigate(Screens.DownloadHistoryScreen.route) },
+                            )
+                        }
+                    }
+                }
+            }
+
+            // Section (d): General
+            item(key = "mine_general") {
+                val prefs = appPrefs
+                MineSectionGroup(title = stringResource(R.string.mine_section_general)) {
+                    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        MineStackItem(index = 0, count = 5, containerColor = stackColor) {
+                            Box {
+                                val currentLangLabel = LanguageInfo.fromCode(prefs?.language.orEmpty())?.displayName.orEmpty()
+                                MineCardRow(
+                                    title = stringResource(R.string.language),
+                                    valuePill = currentLangLabel.ifBlank { null },
+                                    icon = Icons.Outlined.Translate,
+                                    badge = badgeCyan,
+                                    isAmoled = isAmoled,
+                                    onClick = { isLanguageMenuExpanded = true },
+                                )
+                                DropdownMenu(
+                                    expanded = isLanguageMenuExpanded,
+                                    onDismissRequest = { isLanguageMenuExpanded = false },
+                                ) {
+                                    LanguageUtil.languageMaps.entries.forEach { entry ->
+                                        DropdownMenuItem(
+                                            text = { Text(entry.value.displayName) },
+                                            onClick = {
+                                                isLanguageMenuExpanded = false
+                                                settingsViewModel.updateLanguage(entry.value)
+                                            },
                                         )
                                     }
                                 }
                             }
                         }
-                    }
 
-                    MineCardDivider()
-                    MineCardRow(
-                        title = stringResource(R.string.shelves),
-                        icon = Icons.Outlined.LibraryBooks,
-                        onClick = { navController.navigate(Screens.ShelvesScreen.route) },
-                    )
-                    MineCardDivider()
-
-                    // OPDS Download Location
-                    val opdsSubtitle = when (opdsPrefs.opdsDownloadLocation) {
-                        "saf_tree" -> {
-                            val dirName = Uri.parse(opdsPrefs.opdsSafTreeUri).lastPathSegment?.substringAfter(":")
-                                ?: stringResource(R.string.opds_location_external)
-                            stringResource(R.string.opds_location_external_with_path, dirName)
-                        }
-                        else -> stringResource(R.string.opds_location_app_internal)
-                    }
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clickable {
-                                if (opdsPrefs.opdsDownloadLocation == "saf_tree") {
-                                    isOpdsExpanded = !isOpdsExpanded
-                                } else {
-                                    try {
-                                        opdsDirPickerLauncher.launch(null)
-                                    } catch (_: ActivityNotFoundException) {
-                                        ToastUtil.show(R.string.no_file_manager_found)
-                                    }
-                                }
-                            }
-                            .padding(horizontal = 16.dp, vertical = 14.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        MineRowIconBox(Icons.Outlined.DownloadForOffline)
-                        Spacer(modifier = Modifier.width(14.dp))
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = stringResource(R.string.opds_download_location),
-                                style = MaterialTheme.typography.bodyLarge,
-                                fontWeight = FontWeight.Medium,
-                                color = MaterialTheme.colorScheme.onSurface,
-                            )
-                            Text(
-                                text = opdsSubtitle,
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
+                        MineStackItem(index = 1, count = 5, containerColor = stackColor) {
+                            MineCardSwitchRow(
+                                title = "Auto-Open Last Book",
+                                subtitle = "Resume reading immediately on launch",
+                                icon = Icons.Outlined.Tune,
+                                badge = badgeSlate,
+                                checked = prefs?.autoOpenLastRead ?: false,
+                                onCheckedChange = { settingsViewModel.updateAutoOpenLastRead(it) },
                             )
                         }
-                        Icon(
-                            imageVector = if (opdsPrefs.opdsDownloadLocation == "saf_tree" && isOpdsExpanded) {
-                                Icons.Default.ExpandLess
-                            } else {
-                                Icons.AutoMirrored.Filled.KeyboardArrowRight
-                            },
-                            contentDescription = null,
-                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    }
-                    androidx.compose.animation.AnimatedVisibility(
-                        visible = isOpdsExpanded && opdsPrefs.opdsDownloadLocation == "saf_tree",
-                        enter = fadeIn() + expandVertically(clip = false),
-                        exit = fadeOut() + shrinkVertically(clip = false),
-                    ) {
-                        Column(modifier = Modifier.padding(start = 24.dp, end = 16.dp, bottom = 8.dp)) {
-                            TextButton(
+
+                        MineStackItem(index = 2, count = 5, containerColor = stackColor) {
+                            MineCardRow(
+                                title = stringResource(R.string.download_fonts),
+                                icon = Icons.Outlined.FontDownload,
+                                badge = badgeViolet,
+                                isAmoled = isAmoled,
+                                onClick = { navController.navigate(Screens.FontManagementScreen.route) },
+                            )
+                        }
+
+                        MineStackItem(index = 3, count = 5, containerColor = stackColor) {
+                            MineCardRow(
+                                title = stringResource(R.string.lookup_history),
+                                icon = Icons.Outlined.History,
+                                badge = badgeSky,
+                                isAmoled = isAmoled,
+                                onClick = { navController.navigate(Screens.LookupHistoryScreen.route) },
+                            )
+                        }
+
+                        MineStackItem(index = 4, count = 5, containerColor = stackColor) {
+                            MineCardRow(
+                                title = "Share Last Log",
+                                subtitle = "Copy & send diagnostic report via WhatsApp",
+                                icon = Icons.Outlined.BugReport,
+                                badge = badgePeach,
+                                isAmoled = isAmoled,
                                 onClick = {
-                                    isOpdsExpanded = false
-                                    settingsViewModel.updateOpdsDownloadPrefs("app_internal")
+                                    com.wxn.reader.util.ErrorReportManager.copyAndShareWhatsAppReport(
+                                        context = context,
+                                        contextHint = "Shared from Mine settings",
+                                    )
                                 },
-                            ) {
-                                Text(stringResource(R.string.opds_location_app_internal))
-                            }
-                            TextButton(
-                                onClick = {
-                                    isOpdsExpanded = false
-                                    try {
-                                        opdsDirPickerLauncher.launch(null)
-                                    } catch (_: ActivityNotFoundException) {
-                                        ToastUtil.show(R.string.no_file_manager_found)
-                                    }
-                                },
-                            ) {
-                                Text(stringResource(R.string.opds_location_pick_other))
-                            }
-                        }
-                    }
-
-                    MineCardDivider()
-                    MineCardRow(
-                        title = stringResource(R.string.backup_restore_title),
-                        icon = Icons.Outlined.CloudSync,
-                        onClick = { navController.navigate(Screens.BackupSettingsScreen.route) },
-                    )
-                    MineCardDivider()
-                    MineCardRow(
-                        title = stringResource(R.string.download_records_title),
-                        icon = Icons.Outlined.FileDownloadDone,
-                        onClick = { navController.navigate(Screens.DownloadHistoryScreen.route) },
-                    )
-                }
-            }
-
-            // Card (d): General
-            item {
-                val prefs = appPrefs
-                MineExpressiveCardGroup(title = stringResource(R.string.mine_section_general)) {
-                    Box {
-                        val currentLangLabel = LanguageInfo.fromCode(prefs?.language.orEmpty())?.displayName.orEmpty()
-                        MineCardRow(
-                            title = stringResource(R.string.language),
-                            subtitle = currentLangLabel.ifBlank { null },
-                            icon = Icons.Outlined.Translate,
-                            onClick = { isLanguageMenuExpanded = true },
-                        )
-                        DropdownMenu(
-                            expanded = isLanguageMenuExpanded,
-                            onDismissRequest = { isLanguageMenuExpanded = false },
-                        ) {
-                            LanguageUtil.languageMaps.entries.forEach { entry ->
-                                DropdownMenuItem(
-                                    text = { Text(entry.value.displayName) },
-                                    onClick = {
-                                        isLanguageMenuExpanded = false
-                                        settingsViewModel.updateLanguage(entry.value)
-                                    },
-                                )
-                            }
-                        }
-                    }
-                    MineCardDivider()
-                    MineCardSwitchRow(
-                        title = stringResource(R.string.auto_open_last_read_file),
-                        icon = Icons.Outlined.Tune,
-                        checked = prefs?.autoOpenLastRead ?: false,
-                        onCheckedChange = { settingsViewModel.updateAutoOpenLastRead(it) },
-                    )
-                    MineCardDivider()
-                    MineCardRow(
-                        title = stringResource(R.string.download_fonts),
-                        icon = Icons.Outlined.FontDownload,
-                        onClick = { navController.navigate(Screens.FontManagementScreen.route) },
-                    )
-                    MineCardDivider()
-                    MineCardRow(
-                        title = stringResource(R.string.lookup_history),
-                        icon = Icons.Outlined.History,
-                        onClick = { navController.navigate(Screens.LookupHistoryScreen.route) },
-                    )
-                    MineCardDivider()
-                    MineCardRow(
-                        title = "Share Last Log",
-                        subtitle = "Copy & send diagnostic report via WhatsApp",
-                        icon = Icons.Outlined.BugReport,
-                        onClick = {
-                            com.wxn.reader.util.ErrorReportManager.copyAndShareWhatsAppReport(
-                                context = context,
-                                contextHint = "Shared from Mine settings",
                             )
-                        },
-                    )
+                        }
+                    }
                 }
             }
 
             if (com.wxn.reader.BuildConfig.ENABLE_UI_LAB) {
-                item {
+                item(key = "mine_ui_lab") {
                     val uiLabState by com.wxn.reader.data.source.local.UiLabPreferences.state.collectAsStateWithLifecycle()
                     var tapCount by remember { mutableStateOf(0) }
 
@@ -641,81 +827,97 @@ fun HomeMinePanel(
                         verticalArrangement = Arrangement.spacedBy(12.dp),
                     ) {
                         if (uiLabState.unlocked) {
-                            MineExpressiveCardGroup(title = "Developer UI Lab") {
-                                UiLabChoiceRow(
-                                    title = "Player Style",
-                                    options = com.wxn.reader.data.source.local.PlayerStylePref.entries,
-                                    selected = uiLabState.playerStyle,
-                                    labelOf = { it.label },
-                                    onSelect = { stylePref ->
-                                        com.wxn.reader.data.source.local.UiLabPreferences.setPlayerStyle(stylePref)
-                                        audioViewModel.updatePlayerButtonStyle(
-                                            if (stylePref == com.wxn.reader.data.source.local.PlayerStylePref.ASYMMETRIC) {
-                                                PlayerButtonStyle.EXPRESSIVE_ASYMMETRIC
-                                            } else {
-                                                PlayerButtonStyle.CLASSIC_CENTERED
-                                            }
+                            MineSectionGroup(title = "Developer UI Lab") {
+                                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                    MineStackItem(index = 0, count = 8, containerColor = stackColor) {
+                                        UiLabChoiceRow(
+                                            title = "Player Style",
+                                            options = com.wxn.reader.data.source.local.PlayerStylePref.entries,
+                                            selected = uiLabState.playerStyle,
+                                            labelOf = { it.label },
+                                            onSelect = { stylePref ->
+                                                com.wxn.reader.data.source.local.UiLabPreferences.setPlayerStyle(stylePref)
+                                                audioViewModel.updatePlayerButtonStyle(
+                                                    if (stylePref == com.wxn.reader.data.source.local.PlayerStylePref.ASYMMETRIC) {
+                                                        PlayerButtonStyle.EXPRESSIVE_ASYMMETRIC
+                                                    } else {
+                                                        PlayerButtonStyle.CLASSIC_CENTERED
+                                                    }
+                                                )
+                                            },
                                         )
-                                    },
-                                )
-                                MineCardDivider()
-                                UiLabChoiceRow(
-                                    title = "Engine Switcher Placement",
-                                    options = com.wxn.reader.data.source.local.EnginePlacementPref.entries,
-                                    selected = uiLabState.enginePlacement,
-                                    labelOf = { it.label },
-                                    onSelect = { com.wxn.reader.data.source.local.UiLabPreferences.setEnginePlacement(it) },
-                                )
-                                MineCardDivider()
-                                UiLabChoiceRow(
-                                    title = "Player Height",
-                                    options = com.wxn.reader.data.source.local.PlayerHeightPref.entries,
-                                    selected = uiLabState.playerHeight,
-                                    labelOf = { it.label },
-                                    onSelect = { com.wxn.reader.data.source.local.UiLabPreferences.setPlayerHeight(it) },
-                                )
-                                MineCardDivider()
-                                UiLabChoiceRow(
-                                    title = "Scroll Physics",
-                                    options = com.wxn.reader.data.source.local.ScrollPhysicsPref.entries,
-                                    selected = uiLabState.scrollPhysics,
-                                    labelOf = { it.label },
-                                    onSelect = { com.wxn.reader.data.source.local.UiLabPreferences.setScrollPhysics(it) },
-                                )
-                                MineCardDivider()
-                                UiLabChoiceRow(
-                                    title = "Cover Seed",
-                                    options = com.wxn.reader.data.source.local.CoverSeedModePref.entries,
-                                    selected = uiLabState.coverSeedMode,
-                                    labelOf = { it.label },
-                                    onSelect = { com.wxn.reader.data.source.local.UiLabPreferences.setCoverSeedMode(it) },
-                                )
-                                MineCardDivider()
-                                MineCardSwitchRow(
-                                    title = "Debug Timing HUD",
-                                    subtitle = "Show cold-start & book-open ms readout",
-                                    icon = Icons.Outlined.QueryStats,
-                                    checked = uiLabState.debugTimingHud,
-                                    onCheckedChange = { com.wxn.reader.data.source.local.UiLabPreferences.setDebugTimingHud(it) },
-                                )
-                                MineCardDivider()
-                                MineCardRow(
-                                    title = "Share Speed & Color Log",
-                                    subtitle = "Copy perf timings, book opens & live color palette",
-                                    icon = Icons.Outlined.QueryStats,
-                                    onClick = {
-                                        com.wxn.reader.data.source.local.PerfColorTelemetry.copyAndShareReport(context)
-                                    },
-                                )
-                                MineCardDivider()
-                                MineCardRow(
-                                    title = "Reset Speed Log Session",
-                                    subtitle = "Clear events & frame counters for a fresh test",
-                                    icon = Icons.Outlined.History,
-                                    onClick = {
-                                        com.wxn.reader.data.source.local.PerfColorTelemetry.resetSession(context)
-                                    },
-                                )
+                                    }
+                                    MineStackItem(index = 1, count = 8, containerColor = stackColor) {
+                                        UiLabChoiceRow(
+                                            title = "Engine Switcher Placement",
+                                            options = com.wxn.reader.data.source.local.EnginePlacementPref.entries,
+                                            selected = uiLabState.enginePlacement,
+                                            labelOf = { it.label },
+                                            onSelect = { com.wxn.reader.data.source.local.UiLabPreferences.setEnginePlacement(it) },
+                                        )
+                                    }
+                                    MineStackItem(index = 2, count = 8, containerColor = stackColor) {
+                                        UiLabChoiceRow(
+                                            title = "Player Height",
+                                            options = com.wxn.reader.data.source.local.PlayerHeightPref.entries,
+                                            selected = uiLabState.playerHeight,
+                                            labelOf = { it.label },
+                                            onSelect = { com.wxn.reader.data.source.local.UiLabPreferences.setPlayerHeight(it) },
+                                        )
+                                    }
+                                    MineStackItem(index = 3, count = 8, containerColor = stackColor) {
+                                        UiLabChoiceRow(
+                                            title = "Scroll Physics",
+                                            options = com.wxn.reader.data.source.local.ScrollPhysicsPref.entries,
+                                            selected = uiLabState.scrollPhysics,
+                                            labelOf = { it.label },
+                                            onSelect = { com.wxn.reader.data.source.local.UiLabPreferences.setScrollPhysics(it) },
+                                        )
+                                    }
+                                    MineStackItem(index = 4, count = 8, containerColor = stackColor) {
+                                        UiLabChoiceRow(
+                                            title = "Cover Seed",
+                                            options = com.wxn.reader.data.source.local.CoverSeedModePref.entries,
+                                            selected = uiLabState.coverSeedMode,
+                                            labelOf = { it.label },
+                                            onSelect = { com.wxn.reader.data.source.local.UiLabPreferences.setCoverSeedMode(it) },
+                                        )
+                                    }
+                                    MineStackItem(index = 5, count = 8, containerColor = stackColor) {
+                                        MineCardSwitchRow(
+                                            title = "Debug Timing HUD",
+                                            subtitle = "Show cold-start & book-open ms readout",
+                                            icon = Icons.Outlined.QueryStats,
+                                            badge = badgeStats,
+                                            checked = uiLabState.debugTimingHud,
+                                            onCheckedChange = { com.wxn.reader.data.source.local.UiLabPreferences.setDebugTimingHud(it) },
+                                        )
+                                    }
+                                    MineStackItem(index = 6, count = 8, containerColor = stackColor) {
+                                        MineCardRow(
+                                            title = "Share Speed & Color Log",
+                                            subtitle = "Copy perf timings, book opens & live color palette",
+                                            icon = Icons.Outlined.QueryStats,
+                                            badge = badgeIndigo,
+                                            isAmoled = isAmoled,
+                                            onClick = {
+                                                com.wxn.reader.data.source.local.PerfColorTelemetry.copyAndShareReport(context)
+                                            },
+                                        )
+                                    }
+                                    MineStackItem(index = 7, count = 8, containerColor = stackColor) {
+                                        MineCardRow(
+                                            title = "Reset Speed Log Session",
+                                            subtitle = "Clear events & frame counters for a fresh test",
+                                            icon = Icons.Outlined.History,
+                                            badge = badgeCoral,
+                                            isAmoled = isAmoled,
+                                            onClick = {
+                                                com.wxn.reader.data.source.local.PerfColorTelemetry.resetSession(context)
+                                            },
+                                        )
+                                    }
+                                }
                             }
                         }
 
@@ -742,7 +944,9 @@ fun HomeMinePanel(
 
         TopHeaderScrollFade(
             fadeHeight = headerTop + 10.dp,
-            modifier = Modifier.align(Alignment.TopCenter),
+            modifier = Modifier
+                .align(Alignment.TopCenter)
+                .graphicsLayer { alpha = scrollFadeAlpha },
         )
     }
 
@@ -761,25 +965,30 @@ fun HomeMinePanel(
 }
 
 @Composable
-private fun MineBrandHeaderCard() {
+private fun MineBrandHeaderCard(
+    containerColor: Color,
+    isAmoled: Boolean,
+) {
     Surface(
-        shape = RoundedCornerShape(24.dp),
-        color = MaterialTheme.colorScheme.surfaceContainerLow,
-        border = BorderStroke(
-            width = 1.dp,
-            color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.25f),
-        ),
+        shape = RoundedCornerShape(28.dp),
+        color = containerColor,
+        tonalElevation = 0.dp,
+        shadowElevation = 0.dp,
+        border = null,
         modifier = Modifier.fillMaxWidth(),
     ) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 20.dp, vertical = 18.dp),
+                .padding(horizontal = 20.dp, vertical = 20.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Surface(
-                shape = RoundedCornerShape(20.dp),
-                color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                shape = RoundedCornerShape(22.dp),
+                color = if (isAmoled) Color(0xFF1A1A20) else MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.65f),
+                tonalElevation = 0.dp,
+                shadowElevation = 0.dp,
+                border = null,
                 modifier = Modifier.size(64.dp),
             ) {
                 Box(contentAlignment = Alignment.Center) {
@@ -791,14 +1000,20 @@ private fun MineBrandHeaderCard() {
                 }
             }
             Spacer(modifier = Modifier.width(16.dp))
-            Text(
-                text = stringResource(R.string.app_name),
-                style = MaterialTheme.typography.headlineSmall,
-                fontWeight = FontWeight.Bold,
-                color = MaterialTheme.colorScheme.onSurface,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
+            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Text(
+                    text = stringResource(R.string.app_name),
+                    style = MaterialTheme.typography.headlineSmall,
+                    fontWeight = FontWeight.Bold,
+                    color = MaterialTheme.colorScheme.onSurface,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                MineValuePill(
+                    text = "v${com.wxn.reader.BuildConfig.VERSION_NAME}",
+                    isAmoled = isAmoled,
+                )
+            }
         }
     }
 }
@@ -806,18 +1021,20 @@ private fun MineBrandHeaderCard() {
 @Composable
 private fun MineQuickActionCard(
     title: String,
+    subtitle: String,
     icon: ImageVector,
+    badge: PastelBadgeColors,
+    containerColor: Color,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     Surface(
         onClick = onClick,
-        shape = RoundedCornerShape(22.dp),
-        color = MaterialTheme.colorScheme.surfaceContainerLow,
-        border = BorderStroke(
-            width = 1.dp,
-            color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.25f),
-        ),
+        shape = RoundedCornerShape(24.dp),
+        color = containerColor,
+        tonalElevation = 0.dp,
+        shadowElevation = 0.dp,
+        border = null,
         modifier = modifier,
     ) {
         Column(
@@ -826,36 +1043,32 @@ private fun MineQuickActionCard(
                 .padding(horizontal = 16.dp, vertical = 16.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            Surface(
-                shape = CircleShape,
-                color = MaterialTheme.colorScheme.primaryContainer,
-                contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
-                modifier = Modifier.size(40.dp),
-            ) {
-                Box(contentAlignment = Alignment.Center) {
-                    Icon(
-                        imageVector = icon,
-                        contentDescription = null,
-                        modifier = Modifier.size(20.dp),
-                    )
-                }
+            MinePastelIconBadge(icon = icon, badge = badge)
+            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Text(
+                    text = title,
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.SemiBold,
+                    color = MaterialTheme.colorScheme.onSurface,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Text(
+                    text = subtitle,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
             }
-            Text(
-                text = title,
-                style = MaterialTheme.typography.titleMedium,
-                fontWeight = FontWeight.SemiBold,
-                color = MaterialTheme.colorScheme.onSurface,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
         }
     }
 }
 
 @Composable
-private fun MineExpressiveCardGroup(
+private fun MineSectionGroup(
     title: String,
-    content: @Composable ColumnScope.() -> Unit,
+    content: @Composable () -> Unit,
 ) {
     Column(
         modifier = Modifier.fillMaxWidth(),
@@ -868,27 +1081,42 @@ private fun MineExpressiveCardGroup(
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             modifier = Modifier.padding(horizontal = 8.dp),
         )
-        Surface(
-            shape = RoundedCornerShape(24.dp),
-            color = MaterialTheme.colorScheme.surfaceContainerLow,
-            border = BorderStroke(
-                width = 1.dp,
-                color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.25f),
-            ),
-            modifier = Modifier.fillMaxWidth(),
-        ) {
-            Column(modifier = Modifier.fillMaxWidth(), content = content)
-        }
+        content()
     }
 }
 
 @Composable
-private fun MineRowIconBox(icon: ImageVector) {
+private fun MineStackItem(
+    index: Int,
+    count: Int,
+    containerColor: Color,
+    content: @Composable () -> Unit,
+) {
     Surface(
-        shape = RoundedCornerShape(12.dp),
-        color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.7f),
-        contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
-        modifier = Modifier.size(38.dp),
+        shape = mineSegmentedShape(index, count),
+        color = containerColor,
+        tonalElevation = 0.dp,
+        shadowElevation = 0.dp,
+        border = null,
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        content()
+    }
+}
+
+@Composable
+private fun MinePastelIconBadge(
+    icon: ImageVector,
+    badge: PastelBadgeColors,
+) {
+    Surface(
+        shape = CircleShape,
+        color = badge.container,
+        contentColor = badge.content,
+        tonalElevation = 0.dp,
+        shadowElevation = 0.dp,
+        border = null,
+        modifier = Modifier.size(40.dp),
     ) {
         Box(contentAlignment = Alignment.Center) {
             Icon(
@@ -901,28 +1129,61 @@ private fun MineRowIconBox(icon: ImageVector) {
 }
 
 @Composable
+private fun MineValuePill(
+    text: String,
+    isAmoled: Boolean,
+) {
+    Surface(
+        shape = CircleShape,
+        color = if (isAmoled) Color(0xFF1F1F24) else MaterialTheme.colorScheme.surfaceContainerHigh,
+        contentColor = MaterialTheme.colorScheme.onSurfaceVariant,
+        tonalElevation = 0.dp,
+        shadowElevation = 0.dp,
+        border = null,
+    ) {
+        Text(
+            text = text,
+            style = MaterialTheme.typography.labelSmall,
+            fontWeight = FontWeight.Medium,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.padding(horizontal = 10.dp, vertical = 3.dp),
+        )
+    }
+}
+
+@Composable
 private fun MineCardRow(
     title: String,
     icon: ImageVector,
+    badge: PastelBadgeColors,
+    isAmoled: Boolean,
     onClick: () -> Unit,
     subtitle: String? = null,
+    valuePill: String? = null,
 ) {
     Row(
         modifier = Modifier
             .fillMaxWidth()
+            .heightIn(min = 60.dp)
             .clickable(onClick = onClick)
             .padding(horizontal = 16.dp, vertical = 14.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        MineRowIconBox(icon)
+        MinePastelIconBadge(icon = icon, badge = badge)
         Spacer(modifier = Modifier.width(14.dp))
-        Column(modifier = Modifier.weight(1f)) {
+        Column(
+            modifier = Modifier
+                .weight(1f)
+                .padding(end = 8.dp),
+            verticalArrangement = Arrangement.spacedBy(3.dp),
+        ) {
             Text(
                 text = title,
                 style = MaterialTheme.typography.bodyLarge,
                 fontWeight = FontWeight.Medium,
                 color = MaterialTheme.colorScheme.onSurface,
-                maxLines = 1,
+                maxLines = 2,
                 overflow = TextOverflow.Ellipsis,
             )
             if (!subtitle.isNullOrBlank()) {
@@ -930,9 +1191,13 @@ private fun MineCardRow(
                     text = subtitle,
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 1,
+                    maxLines = 2,
                     overflow = TextOverflow.Ellipsis,
                 )
+            }
+            if (!valuePill.isNullOrBlank()) {
+                Spacer(modifier = Modifier.height(1.dp))
+                MineValuePill(text = valuePill, isAmoled = isAmoled)
             }
         }
         Icon(
@@ -947,6 +1212,7 @@ private fun MineCardRow(
 private fun MineCardSwitchRow(
     title: String,
     icon: ImageVector,
+    badge: PastelBadgeColors,
     checked: Boolean,
     onCheckedChange: (Boolean) -> Unit,
     subtitle: String? = null,
@@ -954,7 +1220,7 @@ private fun MineCardSwitchRow(
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .heightIn(min = 48.dp)
+            .heightIn(min = 56.dp)
             .toggleable(
                 value = checked,
                 role = Role.Switch,
@@ -963,15 +1229,20 @@ private fun MineCardSwitchRow(
             .padding(horizontal = 16.dp, vertical = 12.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        MineRowIconBox(icon)
+        MinePastelIconBadge(icon = icon, badge = badge)
         Spacer(modifier = Modifier.width(14.dp))
-        Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
+        Column(
+            modifier = Modifier
+                .weight(1f)
+                .padding(end = 12.dp),
+            verticalArrangement = Arrangement.spacedBy(2.dp),
+        ) {
             Text(
                 text = title,
                 style = MaterialTheme.typography.bodyLarge,
                 fontWeight = FontWeight.Medium,
                 color = MaterialTheme.colorScheme.onSurface,
-                maxLines = 1,
+                maxLines = 2,
                 overflow = TextOverflow.Ellipsis,
             )
             if (!subtitle.isNullOrBlank()) {
@@ -991,19 +1262,11 @@ private fun MineCardSwitchRow(
                 Icon(
                     imageVector = if (checked) Icons.Rounded.Check else Icons.Rounded.Close,
                     contentDescription = null,
-                    modifier = Modifier.size(androidx.compose.material3.SwitchDefaults.IconSize),
+                    modifier = Modifier.size(SwitchDefaults.IconSize),
                 )
             },
         )
     }
-}
-
-@Composable
-private fun MineCardDivider() {
-    HorizontalDivider(
-        color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f),
-        modifier = Modifier.padding(start = 68.dp, end = 16.dp),
-    )
 }
 
 @Composable
@@ -1026,41 +1289,23 @@ private fun <T> UiLabChoiceRow(
             fontWeight = FontWeight.Medium,
             color = MaterialTheme.colorScheme.onSurface,
         )
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
-        ) {
-            options.forEach { option ->
-                val isSelected = option == selected
-                Surface(
-                    onClick = { onSelect(option) },
-                    shape = RoundedCornerShape(14.dp),
-                    color = if (isSelected) {
-                        MaterialTheme.colorScheme.primary
-                    } else {
-                        MaterialTheme.colorScheme.surfaceContainerHigh
-                    },
-                    contentColor = if (isSelected) {
-                        MaterialTheme.colorScheme.onPrimary
-                    } else {
-                        MaterialTheme.colorScheme.onSurfaceVariant
-                    },
-                    modifier = Modifier.weight(1f),
-                ) {
-                    Box(
-                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 8.dp),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Text(
-                            text = labelOf(option),
-                            style = MaterialTheme.typography.labelSmall,
-                            fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Medium,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                    }
-                }
-            }
-        }
+        ConnectedChoiceButtonGroup(
+            options = options,
+            selectedOption = selected,
+            labelProvider = { labelOf(it) },
+            showSelectedCheck = false,
+            onSelect = onSelect,
+        )
+    }
+}
+
+private fun mineSegmentedShape(index: Int, count: Int): RoundedCornerShape {
+    if (count <= 1) return RoundedCornerShape(24.dp)
+    val outer = 24.dp
+    val inner = 4.dp
+    return when (index) {
+        0 -> RoundedCornerShape(topStart = outer, topEnd = outer, bottomStart = inner, bottomEnd = inner)
+        count - 1 -> RoundedCornerShape(topStart = inner, topEnd = inner, bottomStart = outer, bottomEnd = outer)
+        else -> RoundedCornerShape(inner)
     }
 }

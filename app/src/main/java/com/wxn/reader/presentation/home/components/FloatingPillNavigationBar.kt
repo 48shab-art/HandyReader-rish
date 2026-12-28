@@ -88,6 +88,7 @@ fun FloatingPillNavigationBar(
     onPillBoundsChanged: (Rect) -> Unit = {},
     onLibraryTabBoundsChanged: (Rect) -> Unit = {},
     onBarHeightChanged: (Int) -> Unit = {},
+    compactMode: Boolean = false,
     trailingContent: (@Composable () -> Unit)? = null,
     modifier: Modifier = Modifier,
 ) {
@@ -127,7 +128,7 @@ fun FloatingPillNavigationBar(
             .fillMaxWidth()
             .onSizeChanged { onBarHeightChanged(it.height) }
             .navigationBarsPadding()
-            .padding(horizontal = 16.dp, vertical = 14.dp),
+            .padding(horizontal = 16.dp, vertical = if (compactMode) 12.dp else 14.dp),
         contentAlignment = Alignment.Center,
     ) {
         Row(
@@ -146,24 +147,24 @@ fun FloatingPillNavigationBar(
             ) {
                 Surface(
                     shape = CircleShape,
-                    color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                    color = if (isAmoled) Color(0xFF101014) else MaterialTheme.colorScheme.surfaceContainerHigh,
                     tonalElevation = 0.dp,
-                    shadowElevation = if (isAmoled) 0.dp else 3.dp,
-                    border = BorderStroke(
-                        width = 1.dp,
-                        color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.18f),
-                    ),
+                    shadowElevation = 0.dp,
+                    border = null,
                 ) {
                     Row(
                         modifier = Modifier
-                            .padding(horizontal = 8.dp, vertical = 8.dp)
+                            .padding(
+                                horizontal = if (compactMode) 6.dp else 8.dp,
+                                vertical = if (compactMode) 6.dp else 8.dp,
+                            )
                             .animateContentSize(
                                 animationSpec = spring(
                                     dampingRatio = Spring.DampingRatioMediumBouncy,
                                     stiffness = Spring.StiffnessMediumLow,
                                 )
                             ),
-                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        horizontalArrangement = Arrangement.spacedBy(if (compactMode) 6.dp else 4.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         tabs.forEach { tab ->
@@ -180,6 +181,7 @@ fun FloatingPillNavigationBar(
                                     tab = tab,
                                     isSelected = selectedTabRow == tab.index,
                                     isLightTheme = isLightTheme,
+                                    compactMode = compactMode,
                                     extraAccessibilityLabel = if (tab.index == 1) libraryOptionsCd else null,
                                     onClick = { onTabSelected(tab.index) },
                                     onSwipeUp = if (tab.index == 1) onLibrarySwipeUp else null,
@@ -242,6 +244,7 @@ private fun FloatingPillTabItem(
     tab: FloatingNavTab,
     isSelected: Boolean,
     isLightTheme: Boolean,
+    compactMode: Boolean = false,
     extraAccessibilityLabel: String?,
     onClick: () -> Unit,
     onSwipeUp: (() -> Unit)?,
@@ -340,7 +343,7 @@ private fun FloatingPillTabItem(
             .graphicsLayer {
                 translationY = animatedDragY
             }
-            .height(54.dp)
+            .height(if (compactMode) 46.dp else 54.dp)
             .clip(CircleShape)
             .selectable(
                 selected = isSelected,
@@ -357,7 +360,14 @@ private fun FloatingPillTabItem(
     ) {
         Row(
             modifier = Modifier
-                .padding(horizontal = if (isSelected) 16.dp else 13.dp)
+                .padding(
+                    horizontal = when {
+                        compactMode && isSelected -> 18.dp
+                        compactMode -> 15.dp
+                        isSelected -> 16.dp
+                        else -> 13.dp
+                    },
+                )
                 .animateContentSize(
                     animationSpec = spring(
                         dampingRatio = Spring.DampingRatioMediumBouncy,
@@ -379,7 +389,7 @@ private fun FloatingPillTabItem(
                     },
             )
             AnimatedVisibility(
-                visible = isSelected,
+                visible = isSelected && !compactMode,
                 enter = fadeIn(tween(150)) + expandHorizontally(
                     animationSpec = spring(
                         dampingRatio = Spring.DampingRatioMediumBouncy,

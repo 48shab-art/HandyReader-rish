@@ -138,4 +138,20 @@ class ThemeViewModel @Inject constructor(
         ExpressiveThemePrefsStore.setCoverArtSeedEnabled(getApplication(), enabled)
         _updateEvent.tryEmit(ThemeUpdateEvent.ThemeUpdated)
     }
+
+    fun updateNavBarStyle(style: com.wxn.reader.data.model.NavBarStylePref) {
+        ExpressiveThemePrefsStore.setNavBarStyle(getApplication(), style)
+    }
+
+    fun updateShowHomeRecentlyRead(show: Boolean) {
+        ExpressiveThemePrefsStore.setShowHomeRecentlyRead(getApplication(), show)
+    }
+
+    fun updateShowHomeReadingHabits(show: Boolean) {
+        ExpressiveThemePrefsStore.setShowHomeReadingHabits(getApplication(), show)
+    }
+
+    fun updateShowHomeGreeting(show: Boolean) {
+        ExpressiveThemePrefsStore.setShowHomeGreeting(getApplication(), show)
+    }
 }

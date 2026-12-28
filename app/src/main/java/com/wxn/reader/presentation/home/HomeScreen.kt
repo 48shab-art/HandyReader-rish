@@ -577,9 +577,14 @@ fun HomeScreen(
         }
         val overlayAboveMiniBarClearance = floatingBottomClearance + miniBarHeightDp
 
+        val expressiveExtras by remember(context) {
+            com.wxn.reader.data.model.ExpressiveThemePrefsStore.observe(context)
+        }.collectAsStateWithLifecycle()
+
         val homeListState = rememberLazyListState()
         val libraryGridState = androidx.compose.foundation.lazy.grid.rememberLazyGridState()
         val libraryListState = rememberLazyListState()
+        val mineListState = rememberLazyListState()
         val homeCollapseRangePx = with(density) { 52.dp.toPx() }
         val homeCompactTitleAlpha by remember(homeListState, homeCollapseRangePx) {
             derivedStateOf {
@@ -587,6 +592,16 @@ fun HomeScreen(
                     1f
                 } else {
                     (homeListState.firstVisibleItemScrollOffset / homeCollapseRangePx).coerceIn(0f, 1f)
+                }
+                ((p - 0.35f) / 0.65f).coerceIn(0f, 1f)
+            }
+        }
+        val mineCompactTitleAlpha by remember(mineListState, homeCollapseRangePx) {
+            derivedStateOf {
+                val p = if (mineListState.firstVisibleItemIndex > 0) {
+                    1f
+                } else {
+                    (mineListState.firstVisibleItemScrollOffset / homeCollapseRangePx).coerceIn(0f, 1f)
                 }
                 ((p - 0.35f) / 0.65f).coerceIn(0f, 1f)
             }
@@ -684,7 +699,11 @@ fun HomeScreen(
                                 toggleSearchMode = {
                                     searchMode = true
                                 },
-                                compactTitleAlpha = if (selectedTabRow == 1) libraryCompactTitleAlpha else 1f,
+                                compactTitleAlpha = when (selectedTabRow) {
+                                    1 -> libraryCompactTitleAlpha
+                                    2 -> mineCompactTitleAlpha
+                                    else -> 1f
+                                },
                             )
                         }
                     }
@@ -698,6 +717,7 @@ fun HomeScreen(
                         val navSep = ((outerExpandProgress - 0.08f) / 0.20f).coerceIn(0f, 1f)
                         FloatingPillNavigationBar(
                             selectedTabRow = selectedTabRow,
+                            compactMode = expressiveExtras.navBarStyle == com.wxn.reader.data.model.NavBarStylePref.COMPACT,
                             modifier = Modifier.graphicsLayer {
                                 translationY = navSep * 20.dp.toPx()
                                 val s = 1f - navSep * 0.04f
@@ -884,6 +904,9 @@ fun HomeScreen(
                                         isAudioPlaying = ttsState.ttsPlayerStatus.isPlaying,
                                         listState = homeListState,
                                         extraBottomPadding = miniBarHeightDp,
+                                        showRecentlyRead = expressiveExtras.showHomeRecentlyRead,
+                                        showReadingHabits = expressiveExtras.showHomeReadingHabits,
+                                        showGreeting = expressiveExtras.showHomeGreeting,
                                     )
                                 }
                                 1 -> HomeShelfsPanel(
@@ -899,6 +922,7 @@ fun HomeScreen(
                                     innerPadding = innerPadding,
                                     viewModel = viewModel,
                                     extraBottomPadding = miniBarHeightDp,
+                                    listState = mineListState,
                                 )
                             }
                         }

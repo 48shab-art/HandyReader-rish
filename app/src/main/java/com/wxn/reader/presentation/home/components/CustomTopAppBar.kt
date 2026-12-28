@@ -167,6 +167,7 @@ fun HeaderCircleIconButton(
         contentColor = MaterialTheme.colorScheme.onSurface,
         tonalElevation = 0.dp,
         shadowElevation = 0.dp,
+        border = null,
         modifier = modifier.size(42.dp),
     ) {
         Box(contentAlignment = Alignment.Center) {
@@ -200,7 +201,7 @@ fun CustomTopAppBar(
     var showConfirmDialog by remember { mutableStateOf(false) }
     var shelfToRemove by remember { mutableStateOf<Shelf?>(null) }
     val selectedTabRow by viewModel.selectedTabRow.collectAsState()
-    val effectiveTitleAlpha = if (selectedTabRow == 1 && !selectionMode) compactTitleAlpha else 1f
+    val effectiveTitleAlpha = if ((selectedTabRow == 1 && !selectionMode) || selectedTabRow == 2) compactTitleAlpha else 1f
 
     SeamlessSplitHeaderRow {
         // Left side: selection close + count OR screen title + optional count chip
