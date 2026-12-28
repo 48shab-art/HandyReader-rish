@@ -772,7 +772,7 @@ fun MiniNowPlayingBar(
                 val liftScale = if (t <= 0.14f) (1f + tensionFrac * 0.022f) * detentPop.value else detentPop.value
                 val dynamicShadowDp = when {
                     isAmoled -> 0.dp
-                    t <= 0.09f -> 6.dp + (tensionFrac * 6.dp)
+                    t <= 0.09f -> lerp(6.dp, 12.dp, tensionFrac)
                     else -> lerp(12.dp, 0.dp, ((t - 0.09f) / 0.91f).coerceIn(0f, 1f))
                 }
                 Surface(
