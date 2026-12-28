@@ -80,7 +80,7 @@ private fun LegendList() {
                         .size(16.dp)
                         .background(
                             color = level.color(),
-                            shape = RoundedCornerShape(2.dp)
+                            shape = RoundedCornerShape(5.dp)
                         )
                 )
                 Text(

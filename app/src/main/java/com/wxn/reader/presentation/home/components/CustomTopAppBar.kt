@@ -149,19 +149,14 @@ fun HeaderCircleIconButton(
     modifier: Modifier = Modifier,
     enabled: Boolean = true,
 ) {
-    val isLightTheme = MaterialTheme.colorScheme.surface.luminance() > 0.5f
-    val borderColor = MaterialTheme.colorScheme.outlineVariant.copy(
-        alpha = if (isLightTheme) 0.50f else 0.30f
-    )
     Surface(
         onClick = onClick,
         enabled = enabled,
         shape = CircleShape,
         color = MaterialTheme.colorScheme.surfaceContainerHigh,
         contentColor = MaterialTheme.colorScheme.onSurface,
-        tonalElevation = 4.dp,
-        shadowElevation = 6.dp,
-        border = BorderStroke(1.dp, borderColor),
+        tonalElevation = 0.dp,
+        shadowElevation = 0.dp,
         modifier = modifier.size(42.dp),
     ) {
         Box(contentAlignment = Alignment.Center) {
@@ -196,10 +191,6 @@ fun CustomTopAppBar(
     var shelfToRemove by remember { mutableStateOf<Shelf?>(null) }
     val isAddingBook by viewModel.isAddingBooks.collectAsState()
     val selectedTabRow by viewModel.selectedTabRow.collectAsState()
-    val isLightTheme = MaterialTheme.colorScheme.surface.luminance() > 0.5f
-    val pillBorderColor = MaterialTheme.colorScheme.outlineVariant.copy(
-        alpha = if (isLightTheme) 0.50f else 0.30f
-    )
 
     SeamlessSplitHeaderRow {
         // Left side: selection close + count OR screen title + optional count chip
@@ -275,9 +266,8 @@ fun CustomTopAppBar(
                     shape = CircleShape,
                     color = MaterialTheme.colorScheme.surfaceContainerHigh,
                     contentColor = MaterialTheme.colorScheme.onSurface,
-                    tonalElevation = 4.dp,
-                    shadowElevation = 6.dp,
-                    border = BorderStroke(1.dp, pillBorderColor),
+                    tonalElevation = 0.dp,
+                    shadowElevation = 0.dp,
                 ) {
                     Row(
                         modifier = Modifier.padding(horizontal = 4.dp, vertical = 3.dp),

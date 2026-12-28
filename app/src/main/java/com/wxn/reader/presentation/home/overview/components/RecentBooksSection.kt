@@ -28,11 +28,14 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.wxn.base.bean.Book
 import com.wxn.reader.R
 import com.wxn.reader.data.dto.FileType
@@ -132,10 +135,12 @@ fun RecentBooksSection(
 
 @Composable
 private fun RecentBookCover(book: Book, onClick: () -> Unit) {
+    val formatLabel = resolveBookFormatLabel(book)
+    val showProgress = book.progress >= 1f
     Column(
         modifier = Modifier
             .width(96.dp)
-            .clip(RoundedCornerShape(16.dp))
+            .clip(RoundedCornerShape(18.dp))
             .clickable(onClick = onClick)
             .padding(bottom = 4.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
@@ -145,7 +150,7 @@ private fun RecentBookCover(book: Book, onClick: () -> Unit) {
                 .width(96.dp)
                 .height(144.dp)
                 .sharedBookCoverBounds(book.id)
-                .clip(RoundedCornerShape(16.dp))
+                .clip(RoundedCornerShape(18.dp))
                 .background(MaterialTheme.colorScheme.surfaceVariant),
         ) {
             BookCover(
@@ -155,13 +160,71 @@ private fun RecentBookCover(book: Book, onClick: () -> Unit) {
                 isAudiobook = stringToFileType(book.fileType) == FileType.AUDIOBOOK,
                 modifier = Modifier.fillMaxSize(),
                 bookSource = book.source,
-                shape = RoundedCornerShape(16.dp),
+                shape = RoundedCornerShape(18.dp),
             )
+            Box(
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .fillMaxWidth()
+                    .height(44.dp)
+                    .background(
+                        Brush.verticalGradient(
+                            colors = listOf(
+                                Color.Transparent,
+                                Color.Black.copy(alpha = 0.58f),
+                            )
+                        )
+                    ),
+            )
+            Row(
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .fillMaxWidth()
+                    .padding(horizontal = 6.dp, vertical = 6.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Surface(
+                    shape = RoundedCornerShape(6.dp),
+                    color = Color.Black.copy(alpha = 0.62f),
+                    contentColor = Color.White,
+                ) {
+                    Text(
+                        text = formatLabel,
+                        style = MaterialTheme.typography.labelSmall.copy(
+                            fontSize = 9.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            lineHeight = 11.sp,
+                        ),
+                        maxLines = 1,
+                        modifier = Modifier.padding(horizontal = 5.dp, vertical = 2.dp),
+                    )
+                }
+                if (showProgress) {
+                    Surface(
+                        shape = RoundedCornerShape(6.dp),
+                        color = Color.Black.copy(alpha = 0.62f),
+                        contentColor = Color.White,
+                    ) {
+                        Text(
+                            text = "${book.progress.toInt()}%",
+                            style = MaterialTheme.typography.labelSmall.copy(
+                                fontSize = 9.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                lineHeight = 11.sp,
+                            ),
+                            maxLines = 1,
+                            modifier = Modifier.padding(horizontal = 5.dp, vertical = 2.dp),
+                        )
+                    }
+                }
+            }
         }
         Spacer(Modifier.height(6.dp))
         Text(
             text = book.title,
             style = MaterialTheme.typography.labelMedium,
+            color = MaterialTheme.colorScheme.onSurface,
             maxLines = 2,
             overflow = TextOverflow.Ellipsis,
             textAlign = TextAlign.Center,

@@ -142,18 +142,17 @@ fun LibraryInlineAddFab(
             label = "fabContentColor",
         )
 
+        val isAmoled = com.wxn.reader.ui.theme.LocalAmoledBlack.current
         Surface(
             onClick = onToggleExpand,
             shape = CircleShape,
             color = containerColor,
             contentColor = contentColor,
-            tonalElevation = 4.dp,
-            shadowElevation = 10.dp,
+            tonalElevation = 0.dp,
+            shadowElevation = if (isAmoled) 0.dp else 3.dp,
             border = BorderStroke(
                 width = 1.dp,
-                color = MaterialTheme.colorScheme.outlineVariant.copy(
-                    alpha = if (isLightTheme) 0.45f else 0.28f
-                ),
+                color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.18f),
             ),
             modifier = Modifier.size(74.dp),
         ) {
@@ -246,19 +245,17 @@ private fun LibraryMenuCapsulePill(
     label: String,
     onClick: () -> Unit,
 ) {
-    val isLightTheme = MaterialTheme.colorScheme.surface.luminance() > 0.5f
+    val isAmoled = com.wxn.reader.ui.theme.LocalAmoledBlack.current
     Surface(
         onClick = onClick,
         shape = CircleShape,
         color = MaterialTheme.colorScheme.primaryContainer,
         contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
-        tonalElevation = 6.dp,
-        shadowElevation = 8.dp,
+        tonalElevation = 0.dp,
+        shadowElevation = if (isAmoled) 0.dp else 3.dp,
         border = BorderStroke(
             width = 1.dp,
-            color = MaterialTheme.colorScheme.outlineVariant.copy(
-                alpha = if (isLightTheme) 0.42f else 0.25f,
-            ),
+            color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.18f),
         ),
     ) {
         Row(

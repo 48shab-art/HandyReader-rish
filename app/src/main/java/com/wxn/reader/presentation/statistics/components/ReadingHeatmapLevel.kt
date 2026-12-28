@@ -22,11 +22,11 @@ enum class ReadingHeatmapLevel(
     /** Alpha applied to the base color. */
     val alpha: Float,
 ) {
-    NONE(0, 1, 0.1f),
-    LIGHT(1, 15, 0.2f),
-    MODERATE(15, 30, 0.4f),
-    ACTIVE(30, 60, 0.6f),
-    INTENSE(60, 120, 0.8f),
+    NONE(0, 1, 0.85f),
+    LIGHT(1, 15, 0.28f),
+    MODERATE(15, 30, 0.52f),
+    ACTIVE(30, 60, 0.76f),
+    INTENSE(60, 120, 0.90f),
     DEEP(120, null, 1.0f);
 
     companion object {
@@ -45,14 +45,16 @@ enum class ReadingHeatmapLevel(
 /**
  * Resolves the level color against the current theme. Kept `@Composable` so that
  * both heatmap cells and legend swatches track the same theme color source,
- * staying consistent across light/dark mode switches.
+ * staying consistent across dynamic, preset, light, dark, and AMOLED themes.
  */
 @Composable
 fun ReadingHeatmapLevel.color(): Color {
-    val base = if (this == ReadingHeatmapLevel.NONE) {
-        MaterialTheme.colorScheme.onSurfaceVariant
+    val isAmoled = com.wxn.reader.ui.theme.LocalAmoledBlack.current
+    return if (this == ReadingHeatmapLevel.NONE) {
+        MaterialTheme.colorScheme.surfaceContainerHighest.copy(
+            alpha = if (isAmoled) 0.55f else 0.85f
+        )
     } else {
-        MaterialTheme.colorScheme.onSurface
+        MaterialTheme.colorScheme.primary.copy(alpha = alpha)
     }
-    return base.copy(alpha = alpha)
 }

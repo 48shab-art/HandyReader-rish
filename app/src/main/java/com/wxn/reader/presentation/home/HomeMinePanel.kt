@@ -6,6 +6,10 @@ import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.clickable
@@ -128,8 +132,8 @@ fun HomeMinePanel(
     val statusBarTop = WindowInsets.statusBars.union(WindowInsets.displayCutout)
         .asPaddingValues().calculateTopPadding()
     val headerTop = innerPadding.calculateTopPadding().coerceAtLeast(statusBarTop + 64.dp)
-    val bottomContentPadding = (innerPadding.calculateBottomPadding() + 16.dp)
-        .coerceAtLeast(110.dp + navBarBottom) + extraBottomPadding
+    val bottomContentPadding = (innerPadding.calculateBottomPadding() + 48.dp)
+        .coerceAtLeast(156.dp + navBarBottom) + extraBottomPadding
 
     val appPrefs by settingsViewModel.appPreferences.collectAsStateWithLifecycle()
     val opdsPrefs by settingsViewModel.opdsDownloadPrefs.collectAsStateWithLifecycle()
@@ -416,7 +420,11 @@ fun HomeMinePanel(
                             tint = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
                     }
-                    androidx.compose.animation.AnimatedVisibility(visible = isDirectoryExpanded && prefs != null) {
+                    androidx.compose.animation.AnimatedVisibility(
+                        visible = isDirectoryExpanded && prefs != null,
+                        enter = fadeIn() + expandVertically(clip = false),
+                        exit = fadeOut() + shrinkVertically(clip = false),
+                    ) {
                         Column(modifier = Modifier.padding(start = 20.dp, end = 12.dp, bottom = 8.dp)) {
                             prefs?.scanDirectories?.forEach { directory ->
                                 val uri = Uri.parse(directory)
@@ -518,7 +526,11 @@ fun HomeMinePanel(
                             tint = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
                     }
-                    androidx.compose.animation.AnimatedVisibility(visible = isOpdsExpanded && opdsPrefs.opdsDownloadLocation == "saf_tree") {
+                    androidx.compose.animation.AnimatedVisibility(
+                        visible = isOpdsExpanded && opdsPrefs.opdsDownloadLocation == "saf_tree",
+                        enter = fadeIn() + expandVertically(clip = false),
+                        exit = fadeOut() + shrinkVertically(clip = false),
+                    ) {
                         Column(modifier = Modifier.padding(start = 24.dp, end = 16.dp, bottom = 8.dp)) {
                             TextButton(
                                 onClick = {

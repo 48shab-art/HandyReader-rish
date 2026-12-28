@@ -14,6 +14,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.compose.material3.ColorScheme
 import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
 import androidx.compose.material3.MaterialExpressiveTheme
@@ -212,17 +213,22 @@ fun ReadTheme(
                     if (com.wxn.reader.BuildConfig.ENABLE_UI_LAB && uiLabState.debugTimingHud) {
                         androidx.compose.material3.Surface(
                             shape = androidx.compose.foundation.shape.CircleShape,
-                            color = androidx.compose.material3.MaterialTheme.colorScheme.inverseSurface.copy(alpha = 0.88f),
+                            color = androidx.compose.material3.MaterialTheme.colorScheme.inverseSurface.copy(alpha = 0.78f),
                             contentColor = androidx.compose.material3.MaterialTheme.colorScheme.inverseOnSurface,
+                            tonalElevation = 0.dp,
+                            shadowElevation = 0.dp,
                             modifier = androidx.compose.ui.Modifier
-                                .align(androidx.compose.ui.Alignment.TopEnd)
+                                .align(androidx.compose.ui.Alignment.TopCenter)
                                 .statusBarsPadding()
-                                .padding(top = 8.dp, end = 12.dp),
+                                .padding(top = 6.dp),
                         ) {
                             androidx.compose.material3.Text(
                                 text = "Start ${coldStartMs}ms · Open ${bookOpenMs}ms",
-                                style = androidx.compose.material3.MaterialTheme.typography.labelSmall,
-                                modifier = androidx.compose.ui.Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                                style = androidx.compose.material3.MaterialTheme.typography.labelSmall.copy(
+                                    fontSize = 10.sp,
+                                    lineHeight = 12.sp,
+                                ),
+                                modifier = androidx.compose.ui.Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
                             )
                         }
                     }

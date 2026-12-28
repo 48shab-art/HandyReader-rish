@@ -120,6 +120,7 @@ fun FloatingPillNavigationBar(
     }
 
     val isLightTheme = MaterialTheme.colorScheme.surface.luminance() > 0.5f
+    val isAmoled = com.wxn.reader.ui.theme.LocalAmoledBlack.current
 
     Box(
         modifier = modifier
@@ -130,7 +131,9 @@ fun FloatingPillNavigationBar(
         contentAlignment = Alignment.Center,
     ) {
         Row(
-            modifier = Modifier.fillMaxWidth(),
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(vertical = 2.dp),
             horizontalArrangement = Arrangement.spacedBy(10.dp, Alignment.CenterHorizontally),
             verticalAlignment = Alignment.CenterVertically,
         ) {
@@ -144,13 +147,11 @@ fun FloatingPillNavigationBar(
                 Surface(
                     shape = CircleShape,
                     color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                    tonalElevation = 4.dp,
-                    shadowElevation = 10.dp,
+                    tonalElevation = 0.dp,
+                    shadowElevation = if (isAmoled) 0.dp else 3.dp,
                     border = BorderStroke(
                         width = 1.dp,
-                        color = MaterialTheme.colorScheme.outlineVariant.copy(
-                            alpha = if (isLightTheme) 0.55f else 0.35f
-                        ),
+                        color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.18f),
                     ),
                 ) {
                     Row(
@@ -203,13 +204,14 @@ fun LibrarySwipeHintPill(
     onDismiss: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    val isAmoled = com.wxn.reader.ui.theme.LocalAmoledBlack.current
     Surface(
         onClick = onDismiss,
         shape = CircleShape,
         color = MaterialTheme.colorScheme.inverseSurface,
         contentColor = MaterialTheme.colorScheme.inverseOnSurface,
-        shadowElevation = 6.dp,
-        tonalElevation = 2.dp,
+        shadowElevation = if (isAmoled) 0.dp else 3.dp,
+        tonalElevation = 0.dp,
         modifier = modifier,
     ) {
         Row(
@@ -384,10 +386,12 @@ private fun FloatingPillTabItem(
                         stiffness = Spring.StiffnessMediumLow,
                     ),
                     expandFrom = Alignment.Start,
+                    clip = false,
                 ),
                 exit = fadeOut(tween(100)) + shrinkHorizontally(
                     animationSpec = tween(140),
                     shrinkTowards = Alignment.Start,
+                    clip = false,
                 ),
             ) {
                 Row(verticalAlignment = Alignment.CenterVertically) {

@@ -3,32 +3,55 @@ package com.wxn.reader.presentation.home.overview
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.calculateEndPadding
 import androidx.compose.foundation.layout.calculateStartPadding
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.displayCutout
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBars
+import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.union
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.wxn.base.bean.Book
+import com.wxn.reader.R
 import com.wxn.reader.presentation.home.components.TopHeaderScrollFade
 import com.wxn.reader.presentation.home.overview.components.HeatmapCard
 import com.wxn.reader.presentation.home.overview.components.HeroReadingCard
 import com.wxn.reader.presentation.home.overview.components.RecentBooksSection
+import com.wxn.reader.ui.theme.LocalAmoledBlack
 
 /****
  * 首页Tab页面
@@ -37,8 +60,12 @@ import com.wxn.reader.presentation.home.overview.components.RecentBooksSection
 fun HomeOverviewPanel(
     contentPadding: PaddingValues,
     onOpenBook: (Book) -> Unit,
+    onListenBook: (Book) -> Unit = onOpenBook,
     onImportClick: () -> Unit,
     onNavigateToStatistics: () -> Unit,
+    activeAudioBookId: Long = -1L,
+    isAudioPlaying: Boolean = false,
+    listState: LazyListState = rememberLazyListState(),
     extraBottomPadding: Dp = 0.dp,
     viewModel: HomeOverviewViewModel = hiltViewModel(),
 ) {
@@ -48,43 +75,91 @@ fun HomeOverviewPanel(
     val heatmapData by viewModel.heatmapData.collectAsStateWithLifecycle()
     val isInitialLoading by viewModel.isInitialLoading.collectAsStateWithLifecycle()
     val layoutDirection = LocalLayoutDirection.current
+    val density = LocalDensity.current
+    val isAmoled = LocalAmoledBlack.current
     val navBarBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
     val statusBarTop = WindowInsets.statusBars.union(WindowInsets.displayCutout)
         .asPaddingValues().calculateTopPadding()
     val headerTop = contentPadding.calculateTopPadding().coerceAtLeast(statusBarTop + 64.dp)
-    val bottomContentPadding = (contentPadding.calculateBottomPadding() + 32.dp)
-        .coerceAtLeast(132.dp + navBarBottom) + extraBottomPadding
+    val bottomContentPadding = (contentPadding.calculateBottomPadding() + 48.dp)
+        .coerceAtLeast(156.dp + navBarBottom) + extraBottomPadding
+
+    val collapseRangePx = with(density) { 52.dp.toPx() }
+    val collapseProgress by remember(listState, collapseRangePx) {
+        derivedStateOf {
+            if (listState.firstVisibleItemIndex > 0) {
+                1f
+            } else {
+                (listState.firstVisibleItemScrollOffset / collapseRangePx).coerceIn(0f, 1f)
+            }
+        }
+    }
+    val scrollFadeAlpha by remember {
+        derivedStateOf { ((collapseProgress - 0.08f) / 0.52f).coerceIn(0f, 1f) }
+    }
 
     Box(modifier = Modifier.fillMaxSize()) {
         if (isInitialLoading) {
-            // Quiet theme-matched surface while first Room emission settles (prevents new-user flash)
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .background(MaterialTheme.colorScheme.background),
+            HomeOverviewSkeleton(
+                topPadding = statusBarTop + 8.dp,
+                startPadding = contentPadding.calculateStartPadding(layoutDirection),
+                endPadding = contentPadding.calculateEndPadding(layoutDirection),
+                bottomPadding = bottomContentPadding,
+                isAmoled = isAmoled,
             )
         } else {
             LazyColumn(
+                state = listState,
                 modifier = Modifier.fillMaxSize(),
                 flingBehavior = com.wxn.reader.navigation.rememberConfiguredFlingBehavior(),
                 contentPadding = PaddingValues(
                     start = contentPadding.calculateStartPadding(layoutDirection),
-                    top = headerTop + 16.dp,
+                    top = statusBarTop + 8.dp,
                     end = contentPadding.calculateEndPadding(layoutDirection),
                     bottom = bottomContentPadding,
                 ),
                 verticalArrangement = Arrangement.spacedBy(16.dp),
             ) {
-                item {
+                item(key = "home_large_header") {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .defaultMinSize(minHeight = 48.dp)
+                            .padding(start = 20.dp, end = 72.dp, top = 4.dp, bottom = 2.dp)
+                            .graphicsLayer {
+                                alpha = (1f - collapseProgress * 1.45f).coerceIn(0f, 1f)
+                                translationY = -collapseProgress * 8.dp.toPx()
+                            },
+                        contentAlignment = Alignment.CenterStart,
+                    ) {
+                        Text(
+                            text = stringResource(R.string.home),
+                            style = MaterialTheme.typography.displaySmall.copy(
+                                fontSize = 32.sp,
+                                lineHeight = 38.sp,
+                                fontWeight = FontWeight.Bold,
+                                letterSpacing = (-0.5).sp,
+                            ),
+                            color = MaterialTheme.colorScheme.onBackground,
+                            maxLines = 1,
+                        )
+                    }
+                }
+
+                item(key = "home_hero") {
+                    val isAudioActiveForHero = heroBook != null && activeAudioBookId > 0L && heroBook?.id == activeAudioBookId
                     HeroReadingCard(
                         book = heroBook,
                         isLoading = false,
                         onOpenBook = onOpenBook,
+                        onListenBook = onListenBook,
                         onImportClick = onImportClick,
+                        isAudioActiveForBook = isAudioActiveForHero,
+                        isAudioPlayingForBook = isAudioActiveForHero && isAudioPlaying,
                     )
                 }
 
-                item {
+                item(key = "home_recent") {
                     RecentBooksSection(
                         books = recentBooks,
                         isLoading = false,
@@ -94,7 +169,7 @@ fun HomeOverviewPanel(
                     )
                 }
 
-                item {
+                item(key = "home_heatmap") {
                     HeatmapCard(
                         readingActivities = heatmapData,
                         windowStartMillis = viewModel.heatmapWindowStart,
@@ -106,7 +181,112 @@ fun HomeOverviewPanel(
 
         TopHeaderScrollFade(
             fadeHeight = headerTop + 10.dp,
-            modifier = Modifier.align(Alignment.TopCenter),
+            modifier = Modifier
+                .align(Alignment.TopCenter)
+                .graphicsLayer {
+                    alpha = if (isInitialLoading) 0f else scrollFadeAlpha
+                },
         )
+    }
+}
+
+@Composable
+private fun HomeOverviewSkeleton(
+    topPadding: Dp,
+    startPadding: Dp,
+    endPadding: Dp,
+    bottomPadding: Dp,
+    isAmoled: Boolean,
+) {
+    val blockColor = if (isAmoled) {
+        Color(0xFF101014)
+    } else {
+        MaterialTheme.colorScheme.surfaceContainerHigh
+    }
+
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(MaterialTheme.colorScheme.background)
+            .padding(
+                start = startPadding,
+                top = topPadding,
+                end = endPadding,
+                bottom = bottomPadding,
+            ),
+        verticalArrangement = Arrangement.spacedBy(16.dp),
+    ) {
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .defaultMinSize(minHeight = 48.dp)
+                .padding(start = 20.dp, end = 72.dp, top = 4.dp, bottom = 2.dp),
+            contentAlignment = Alignment.CenterStart,
+        ) {
+            Text(
+                text = stringResource(R.string.home),
+                style = MaterialTheme.typography.displaySmall.copy(
+                    fontSize = 32.sp,
+                    lineHeight = 38.sp,
+                    fontWeight = FontWeight.Bold,
+                    letterSpacing = (-0.5).sp,
+                ),
+                color = MaterialTheme.colorScheme.onBackground,
+                maxLines = 1,
+            )
+        }
+
+        // Hero card silhouette (28dp)
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp)
+                .height(196.dp)
+                .clip(RoundedCornerShape(28.dp))
+                .background(blockColor),
+        )
+
+        // Recent section header + 3 horizontal cover silhouettes (18dp)
+        Column(
+            modifier = Modifier.fillMaxWidth(),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Box(
+                modifier = Modifier
+                    .padding(horizontal = 20.dp)
+                    .width(124.dp)
+                    .height(20.dp)
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(blockColor),
+            )
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp),
+                horizontalArrangement = Arrangement.spacedBy(14.dp),
+            ) {
+                repeat(3) {
+                    Box(
+                        modifier = Modifier
+                            .width(96.dp)
+                            .height(144.dp)
+                            .clip(RoundedCornerShape(18.dp))
+                            .background(blockColor),
+                    )
+                }
+            }
+        }
+
+        // Reading Habits card silhouette (28dp)
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp)
+                .height(180.dp)
+                .clip(RoundedCornerShape(28.dp))
+                .background(blockColor),
+        )
+
+        Spacer(modifier = Modifier.height(8.dp))
     }
 }

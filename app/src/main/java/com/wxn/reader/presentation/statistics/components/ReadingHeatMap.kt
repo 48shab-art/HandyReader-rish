@@ -81,6 +81,10 @@ fun ReadingHeatmap(
         scrollState.animateScrollTo(scrollState.maxValue)
     }
 
+    val isAmoled = com.wxn.reader.ui.theme.LocalAmoledBlack.current
+    val placeholderColor = MaterialTheme.colorScheme.surfaceContainerHighest.copy(
+        alpha = if (isAmoled) 0.30f else 0.42f
+    )
     Column(modifier = modifier) {
         Row(
             modifier = Modifier
@@ -93,15 +97,15 @@ fun ReadingHeatmap(
                         if (cellIndex < leadingBlanks) {
                             // 窗口起点之前(更早的日期)的对齐占位,不推进日期,
                             // 仅用于把窗口起点对齐到它真实的星期几那一行。
-                                Box(
-                                    modifier = Modifier
-                                        .size(20.dp)
-                                        .padding(1.5.dp)
-                                        .background(
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.05f),
-                                            shape = RoundedCornerShape(4.dp)
-                                        )
-                                )
+                            Box(
+                                modifier = Modifier
+                                    .size(20.dp)
+                                    .padding(1.5.dp)
+                                    .background(
+                                        color = placeholderColor,
+                                        shape = RoundedCornerShape(5.dp)
+                                    )
+                            )
                         } else {
                             val currentDate = calendar.timeInMillis
                             if (currentDate <= currentCalendar.timeInMillis) {
@@ -109,7 +113,7 @@ fun ReadingHeatmap(
                                     .atZone(ZoneId.systemDefault())
                                     .toLocalDate()
                                 val readingData = sortedData[currentLocalDate] ?: emptyList()
-                                val readingTime = readingData.sumOf { it.readingTime  } / 60000 // Convert to minutes
+                                val readingTime = readingData.sumOf { it.readingTime } / 60000 // Convert to minutes
 
                                 Box(
                                     modifier = Modifier
@@ -117,7 +121,7 @@ fun ReadingHeatmap(
                                         .padding(1.5.dp)
                                         .background(
                                             color = getColorForReadingTime(readingTime),
-                                            shape = RoundedCornerShape(4.dp)
+                                            shape = RoundedCornerShape(5.dp)
                                         )
                                 )
                             } else {
@@ -126,8 +130,8 @@ fun ReadingHeatmap(
                                         .size(20.dp)
                                         .padding(1.5.dp)
                                         .background(
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.05f),
-                                            shape = RoundedCornerShape(4.dp)
+                                            color = placeholderColor,
+                                            shape = RoundedCornerShape(5.dp)
                                         )
                                 )
                             }

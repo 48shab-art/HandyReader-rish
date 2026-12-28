@@ -1387,10 +1387,41 @@ class MainReadViewModel @Inject constructor(
     private var searchJob: Job? = null
     private var isNavigatingToResult = false
 
-    private companion object {
-        const val LOADING_SHOW_DELAY_MS = 300L
-        const val LOADING_MIN_DISPLAY_MS = 500L
-        const val LOADING_TIMEOUT_MS = 18_000L
+    companion object {
+        private const val LOADING_SHOW_DELAY_MS = 300L
+        private const val LOADING_MIN_DISPLAY_MS = 500L
+        private const val LOADING_TIMEOUT_MS = 18_000L
+
+        @Volatile
+        private var pendingAutoListenBookId: Long = -1L
+
+        fun requestAutoListen(bookId: Long) {
+            if (bookId > 0L) pendingAutoListenBookId = bookId
+        }
+
+        fun clearAutoListen() {
+            pendingAutoListenBookId = -1L
+        }
+    }
+
+    private fun consumePendingAutoListen(bookId: Long) {
+        if (bookId <= 0L || pendingAutoListenBookId != bookId) return
+        pendingAutoListenBookId = -1L
+        if (!_enableTts.value) return
+        val hasNotifPermission = if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.TIRAMISU) {
+            androidx.core.content.ContextCompat.checkSelfPermission(
+                context,
+                android.Manifest.permission.POST_NOTIFICATIONS,
+            ) == android.content.pm.PackageManager.PERMISSION_GRANTED
+        } else {
+            true
+        }
+        if (!hasNotifPermission) return
+        viewModelScope.launchMain {
+            if (_ttsPlayStatus.value == TtsPlaybackStatus.IDLE) {
+                toggleTts()
+            }
+        }
     }
 
     private var loadingShowJob: Job? = null
@@ -1826,6 +1857,7 @@ class MainReadViewModel @Inject constructor(
             }
             _enableTts.value = !pageController.currentPage()?.text.isNullOrEmpty()
             _showProgressBar.value = isMdOrTxt || warmBook.wordCount > 0L
+            consumePendingAutoListen(warmBook.id)
 
             val needsLayoutRefresh = warmEntry.styleVersion != ChapterProvider.styleVersion.get() ||
                 (ChapterProvider.viewWidth > 0 && ChapterProvider.viewHeight > 0 &&
@@ -2066,6 +2098,7 @@ class MainReadViewModel @Inject constructor(
                     }
                     _enableTts.value = !pageController.currentPage()?.text.isNullOrEmpty()
                     _showProgressBar.value = isMdOrTxt || loadedBook.wordCount > 0L
+                    consumePendingAutoListen(loadedBook.id)
 
                     pageController.curTextChapter?.let { loadedChapter ->
                         BookOpenMemoryCache.put(

@@ -7,6 +7,7 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.SizeTransform
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.FastOutSlowInEasing
@@ -37,6 +38,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.wrapContentHeight
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.material.icons.Icons
@@ -575,6 +577,19 @@ fun HomeScreen(
         }
         val overlayAboveMiniBarClearance = floatingBottomClearance + miniBarHeightDp
 
+        val homeListState = rememberLazyListState()
+        val homeCollapseRangePx = with(density) { 52.dp.toPx() }
+        val homeCompactTitleAlpha by remember(homeListState, homeCollapseRangePx) {
+            derivedStateOf {
+                val p = if (homeListState.firstVisibleItemIndex > 0) {
+                    1f
+                } else {
+                    (homeListState.firstVisibleItemScrollOffset / homeCollapseRangePx).coerceIn(0f, 1f)
+                }
+                ((p - 0.35f) / 0.65f).coerceIn(0f, 1f)
+            }
+        }
+
         Box(
             modifier = Modifier
                 .fillMaxSize()
@@ -596,6 +611,10 @@ fun HomeScreen(
                                 style = MaterialTheme.typography.headlineSmall,
                                 fontWeight = FontWeight.Bold,
                                 color = MaterialTheme.colorScheme.onBackground,
+                                modifier = Modifier.graphicsLayer {
+                                    alpha = homeCompactTitleAlpha
+                                    translationY = (1f - homeCompactTitleAlpha) * 6.dp.toPx()
+                                },
                             )
                             HeaderCircleIconButton(
                                 icon = Icons.Outlined.QueryStats,
@@ -691,10 +710,10 @@ fun HomeScreen(
                                     visible = selectedTabRow == 1 && !selectionMode,
                                     enter = fadeIn(tween(200)) +
                                         scaleIn(tween(200), initialScale = 0.8f) +
-                                        expandHorizontally(expandFrom = Alignment.Start),
+                                        expandHorizontally(expandFrom = Alignment.Start, clip = false),
                                     exit = fadeOut(tween(150)) +
                                         scaleOut(tween(150), targetScale = 0.8f) +
-                                        shrinkHorizontally(shrinkTowards = Alignment.Start),
+                                        shrinkHorizontally(shrinkTowards = Alignment.Start, clip = false),
                                 ) {
                                     LibraryInlineAddFab(
                                         isExpanded = fabExpanded,
@@ -769,7 +788,7 @@ fun HomeScreen(
                             targetState = selectedTabRow,
                             transitionSpec = {
                                 val forward = targetState > initialState
-                                (slideInHorizontally(
+                                ((slideInHorizontally(
                                     animationSpec = tween(
                                         durationMillis = M3Motion.Duration.MEDIUM,
                                         easing = M3Motion.EmphasizedDecelerate,
@@ -789,7 +808,7 @@ fun HomeScreen(
                                     },
                                 ) + fadeOut(
                                     animationSpec = tween(durationMillis = M3Motion.Duration.SHORT)
-                                ))
+                                ))) using SizeTransform(clip = false)
                             },
                             label = "homeTabSlideTransition",
                         ) { tabRow ->
@@ -802,21 +821,38 @@ fun HomeScreen(
                                             isBookOpen = false
                                         }
                                     }
+                                    val openReaderForBook: (com.wxn.base.bean.Book, Boolean) -> Unit = { book, autoListen ->
+                                        if (!isBookOpen && viewModel.openBookWithAccessCheck(book)) {
+                                            isBookOpen = true
+                                            val ft = com.wxn.reader.data.dto.FileType.stringToFileType(book.fileType)
+                                            if (autoListen && ft != com.wxn.reader.data.dto.FileType.PDF && ft != com.wxn.reader.data.dto.FileType.AUDIOBOOK) {
+                                                com.wxn.reader.presentation.mainReader.MainReadViewModel.requestAutoListen(book.id)
+                                            } else {
+                                                com.wxn.reader.presentation.mainReader.MainReadViewModel.clearAutoListen()
+                                            }
+                                            viewModel.recordBookOpenedImmediate(book, "Home")
+                                            val route = buildReaderRoute(
+                                                book.id,
+                                                book.fileType,
+                                                book.filePath,
+                                                book.coverImage,
+                                                title = book.title,
+                                                author = book.author,
+                                            )
+                                            navController.navigate(route)
+                                        }
+                                    }
                                     HomeOverviewPanel(
                                         contentPadding = innerPadding,
-                                        onOpenBook = { book ->
-                                            if (!isBookOpen && viewModel.openBookWithAccessCheck(book)) {
-                                                isBookOpen = true
-                                                viewModel.recordBookOpenedImmediate(book, "Home")
-                                                val route = buildReaderRoute(
-                                                    book.id,
-                                                    book.fileType,
-                                                    book.filePath,
-                                                    book.coverImage,
-                                                    title = book.title,
-                                                    author = book.author,
-                                                )
-                                                navController.navigate(route)
+                                        onOpenBook = { book -> openReaderForBook(book, false) },
+                                        onListenBook = { book ->
+                                            val isAudioActiveForThisBook =
+                                                ttsState.bookId == book.id &&
+                                                    ttsState.ttsPlayerStatus != TtsPlaybackStatus.IDLE
+                                            if (isAudioActiveForThisBook) {
+                                                viewModel.toggleTtsPlayPause()
+                                            } else {
+                                                openReaderForBook(book, true)
                                             }
                                         },
                                         onImportClick = {
@@ -825,6 +861,9 @@ fun HomeScreen(
                                         onNavigateToStatistics = {
                                             navController.navigate(Screens.StatisticsScreen.route)
                                         },
+                                        activeAudioBookId = if (ttsState.ttsPlayerStatus != TtsPlaybackStatus.IDLE) ttsState.bookId else -1L,
+                                        isAudioPlaying = ttsState.ttsPlayerStatus.isPlaying,
+                                        listState = homeListState,
                                         extraBottomPadding = miniBarHeightDp,
                                     )
                                 }
