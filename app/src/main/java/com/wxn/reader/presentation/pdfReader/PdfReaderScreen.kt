@@ -883,7 +883,7 @@ fun PdfReaderScreen(
                     var showSlowPdfSkeleton by remember { mutableStateOf(false) }
                     LaunchedEffect(showSingleCenteredLoader) {
                         if (showSingleCenteredLoader) {
-                            delay(420L)
+                            delay(900L)
                             showSlowPdfSkeleton = true
                         } else {
                             showSlowPdfSkeleton = false

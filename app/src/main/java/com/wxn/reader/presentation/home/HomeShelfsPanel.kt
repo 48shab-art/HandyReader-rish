@@ -2,7 +2,10 @@ package com.wxn.reader.presentation.home
 
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.animation.slideInVertically
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -11,15 +14,23 @@ import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.calculateEndPadding
 import androidx.compose.foundation.layout.calculateStartPadding
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.displayCutout
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.navigationBars
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.union
+import androidx.compose.foundation.lazy.LazyListState
+import androidx.compose.foundation.lazy.grid.LazyGridState
+import androidx.compose.foundation.lazy.grid.rememberLazyGridState
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.PagerState
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -30,17 +41,23 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.navigation.NavHostController
 import com.wxn.base.bean.Book
 import com.wxn.base.util.Logger
+import com.wxn.reader.R
 import com.wxn.reader.data.model.Layout
+import com.wxn.reader.navigation.BookTransitionState
 import com.wxn.reader.navigation.LocalNavController
 import com.wxn.reader.navigation.buildReaderRoute
 import com.wxn.reader.presentation.bookDetails.components.EditMetadataModal
@@ -49,6 +66,7 @@ import com.wxn.reader.presentation.home.components.ListLayout
 import com.wxn.reader.presentation.home.components.TopHeaderScrollFade
 import com.wxn.reader.presentation.sharedComponents.Shelves
 import com.wxn.reader.presentation.sharedComponents.dialogs.AddShelfDialog
+import kotlin.math.roundToInt
 
 
 @Composable
@@ -57,9 +75,14 @@ fun HomeShelfsPanel(
     pagerState: PagerState,
     viewModel: HomeViewModel,
     extraBottomPadding: Dp = 0.dp,
+    gridState: LazyGridState = rememberLazyGridState(),
+    listState: LazyListState = rememberLazyListState(),
+    collapseProgress: Float = 0f,
 ) {
     var selectedTab by viewModel.selectedTab
     val shelves by viewModel.shelves.collectAsStateWithLifecycle()
+    val selectionMode by viewModel.selectionMode.collectAsStateWithLifecycle()
+    val activeQuickFilter by viewModel.activeQuickFilter.collectAsStateWithLifecycle()
 
     val selectedBooks by viewModel.selectedBooks.collectAsStateWithLifecycle()
     val appPreferences by viewModel.appPreferences.collectAsStateWithLifecycle()
@@ -78,13 +101,22 @@ fun HomeShelfsPanel(
         val headerTop = innerPadding.calculateTopPadding().coerceAtLeast(statusBarTop + 64.dp)
         val bottomInsetPadding = innerPadding.calculateBottomPadding()
             .coerceAtLeast(110.dp + navBarBottom) + extraBottomPadding
+        val largeHeadingHeightDp = 48.dp
+        val effectiveCollapse = if (selectionMode) 1f else collapseProgress.coerceIn(0f, 1f)
+        val scrollFadeAlpha = if (selectionMode) {
+            if (collapseProgress > 0.02f) ((collapseProgress - 0.02f) / 0.40f).coerceIn(0f, 1f) else 0f
+        } else {
+            ((collapseProgress - 0.04f) / 0.46f).coerceIn(0f, 1f)
+        }
+        val largeHeadingOffsetPx = with(density) { largeHeadingHeightDp.toPx() }
         var shelvesHeightPx by remember { mutableIntStateOf(0) }
         val shelvesHeightDp = if (shelvesHeightPx > 0) {
             with(density) { shelvesHeightPx.toDp() }
         } else {
-            52.dp
+            50.dp
         }
-        val contentTopPadding = headerTop + shelvesHeightDp
+        val restHeaderHeight = headerTop + (if (selectionMode) 0.dp else largeHeadingHeightDp) +
+            (if (selectionMode) 0.dp else shelvesHeightDp)
 
         Box(
             modifier = Modifier
@@ -106,8 +138,10 @@ fun HomeShelfsPanel(
                         else -> {
                             HomeMainPanel(
                                 viewModel = viewModel,
-                                topPadding = contentTopPadding,
+                                topPadding = restHeaderHeight,
                                 bottomPadding = bottomInsetPadding,
+                                gridState = gridState,
+                                listState = listState,
                             )
                         }
                     }
@@ -115,28 +149,74 @@ fun HomeShelfsPanel(
             }
 
             TopHeaderScrollFade(
-                fadeHeight = headerTop,
-                modifier = Modifier.align(Alignment.TopCenter),
+                fadeHeight = headerTop + (if (selectionMode) 10.dp else shelvesHeightDp + 16.dp),
+                modifier = Modifier
+                    .align(Alignment.TopCenter)
+                    .graphicsLayer { alpha = scrollFadeAlpha },
             )
 
-            Box(
+            Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(top = headerTop)
-                    .onSizeChanged { shelvesHeightPx = it.height }
-            ) {
-                Shelves(
-                    appPreferences = appPreferences!!,
-                    shelves = shelves,
-                    selectedTab = selectedTab,
-                    onTabSelected = { index ->
-                        selectedTab = index
+                    .align(Alignment.TopCenter)
+                    .offset {
+                        val shiftUp = if (selectionMode) 0 else (largeHeadingOffsetPx * effectiveCollapse).roundToInt()
+                        IntOffset(0, -shiftUp)
                     },
-                    onShowAddShelfDialog = {
-                        viewModel.clearBookSelection()
-                        showAddShelfDialog = true
+            ) {
+                if (!selectionMode) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(top = statusBarTop + 6.dp)
+                            .defaultMinSize(minHeight = largeHeadingHeightDp)
+                            .padding(start = 20.dp, end = 20.dp, top = 4.dp, bottom = 2.dp)
+                            .graphicsLayer {
+                                alpha = (1f - effectiveCollapse * 1.45f).coerceIn(0f, 1f)
+                                translationY = -effectiveCollapse * 8.dp.toPx()
+                            },
+                        contentAlignment = Alignment.CenterStart,
+                    ) {
+                        Text(
+                            text = stringResource(R.string.library),
+                            style = MaterialTheme.typography.displaySmall.copy(
+                                fontSize = 32.sp,
+                                lineHeight = 38.sp,
+                                fontWeight = FontWeight.Bold,
+                                letterSpacing = (-0.5).sp,
+                            ),
+                            color = MaterialTheme.colorScheme.onBackground,
+                            maxLines = 1,
+                        )
                     }
-                )
+                }
+
+                androidx.compose.animation.AnimatedVisibility(
+                    visible = !selectionMode,
+                    enter = fadeIn(tween(180)) + expandVertically(tween(200)),
+                    exit = fadeOut(tween(140)) + shrinkVertically(tween(160)),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(top = if (selectionMode) headerTop else 10.dp)
+                        .onSizeChanged { shelvesHeightPx = it.height },
+                ) {
+                    Shelves(
+                        appPreferences = appPreferences!!,
+                        shelves = shelves,
+                        selectedTab = selectedTab,
+                        activeQuickFilter = activeQuickFilter,
+                        onQuickFilterSelected = { filter ->
+                            viewModel.selectFormatFilter(filter)
+                        },
+                        onTabSelected = { index ->
+                            selectedTab = index
+                        },
+                        onShowAddShelfDialog = {
+                            viewModel.clearBookSelection()
+                            showAddShelfDialog = true
+                        }
+                    )
+                }
             }
         }
 
@@ -180,16 +260,15 @@ fun HomeMainPanel(
     viewModel: HomeViewModel,
     topPadding: Dp = 0.dp,
     bottomPadding: Dp = 0.dp,
+    gridState: LazyGridState = rememberLazyGridState(),
+    listState: LazyListState = rememberLazyListState(),
 ) {
     val appPreferences by viewModel.appPreferences.collectAsStateWithLifecycle()
     val selectionMode by viewModel.selectionMode.collectAsStateWithLifecycle()
     val isAddingBooks by viewModel.isAddingBooks.collectAsStateWithLifecycle()
 
-    val returningFromBook = remember {
-        com.wxn.reader.navigation.BookTransitionState.isReturningFromBook.also {
-            com.wxn.reader.navigation.BookTransitionState.isReturningFromBook = false
-        }
-    }
+    // Read WITHOUT clearing here — cleared ONLY when user actively taps a bottom navigation tab.
+    val returningFromBook = remember { BookTransitionState.isReturningFromBook }
     var visible by remember { mutableStateOf(returningFromBook) }
 
     LaunchedEffect(Unit) {
@@ -209,6 +288,7 @@ fun HomeMainPanel(
             }
             val navigateToBook = {
                 isBookOpen = true
+                BookTransitionState.isReturningFromBook = true
                 viewModel.recordBookOpenedImmediate(openedBook, "Library")
                 val route = buildReaderRoute(
                     openedBook.id,
@@ -228,7 +308,36 @@ fun HomeMainPanel(
     }
 
     if (appPreferences != null) {
-        if (appPreferences!!.homeLayout == Layout.Grid || appPreferences!!.homeLayout == Layout.CoverOnly) {
+        val isGrid = appPreferences!!.homeLayout == Layout.Grid || appPreferences!!.homeLayout == Layout.CoverOnly
+        if (returningFromBook) {
+            if (isGrid) {
+                GridLayout(
+                    clearSearch = { viewModel.updateSearchQuery("") },
+                    selectionMode = selectionMode,
+                    toggleSelection = { viewModel.toggleBookSelection(it) },
+                    viewModel = viewModel,
+                    isLoading = isAddingBooks,
+                    appPreferences = appPreferences!!,
+                    openBook = ::openBook,
+                    topPadding = topPadding,
+                    bottomPadding = bottomPadding,
+                    gridState = gridState,
+                )
+            } else {
+                ListLayout(
+                    clearSearch = { viewModel.updateSearchQuery("") },
+                    selectionMode = selectionMode,
+                    toggleSelection = { viewModel.toggleBookSelection(it) },
+                    viewModel = viewModel,
+                    isLoading = isAddingBooks,
+                    appPreferences = appPreferences!!,
+                    openBook = ::openBook,
+                    topPadding = topPadding,
+                    bottomPadding = bottomPadding,
+                    listState = listState,
+                )
+            }
+        } else if (isGrid) {
             AnimatedVisibility(
                 visible = visible,
                 enter = fadeIn(tweenInAnimationSpec) + slideInVertically(
@@ -238,15 +347,14 @@ fun HomeMainPanel(
                 GridLayout(
                     clearSearch = { viewModel.updateSearchQuery("") },
                     selectionMode = selectionMode,
-                    toggleSelection = {
-                        viewModel.toggleBookSelection(it)
-                    },
+                    toggleSelection = { viewModel.toggleBookSelection(it) },
                     viewModel = viewModel,
                     isLoading = isAddingBooks,
                     appPreferences = appPreferences!!,
                     openBook = ::openBook,
                     topPadding = topPadding,
                     bottomPadding = bottomPadding,
+                    gridState = gridState,
                 )
             }
         } else {
@@ -259,15 +367,14 @@ fun HomeMainPanel(
                 ListLayout(
                     clearSearch = { viewModel.updateSearchQuery("") },
                     selectionMode = selectionMode,
-                    toggleSelection = {
-                        viewModel.toggleBookSelection(it)
-                    },
+                    toggleSelection = { viewModel.toggleBookSelection(it) },
                     viewModel = viewModel,
                     isLoading = isAddingBooks,
                     appPreferences = appPreferences!!,
                     openBook = ::openBook,
                     topPadding = topPadding,
                     bottomPadding = bottomPadding,
+                    listState = listState,
                 )
             }
         }

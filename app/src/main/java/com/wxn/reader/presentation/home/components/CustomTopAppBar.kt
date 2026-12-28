@@ -36,6 +36,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.Sort
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.FilterList
 import androidx.compose.material.icons.filled.ImageSearch
@@ -45,6 +46,9 @@ import androidx.compose.material.icons.filled.SelectAll
 import androidx.compose.material.icons.outlined.Delete
 import androidx.compose.material.icons.outlined.GridView
 import androidx.compose.material.icons.outlined.ViewAgenda
+import androidx.compose.material.icons.rounded.ArrowDownward
+import androidx.compose.material.icons.rounded.ArrowUpward
+import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Badge
 import androidx.compose.material3.BadgedBox
@@ -54,6 +58,7 @@ import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -71,6 +76,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
@@ -91,6 +97,8 @@ import com.wxn.reader.R
 import com.wxn.reader.data.model.AppPreferences
 import com.wxn.base.bean.Book
 import com.wxn.reader.data.model.Layout
+import com.wxn.reader.data.model.SortOption
+import com.wxn.reader.data.model.SortOrder
 import com.wxn.reader.domain.model.Shelf
 import com.wxn.reader.presentation.home.HomeViewModel
 import com.wxn.reader.presentation.sharedComponents.dialogs.DeleteShelfDialog
@@ -110,9 +118,11 @@ fun TopHeaderScrollFade(
             .height(fadeHeight)
             .background(
                 brush = Brush.verticalGradient(
-                    0.0f to bgColor,
-                    0.70f to bgColor.copy(alpha = 0.90f),
-                    1.0f to Color.Transparent,
+                    0.00f to bgColor,
+                    0.28f to bgColor.copy(alpha = 0.94f),
+                    0.55f to bgColor.copy(alpha = 0.72f),
+                    0.80f to bgColor.copy(alpha = 0.30f),
+                    1.00f to Color.Transparent,
                 )
             )
     )
@@ -183,14 +193,14 @@ fun CustomTopAppBar(
     totalBooks: Int,
     currentShelfBookCount: Int,
     toggleSearchMode: () -> Unit,
+    compactTitleAlpha: Float = 1f,
 ) {
     val shelves by viewModel.shelves.collectAsStateWithLifecycle()
-    var dropdownMenuExpanded by remember { mutableStateOf(false) }
-    val dropdownMenuOffset = remember { mutableStateOf(DpOffset.Zero) }
+    var sortMenuExpanded by remember { mutableStateOf(false) }
     var showConfirmDialog by remember { mutableStateOf(false) }
     var shelfToRemove by remember { mutableStateOf<Shelf?>(null) }
-    val isAddingBook by viewModel.isAddingBooks.collectAsState()
     val selectedTabRow by viewModel.selectedTabRow.collectAsState()
+    val effectiveTitleAlpha = if (selectedTabRow == 1 && !selectionMode) compactTitleAlpha else 1f
 
     SeamlessSplitHeaderRow {
         // Left side: selection close + count OR screen title + optional count chip
@@ -218,7 +228,12 @@ fun CustomTopAppBar(
             Row(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
-                modifier = Modifier.weight(1f),
+                modifier = Modifier
+                    .weight(1f)
+                    .graphicsLayer {
+                        alpha = effectiveTitleAlpha
+                        translationY = (1f - effectiveTitleAlpha) * 6.dp.toPx()
+                    },
             ) {
                 Text(
                     text = when (selectedTabRow) {
@@ -253,7 +268,7 @@ fun CustomTopAppBar(
             }
         }
 
-        // Right side: Library compact 3-icon capsule pill / Select-All circle / Mine detached menu circle
+        // Right side: Library compact capsule pill (Search | Sort dropdown | Filter | Layout) / Select-All circle
         if (selectedTabRow == 1) {
             if (selectionMode) {
                 HeaderCircleIconButton(
@@ -279,6 +294,29 @@ fun CustomTopAppBar(
                             contentDescription = stringResource(R.string.cd_search_books),
                             onClick = toggleSearchMode,
                         )
+                        Box(contentAlignment = Alignment.Center) {
+                            CapsuleHeaderIconButton(
+                                icon = Icons.AutoMirrored.Rounded.Sort,
+                                contentDescription = stringResource(R.string.sort),
+                                onClick = { sortMenuExpanded = true },
+                            )
+                            LibrarySortDropdownMenu(
+                                expanded = sortMenuExpanded,
+                                appPreferences = appPreferences,
+                                onDismiss = { sortMenuExpanded = false },
+                                onSelectOrder = { order ->
+                                    val newPrefs = appPreferences.copy(sortOrder = order)
+                                    viewModel.updateAppPreferences(newPrefs)
+                                    viewModel.sortBooks(appPreferences.sortBy, order, newPrefs)
+                                },
+                                onSelectOption = { option ->
+                                    val newPrefs = appPreferences.copy(sortBy = option)
+                                    viewModel.updateAppPreferences(newPrefs)
+                                    viewModel.sortBooks(option, appPreferences.sortOrder, newPrefs)
+                                    sortMenuExpanded = false
+                                },
+                            )
+                        }
                         val hasActiveFilters = appPreferences.readingStatus.isNotEmpty() ||
                             appPreferences.fileTypes.isNotEmpty()
                         Box(contentAlignment = Alignment.Center) {
@@ -325,6 +363,126 @@ fun CustomTopAppBar(
                 shelfToRemove = null
             }
         )
+    }
+}
+
+@Composable
+private fun LibrarySortDropdownMenu(
+    expanded: Boolean,
+    appPreferences: AppPreferences,
+    onDismiss: () -> Unit,
+    onSelectOrder: (SortOrder) -> Unit,
+    onSelectOption: (SortOption) -> Unit,
+) {
+    DropdownMenu(
+        expanded = expanded,
+        onDismissRequest = onDismiss,
+        shape = RoundedCornerShape(20.dp),
+        containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+        tonalElevation = 0.dp,
+        shadowElevation = 6.dp,
+        offset = DpOffset(x = 0.dp, y = 8.dp),
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 10.dp, vertical = 6.dp),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            listOf(
+                SortOrder.ASCENDING to ("Asc" to Icons.Rounded.ArrowUpward),
+                SortOrder.DESCENDING to ("Desc" to Icons.Rounded.ArrowDownward),
+            ).forEach { (order, meta) ->
+                val (label, icon) = meta
+                val isSelected = appPreferences.sortOrder == order
+                Surface(
+                    onClick = { onSelectOrder(order) },
+                    shape = CircleShape,
+                    color = if (isSelected) {
+                        MaterialTheme.colorScheme.primaryContainer
+                    } else {
+                        MaterialTheme.colorScheme.surfaceContainerHighest
+                    },
+                    contentColor = if (isSelected) {
+                        MaterialTheme.colorScheme.onPrimaryContainer
+                    } else {
+                        MaterialTheme.colorScheme.onSurfaceVariant
+                    },
+                    modifier = Modifier.weight(1f),
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                        horizontalArrangement = Arrangement.spacedBy(4.dp, Alignment.CenterHorizontally),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Icon(
+                            imageVector = icon,
+                            contentDescription = null,
+                            modifier = Modifier.size(16.dp),
+                        )
+                        Text(
+                            text = label,
+                            style = MaterialTheme.typography.labelLarge,
+                            fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Medium,
+                            maxLines = 1,
+                            softWrap = false,
+                        )
+                    }
+                }
+            }
+        }
+
+        HorizontalDivider(
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp),
+            color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f),
+        )
+
+        val sortOptions = listOf(
+            SortOption.TITLE to stringResource(R.string.title),
+            SortOption.LAST_OPENED to "Recent",
+            SortOption.LAST_ADDED to "Date Added",
+            SortOption.PROGRESSION to "Progress",
+            SortOption.AUTHOR to stringResource(R.string.author),
+            SortOption.RATING to stringResource(R.string.rating),
+        )
+
+        sortOptions.forEach { (option, label) ->
+            val isSelected = appPreferences.sortBy == option
+            DropdownMenuItem(
+                text = {
+                    Text(
+                        text = label,
+                        style = MaterialTheme.typography.bodyMedium,
+                        fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Normal,
+                        color = if (isSelected) {
+                            MaterialTheme.colorScheme.onPrimaryContainer
+                        } else {
+                            MaterialTheme.colorScheme.onSurface
+                        },
+                        maxLines = 1,
+                    )
+                },
+                trailingIcon = if (isSelected) {
+                    {
+                        Icon(
+                            imageVector = Icons.Rounded.Check,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.onPrimaryContainer,
+                            modifier = Modifier.size(18.dp),
+                        )
+                    }
+                } else {
+                    null
+                },
+                onClick = { onSelectOption(option) },
+                modifier = Modifier
+                    .padding(horizontal = 6.dp, vertical = 2.dp)
+                    .background(
+                        color = if (isSelected) MaterialTheme.colorScheme.primaryContainer else Color.Transparent,
+                        shape = RoundedCornerShape(12.dp),
+                    ),
+            )
+        }
     }
 }
 

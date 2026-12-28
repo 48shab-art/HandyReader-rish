@@ -478,6 +478,8 @@ private fun UnifiedLayoutContent(
                         },
                         valueRange = 2f..5f,
                         steps = 2,
+                        thumbSize = 22.dp,
+                        trackHeight = 8.dp,
                     )
                     SettingsSwitch(
                         title = stringResource(R.string.cover_only),

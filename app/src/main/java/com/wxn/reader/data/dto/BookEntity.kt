@@ -130,7 +130,7 @@ enum class FileType {
             TXT -> listOf("txt")
             FB2 -> listOf("fb2")
             HTML -> listOf("html", "htm")
-            MD -> listOf("md")
+            MD -> listOf("md", "markdown")
             MOBI -> listOf("mobi")
             AZW3 -> listOf("azw3")
             UNKNOWN -> emptyList()

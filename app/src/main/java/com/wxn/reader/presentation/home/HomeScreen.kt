@@ -578,6 +578,8 @@ fun HomeScreen(
         val overlayAboveMiniBarClearance = floatingBottomClearance + miniBarHeightDp
 
         val homeListState = rememberLazyListState()
+        val libraryGridState = androidx.compose.foundation.lazy.grid.rememberLazyGridState()
+        val libraryListState = rememberLazyListState()
         val homeCollapseRangePx = with(density) { 52.dp.toPx() }
         val homeCompactTitleAlpha by remember(homeListState, homeCollapseRangePx) {
             derivedStateOf {
@@ -588,6 +590,22 @@ fun HomeScreen(
                 }
                 ((p - 0.35f) / 0.65f).coerceIn(0f, 1f)
             }
+        }
+        val isLibraryGrid = appPreferences!!.homeLayout == com.wxn.reader.data.model.Layout.Grid ||
+            appPreferences!!.homeLayout == com.wxn.reader.data.model.Layout.CoverOnly
+        val libraryCollapseProgress by remember(isLibraryGrid, libraryGridState, libraryListState, homeCollapseRangePx) {
+            derivedStateOf {
+                if (isLibraryGrid) {
+                    if (libraryGridState.firstVisibleItemIndex > 0) 1f
+                    else (libraryGridState.firstVisibleItemScrollOffset / homeCollapseRangePx).coerceIn(0f, 1f)
+                } else {
+                    if (libraryListState.firstVisibleItemIndex > 0) 1f
+                    else (libraryListState.firstVisibleItemScrollOffset / homeCollapseRangePx).coerceIn(0f, 1f)
+                }
+            }
+        }
+        val libraryCompactTitleAlpha by remember {
+            derivedStateOf { ((libraryCollapseProgress - 0.35f) / 0.65f).coerceIn(0f, 1f) }
         }
 
         Box(
@@ -666,6 +684,7 @@ fun HomeScreen(
                                 toggleSearchMode = {
                                     searchMode = true
                                 },
+                                compactTitleAlpha = if (selectedTabRow == 1) libraryCompactTitleAlpha else 1f,
                             )
                         }
                     }
@@ -872,6 +891,9 @@ fun HomeScreen(
                                     pagerState = pagerState,
                                     viewModel = viewModel,
                                     extraBottomPadding = miniBarHeightDp,
+                                    gridState = libraryGridState,
+                                    listState = libraryListState,
+                                    collapseProgress = libraryCollapseProgress,
                                 )
                                 2 -> HomeMinePanel(
                                     innerPadding = innerPadding,
@@ -1056,6 +1078,7 @@ fun HomeScreen(
                     onSeekToSentence = { viewModel.seekTtsToSentence(it) },
                     onRememberSheetMode = { viewModel.updateNowPlayingLastSheetMode(it) },
                     playerButtonStyle = ttsPreferences.playerButtonStyle,
+                    miniBarControlStyle = ttsPreferences.miniBarControlStyle,
                     hasGeminiKeys = hasGeminiKeys,
                     endOfChapterSleepArmed = endOfChapterSleepArmed,
                     onSelectEngine = { viewModel.setOuterPlayerEngine(it) },

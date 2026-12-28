@@ -147,4 +147,30 @@ object HomeSummaryCache {
             sp.edit().putString(KEY_SNAPSHOT, json.encodeToString(snapshot)).apply()
         }
     }
+
+    fun updateBookMetadata(context: Context, updatedBook: Book) {
+        val current = read(context)
+        val patch: (CachedBookMeta) -> CachedBookMeta = { entry ->
+            if (entry.id == updatedBook.id) {
+                entry.copy(
+                    title = updatedBook.title,
+                    author = updatedBook.author,
+                    coverImage = updatedBook.coverImage,
+                    fileType = updatedBook.fileType,
+                    filePath = updatedBook.filePath,
+                )
+            } else {
+                entry
+            }
+        }
+        val newHero = current.hero?.let(patch)
+        val newRecent = current.recent.map(patch)
+        if (newHero == current.hero && newRecent == current.recent) return
+        val snapshot = HomeSummarySnapshot(hero = newHero, recent = newRecent)
+        _liveSnapshot.value = snapshot
+        val sp = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        runCatching {
+            sp.edit().putString(KEY_SNAPSHOT, json.encodeToString(snapshot)).apply()
+        }
+    }
 }

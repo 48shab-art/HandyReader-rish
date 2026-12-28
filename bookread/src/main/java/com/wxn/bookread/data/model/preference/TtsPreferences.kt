@@ -28,6 +28,7 @@ data class TtsPreferences constructor(
     val highlightStyle: TtsHighlightStyle = TtsHighlightStyle.EXPRESSIVE_TYPE,
     val miniBarThumbnailShape: MiniBarThumbnailShape = MiniBarThumbnailShape.CLOVER_4_LEAF,
     val miniBarSpinEnabled: Boolean = true,
+    val miniBarControlStyle: String = DEFAULT_MINI_BAR_CONTROL_STYLE,
     val nowPlayingSheetDefaultMode: NowPlayingSheetDefaultMode = NowPlayingSheetDefaultMode.COVER,
     val nowPlayingLastSheetMode: String = "COVER",
     val autoGenerateEditorialCovers: Boolean = true,
@@ -46,5 +47,6 @@ data class TtsPreferences constructor(
         const val DEFAULT_EDGE_VOICE = "en-US-AvaMultilingualNeural"
         const val DEFAULT_HINDI_VOICE = "hi-IN-SwaraNeural"
         const val DEFAULT_AUDIO_POOL_MAX_MB = 500
+        const val DEFAULT_MINI_BAR_CONTROL_STYLE = "PLAY_NEXT"
     }
 }

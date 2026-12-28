@@ -520,7 +520,7 @@ fun ContinuousScrollReaderView(viewModel: MainReadViewModel) {
         } else {
             var showSlowSkeleton by remember { mutableStateOf(false) }
             LaunchedEffect(Unit) {
-                delay(420L)
+                delay(900L)
                 showSlowSkeleton = true
             }
             val skeletonInkColor = remember(readerPreferences.textColor) {

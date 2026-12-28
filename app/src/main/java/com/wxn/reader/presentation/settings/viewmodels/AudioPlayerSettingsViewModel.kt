@@ -218,6 +218,10 @@ class AudioPlayerSettingsViewModel @Inject constructor(
         updatePrefs { it.copy(miniBarSpinEnabled = enabled) }
     }
 
+    fun updateMiniBarControlStyle(style: String) {
+        updatePrefs { it.copy(miniBarControlStyle = style) }
+    }
+
     fun updateNowPlayingSheetDefaultMode(mode: NowPlayingSheetDefaultMode) {
         updatePrefs { it.copy(nowPlayingSheetDefaultMode = mode) }
     }

@@ -50,6 +50,7 @@ class TtsPreferencesUtil @Inject constructor(
         val HIGHLIGHT_STYLE = stringPreferencesKey("tts_highlight_style")
         val MINI_BAR_THUMBNAIL_SHAPE = stringPreferencesKey("mini_bar_thumbnail_shape")
         val MINI_BAR_SPIN_ENABLED = booleanPreferencesKey("mini_bar_spin_enabled")
+        val MINI_BAR_CONTROL_STYLE = stringPreferencesKey("mini_bar_control_style")
         val NOW_PLAYING_SHEET_DEFAULT = stringPreferencesKey("now_playing_sheet_default")
         val NOW_PLAYING_LAST_MODE = stringPreferencesKey("now_playing_last_mode")
         val AUTO_GENERATE_EDITORIAL_COVERS = booleanPreferencesKey("auto_generate_editorial_covers")
@@ -80,6 +81,7 @@ class TtsPreferencesUtil @Inject constructor(
             highlightStyle = TtsHighlightStyle.EXPRESSIVE_TYPE,
             miniBarThumbnailShape = MiniBarThumbnailShape.CLOVER_4_LEAF,
             miniBarSpinEnabled = true,
+            miniBarControlStyle = TtsPreferences.DEFAULT_MINI_BAR_CONTROL_STYLE,
             nowPlayingSheetDefaultMode = NowPlayingSheetDefaultMode.COVER,
             nowPlayingLastSheetMode = "COVER",
             autoGenerateEditorialCovers = true,
@@ -136,6 +138,8 @@ class TtsPreferencesUtil @Inject constructor(
             highlightStyle = TtsHighlightStyle.fromString(preferences[HIGHLIGHT_STYLE]),
             miniBarThumbnailShape = MiniBarThumbnailShape.fromString(preferences[MINI_BAR_THUMBNAIL_SHAPE]),
             miniBarSpinEnabled = preferences[MINI_BAR_SPIN_ENABLED] ?: defaultPreferences.miniBarSpinEnabled,
+            miniBarControlStyle = preferences[MINI_BAR_CONTROL_STYLE]?.takeIf { it.isNotBlank() }
+                ?: defaultPreferences.miniBarControlStyle,
             nowPlayingSheetDefaultMode = NowPlayingSheetDefaultMode.fromString(preferences[NOW_PLAYING_SHEET_DEFAULT]),
             nowPlayingLastSheetMode = preferences[NOW_PLAYING_LAST_MODE]?.takeIf { it.isNotBlank() }
                 ?: defaultPreferences.nowPlayingLastSheetMode,
@@ -176,6 +180,7 @@ class TtsPreferencesUtil @Inject constructor(
             preferences[HIGHLIGHT_STYLE] = newPreferences.highlightStyle.name
             preferences[MINI_BAR_THUMBNAIL_SHAPE] = newPreferences.miniBarThumbnailShape.name
             preferences[MINI_BAR_SPIN_ENABLED] = newPreferences.miniBarSpinEnabled
+            preferences[MINI_BAR_CONTROL_STYLE] = newPreferences.miniBarControlStyle
             preferences[NOW_PLAYING_SHEET_DEFAULT] = newPreferences.nowPlayingSheetDefaultMode.name
             preferences[NOW_PLAYING_LAST_MODE] = newPreferences.nowPlayingLastSheetMode
             preferences[AUTO_GENERATE_EDITORIAL_COVERS] = newPreferences.autoGenerateEditorialCovers

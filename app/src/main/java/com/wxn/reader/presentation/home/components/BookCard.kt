@@ -146,7 +146,14 @@ fun BookCard(
                             }
                         }
                     ),
-                elevation = CardDefaults.cardElevation(if (selected) 20.dp else 8.dp)
+                colors = CardDefaults.cardColors(
+                    containerColor = if (selected) {
+                        MaterialTheme.colorScheme.surfaceContainerHigh
+                    } else {
+                        MaterialTheme.colorScheme.surfaceContainerLow
+                    },
+                ),
+                elevation = CardDefaults.cardElevation(defaultElevation = 0.dp),
             ) {
 
                 Box(
@@ -168,7 +175,7 @@ fun BookCard(
                                 coverImage = book.coverImage,
                                 title = book.title,
                                 author = book.author,
-                                isAudiobook = stringToFileType(book.fileType) == FileType.AUDIOBOOK,
+                                isAudiobook = resolveBookFileType(book.fileType, book.filePath) == FileType.AUDIOBOOK,
                                 modifier = Modifier.fillMaxSize(),
                                 bookSource = book.source,
                                 shape = RectangleShape,
@@ -204,9 +211,9 @@ fun BookCard(
                     .zIndex(1f)
             ) {
                 AnimatedVisibility(
-                    visible = appPreferences.showFileTypeLabel, //stringToFileType(book.fileType) == FileType.PDF &&
+                    visible = appPreferences.showFileTypeLabel,
                 ) {
-                    FileTypeLabel(stringToFileType(book.fileType))
+                    FileTypeLabel(resolveBookFileType(book.fileType, book.filePath))
                 }
             }
 
@@ -235,6 +242,15 @@ fun BookCard(
     }
 }
 
+fun resolveBookFileType(fileType: String, filePath: String): FileType {
+    val normalizedType = fileType.trim().lowercase()
+    val pathExt = filePath.substringAfterLast('.', "").substringBefore('?').trim().lowercase()
+    if (normalizedType == "md" || normalizedType == "markdown" || pathExt == "md" || pathExt == "markdown") {
+        return FileType.MD
+    }
+    val parsed = stringToFileType(fileType)
+    return if (parsed != FileType.UNKNOWN) parsed else stringToFileType(pathExt)
+}
 
 @Composable
 fun FileTypeLabel(fileType: FileType) {
@@ -245,7 +261,7 @@ fun FileTypeLabel(fileType: FileType) {
                     MaterialTheme.colorScheme.secondary,
                     RoundedCornerShape(topStart = 8.dp, bottomEnd = 8.dp)
                 )
-                .padding(4.dp)
+                .padding(horizontal = 6.dp, vertical = 3.dp)
 
         ) {
             Text(

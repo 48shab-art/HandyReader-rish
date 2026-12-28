@@ -142,7 +142,14 @@ fun BookListCard(
                     }
                 }
             ),
-        elevation = CardDefaults.cardElevation(if (selected) 8.dp else 4.dp)
+        colors = CardDefaults.cardColors(
+            containerColor = if (selected) {
+                MaterialTheme.colorScheme.surfaceContainerHigh
+            } else {
+                MaterialTheme.colorScheme.surfaceContainerLow
+            },
+        ),
+        elevation = CardDefaults.cardElevation(defaultElevation = 0.dp),
     ) {
 
         Box(
@@ -173,7 +180,7 @@ fun BookListCard(
                         coverImage = book.coverImage,
                         title = book.title,
                         author = book.author,
-                        isAudiobook = stringToFileType(book.fileType) == FileType.AUDIOBOOK,
+                        isAudiobook = resolveBookFileType(book.fileType, book.filePath) == FileType.AUDIOBOOK,
                         modifier = Modifier.fillMaxSize(),
                         bookSource = book.source,
                         shape = RectangleShape,
@@ -357,9 +364,9 @@ fun BookListCard(
                     .zIndex(1f)
             ) {
                 AnimatedVisibility(
-                    visible = appPreferences.showFileTypeLabel, //stringToFileType(book.fileType) == FileType.PDF &&
+                    visible = appPreferences.showFileTypeLabel,
                 ) {
-                    FileTypeLabel(stringToFileType(book.fileType))
+                    FileTypeLabel(resolveBookFileType(book.fileType, book.filePath))
                 }
             }
 

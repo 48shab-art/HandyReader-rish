@@ -6,7 +6,9 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.LazyGridState
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -35,6 +37,7 @@ fun GridLayout(
     openBook: (Book) -> Unit,
     topPadding: Dp = 0.dp,
     bottomPadding: Dp = 0.dp,
+    gridState: LazyGridState = rememberLazyGridState(),
 ) {
     val navController = LocalNavController.current
     val context = LocalContext.current
@@ -53,6 +56,7 @@ fun GridLayout(
     val selectedBooks by viewModel.selectedBooks.collectAsStateWithLifecycle()
 
     LazyVerticalGrid(
+        state = gridState,
         userScrollEnabled = !isAddingBook,
         columns = GridCells.Fixed(appPreferences.gridCount),
         contentPadding = PaddingValues(

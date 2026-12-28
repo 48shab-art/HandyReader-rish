@@ -1714,6 +1714,51 @@ fun AudioMiniBarCoversScreen(
                             onCheckedChange = { viewModel.updateMiniBarSpinEnabled(it) },
                         )
                     }
+
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f))
+
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text(
+                            text = "Mini-Bar Controls",
+                            style = MaterialTheme.typography.bodyLarge,
+                            fontWeight = FontWeight.Medium,
+                        )
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            listOf(
+                                "PLAY_ONLY" to "Play only",
+                                "PLAY_NEXT" to "Play + Next",
+                                "PLAY_PREV" to "Prev + Play",
+                                "THREE_BUTTONS" to "3 Buttons",
+                            ).forEach { (styleCode, label) ->
+                                val isSelected = prefs.miniBarControlStyle == styleCode
+                                FilterChip(
+                                    selected = isSelected,
+                                    onClick = { viewModel.updateMiniBarControlStyle(styleCode) },
+                                    leadingIcon = if (isSelected) {
+                                        {
+                                            Icon(
+                                                imageVector = Icons.Default.Check,
+                                                contentDescription = null,
+                                                modifier = Modifier.size(16.dp),
+                                            )
+                                        }
+                                    } else {
+                                        null
+                                    },
+                                    label = {
+                                        Text(
+                                            text = label,
+                                            maxLines = 1,
+                                            softWrap = false,
+                                        )
+                                    },
+                                )
+                            }
+                        }
+                    }
                 }
             }
         }

@@ -317,7 +317,7 @@ fun MainReadScreen(viewModel: MainReadViewModel = hiltViewModel()) {
         var showSlowLoadingSkeleton by remember { mutableStateOf(false) }
         LaunchedEffect(isLoading) {
             if (isLoading) {
-                delay(420L)
+                delay(900L)
                 showSlowLoadingSkeleton = true
             } else {
                 showSlowLoadingSkeleton = false

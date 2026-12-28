@@ -123,6 +123,7 @@ class HomeViewModel
     private val ttsServiceController: TtsServiceController,
     private val ttsPreferencesUtil: TtsPreferencesUtil,
     private val bookOpenPreWarmer: com.wxn.reader.presentation.bookReader.BookOpenPreWarmer,
+    private val offlineDownloadManager: com.wxn.reader.util.tts.offline.OfflineTtsDownloadManager,
     application: Application,
 ) : AndroidViewModel(application) {
 
@@ -442,6 +443,12 @@ class HomeViewModel
     private val _searchQuery = MutableStateFlow("")
     val searchQuery: StateFlow<String> = _searchQuery.asStateFlow()
 
+    private val _activeQuickFilter = MutableStateFlow(com.wxn.reader.presentation.sharedComponents.LibraryQuickFilter.ALL)
+    val activeQuickFilter: StateFlow<com.wxn.reader.presentation.sharedComponents.LibraryQuickFilter> =
+        _activeQuickFilter.asStateFlow()
+
+    private val _downloadedBookIds = MutableStateFlow<Set<Long>>(emptySet())
+
     private @Volatile var hasOpenedLastBook: Boolean = false
 
     private var refreshJob: Job? = null
@@ -559,10 +566,22 @@ class HomeViewModel
         observeThemePreferences()
         initializeApp()
         observeBooksFlow()
+        observeDownloadedAudioBooks()
         observeAutoEditorialCovers()
         observeExternalIntents()
         observeBookFinishedEvents()
         observeReadingSessionEnded()
+    }
+
+    private fun observeDownloadedAudioBooks() {
+        viewModelScope.launch(Dispatchers.IO) {
+            offlineDownloadManager.observeAllDownloadedBooks()
+                .map { summaries -> summaries.map { it.bookId }.toSet() }
+                .distinctUntilChanged()
+                .collect { ids ->
+                    _downloadedBookIds.value = ids
+                }
+        }
     }
 
     /** Backfills editorial covers for any existing coverless books (including .epub) when enabled. */
@@ -806,17 +825,35 @@ class HomeViewModel
                         _selectedTabRow.value = if (lastOpenBookId > 0) 0 else 1
                     }
 
+                    val quickFilterFlow = combine(_activeQuickFilter, _downloadedBookIds) { filter, ids ->
+                        filter to ids
+                    }
                     combine(
                         getBooksUseCase.getSortedBooks(sortBy, isAscending, readingStatus, fileType),
                         searchQuery,
                         currentShelf,
                         booksInShelfSet,
-                    ) { books, query, shelf, shelfBookIds ->
+                        quickFilterFlow,
+                    ) { books, query, shelf, shelfBookIds, (quickFilter, downloadedIds) ->
                         books.filter { book ->
                             val matchesSearch =
                                 query.isBlank() || book.title.contains(query, ignoreCase = true)
                             val matchesShelf = shelf == null || book.id in shelfBookIds
-                            matchesSearch && matchesShelf
+                            val matchesQuickFilter = when (quickFilter) {
+                                com.wxn.reader.presentation.sharedComponents.LibraryQuickFilter.ALL -> true
+                                com.wxn.reader.presentation.sharedComponents.LibraryQuickFilter.EPUB ->
+                                    FileType.stringToFileType(book.fileType) == FileType.EPUB
+                                com.wxn.reader.presentation.sharedComponents.LibraryQuickFilter.PDF ->
+                                    FileType.stringToFileType(book.fileType) == FileType.PDF
+                                com.wxn.reader.presentation.sharedComponents.LibraryQuickFilter.MD -> {
+                                    val ft = book.fileType.trim().lowercase()
+                                    val ext = book.filePath.substringAfterLast('.', "").substringBefore('?').lowercase()
+                                    ft == "md" || ft == "markdown" || ext == "md" || ext == "markdown"
+                                }
+                                com.wxn.reader.presentation.sharedComponents.LibraryQuickFilter.DOWNLOADED ->
+                                    book.id in downloadedIds
+                            }
+                            matchesSearch && matchesShelf && matchesQuickFilter
                         }
                     }
                 }
@@ -824,6 +861,17 @@ class HomeViewModel
                     _books.value = data
                     _isInitialLoading.value = false
                 }
+        }
+    }
+
+    fun selectFormatFilter(filter: com.wxn.reader.presentation.sharedComponents.LibraryQuickFilter) {
+        _activeQuickFilter.value = filter
+        updateCurrentShelf(null, 0, storeIndex = true)
+        viewModelScope.launch {
+            val currentPrefs = _appPreferences.value ?: return@launch
+            if (currentPrefs.fileTypes.isNotEmpty()) {
+                updateAppPreferences(currentPrefs.copy(fileTypes = emptySet()))
+            }
         }
     }
 
@@ -853,11 +901,22 @@ class HomeViewModel
         Logger.i("HomeViewModel::updateCurrentShelf::shelf=${shelf}, index=$index, storeIndex=$storeIndex")
         _currentShelf.value = shelf
         selectedTab.value = index
+        if (shelf != null) {
+            _activeQuickFilter.value = com.wxn.reader.presentation.sharedComponents.LibraryQuickFilter.ALL
+        }
 
         if (storeIndex) {
             viewModelScope.launch {
                 val appPref = _appPreferences.value ?: return@launch
-                val appPreferences = appPref.copy(lastOpenShelfTabIndex = index)
+                val clearedFileTypes = if (shelf != null && appPref.fileTypes.isNotEmpty()) {
+                    emptySet()
+                } else {
+                    appPref.fileTypes
+                }
+                val appPreferences = appPref.copy(
+                    lastOpenShelfTabIndex = index,
+                    fileTypes = clearedFileTypes,
+                )
                 updateAppPreferences(appPreferences)
                 Logger.d("HomeViewModel::updateCurrentShelf::shelf=${shelf}, index=$index")
             }
@@ -1557,6 +1616,7 @@ class HomeViewModel
 
     fun recordBookOpenedImmediate(openedBook: Book, sourceTab: String = "Home") {
         val now = System.currentTimeMillis()
+        com.wxn.reader.navigation.BookTransitionState.isReturningFromBook = true
         com.wxn.reader.data.source.local.HomeSummaryCache.recordBookOpenedImmediate(context, openedBook)
         com.wxn.reader.data.source.local.PerfColorTelemetry.beginBookOpen(openedBook.id, openedBook.title, openedBook.fileType, sourceTab)
         com.wxn.reader.data.source.local.UiLabPreferences.resetBookOpenMs()

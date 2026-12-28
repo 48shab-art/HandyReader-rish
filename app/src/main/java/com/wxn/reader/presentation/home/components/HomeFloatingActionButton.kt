@@ -27,15 +27,16 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.outlined.CreateNewFolder
-import androidx.compose.material.icons.outlined.FileOpen
-import androidx.compose.material.icons.outlined.Public
 import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.CloudDownload
+import androidx.compose.material.icons.rounded.CreateNewFolder
+import androidx.compose.material.icons.rounded.UploadFile
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
@@ -209,10 +210,10 @@ fun LibraryFabSpeedDialMenu(
     ) {
         Column(
             horizontalAlignment = Alignment.End,
-            verticalArrangement = Arrangement.spacedBy(10.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             LibraryMenuCapsulePill(
-                icon = Icons.Outlined.FileOpen,
+                icon = Icons.Rounded.UploadFile,
                 label = stringResource(R.string.import_file),
                 onClick = {
                     onDismiss()
@@ -220,7 +221,7 @@ fun LibraryFabSpeedDialMenu(
                 },
             )
             LibraryMenuCapsulePill(
-                icon = Icons.Outlined.CreateNewFolder,
+                icon = Icons.Rounded.CreateNewFolder,
                 label = stringResource(R.string.add_scan_directory),
                 onClick = {
                     onDismiss()
@@ -228,7 +229,7 @@ fun LibraryFabSpeedDialMenu(
                 },
             )
             LibraryMenuCapsulePill(
-                icon = Icons.Outlined.Public,
+                icon = Icons.Rounded.CloudDownload,
                 label = stringResource(R.string.online_opds_library),
                 onClick = {
                     onDismiss()
@@ -253,24 +254,21 @@ private fun LibraryMenuCapsulePill(
         contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
         tonalElevation = 0.dp,
         shadowElevation = if (isAmoled) 0.dp else 3.dp,
-        border = BorderStroke(
-            width = 1.dp,
-            color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.18f),
-        ),
+        modifier = Modifier.heightIn(min = 56.dp),
     ) {
         Row(
-            modifier = Modifier.padding(horizontal = 20.dp, vertical = 14.dp),
+            modifier = Modifier.padding(horizontal = 22.dp, vertical = 16.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Icon(
                 imageVector = icon,
                 contentDescription = null,
-                modifier = Modifier.size(20.dp),
+                modifier = Modifier.size(24.dp),
             )
             Spacer(modifier = Modifier.width(12.dp))
             Text(
                 text = label,
-                style = MaterialTheme.typography.titleSmall,
+                style = MaterialTheme.typography.titleMedium,
                 fontWeight = FontWeight.SemiBold,
                 maxLines = 1,
             )

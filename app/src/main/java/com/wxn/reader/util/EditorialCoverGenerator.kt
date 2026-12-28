@@ -443,6 +443,323 @@ object EditorialCoverGenerator {
         themeEndColor = themeEndColor,
     )
 
+    /**
+     * Dedicated 1024 x 512 (2:1) horizontal editorial banner for Android media notifications.
+     * Framed cleanly inside safe margins so Android never crops book typography.
+     */
+    fun generateNotificationBannerBitmap(
+        title: String,
+        author: String = "",
+        fileType: String = "",
+        themeStartColor: Int? = null,
+        themeEndColor: Int? = null,
+    ): Bitmap {
+        val safeW = 1024
+        val safeH = 512
+        val bitmap = Bitmap.createBitmap(safeW, safeH, Bitmap.Config.ARGB_8888)
+        val canvas = Canvas(bitmap)
+        val palette = pickPalette(title, themeStartColor, themeEndColor)
+
+        val bgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            shader = LinearGradient(
+                0f,
+                0f,
+                safeW.toFloat(),
+                safeH.toFloat(),
+                palette.topColor,
+                palette.bottomColor,
+                Shader.TileMode.CLAMP,
+            )
+        }
+        canvas.drawRect(0f, 0f, safeW.toFloat(), safeH.toFloat(), bgPaint)
+
+        // Subtle warm right-side ambient glow
+        val glowPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            shader = LinearGradient(
+                safeW * 0.55f,
+                0f,
+                safeW.toFloat(),
+                safeH.toFloat(),
+                Color.TRANSPARENT,
+                Color.argb(46, 255, 255, 255),
+                Shader.TileMode.CLAMP,
+            )
+        }
+        canvas.drawRect(0f, 0f, safeW.toFloat(), safeH.toFloat(), glowPaint)
+
+        // Left-side darkening scrim for Android white media notification controls/text
+        val leftScrimPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            shader = LinearGradient(
+                0f,
+                0f,
+                safeW * 0.65f,
+                0f,
+                Color.argb(135, 0, 0, 0),
+                Color.TRANSPARENT,
+                Shader.TileMode.CLAMP,
+            )
+        }
+        canvas.drawRect(0f, 0f, safeW.toFloat(), safeH.toFloat(), leftScrimPaint)
+
+        // Framed mini-card typography cleanly inside the right safe zone
+        val cardW = 290f
+        val cardH = 420f
+        val cardRight = safeW - 56f
+        val cardLeft = cardRight - cardW
+        val cardTop = (safeH - cardH) * 0.5f
+        val cardRect = RectF(cardLeft, cardTop, cardRight, cardTop + cardH)
+
+        val shadowPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.argb(110, 0, 0, 0)
+            setShadowLayer(26f, 0f, 12f, Color.argb(145, 0, 0, 0))
+        }
+        canvas.drawRoundRect(cardRect, 24f, 24f, shadowPaint)
+
+        val cardBgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            shader = LinearGradient(
+                cardLeft,
+                cardTop,
+                cardRight,
+                cardTop + cardH,
+                palette.topColor,
+                palette.bottomColor,
+                Shader.TileMode.CLAMP,
+            )
+        }
+        canvas.drawRoundRect(cardRect, 24f, 24f, cardBgPaint)
+
+        val strokePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            style = Paint.Style.STROKE
+            strokeWidth = 2f
+            color = Color.argb(
+                85,
+                Color.red(palette.accentColor),
+                Color.green(palette.accentColor),
+                Color.blue(palette.accentColor),
+            )
+        }
+        canvas.drawRoundRect(cardRect, 24f, 24f, strokePaint)
+
+        val pad = 26f
+        val textW = (cardW - pad * 2f).toInt().coerceAtLeast(80)
+        val badgeText = fileType.trim().uppercase().takeIf { it.isNotEmpty() } ?: "READER"
+        val badgePaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.argb(
+                200,
+                Color.red(palette.accentColor),
+                Color.green(palette.accentColor),
+                Color.blue(palette.accentColor),
+            )
+            textSize = 20f
+            typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
+            letterSpacing = 0.16f
+        }
+        canvas.drawText(badgeText, cardLeft + pad, cardTop + pad + 26f, badgePaint)
+
+        val displayTitle = title.trim().ifEmpty { "Untitled" }
+        val titlePaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.rgb(248, 246, 240)
+            textSize = when {
+                displayTitle.length <= 16 -> 36f
+                displayTitle.length <= 34 -> 30f
+                else -> 25f
+            }
+            typeface = Typeface.create(Typeface.SERIF, Typeface.BOLD)
+        }
+        val titleLayout = StaticLayout.Builder
+            .obtain(displayTitle, 0, displayTitle.length, titlePaint, textW)
+            .setAlignment(Layout.Alignment.ALIGN_NORMAL)
+            .setLineSpacing(0f, 1.15f)
+            .setMaxLines(5)
+            .setEllipsize(TextUtils.TruncateAt.END)
+            .build()
+        canvas.save()
+        canvas.translate(cardLeft + pad, cardTop + pad + 64f)
+        titleLayout.draw(canvas)
+        canvas.restore()
+
+        val footerText = author.trim().ifEmpty { "HandyReader" }
+        val footerPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.argb(
+                190,
+                Color.red(palette.accentColor),
+                Color.green(palette.accentColor),
+                Color.blue(palette.accentColor),
+            )
+            textSize = 18f
+            typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.NORMAL)
+        }
+        val footerLayout = StaticLayout.Builder
+            .obtain(footerText, 0, footerText.length, footerPaint, textW)
+            .setAlignment(Layout.Alignment.ALIGN_NORMAL)
+            .setMaxLines(1)
+            .setEllipsize(TextUtils.TruncateAt.END)
+            .build()
+        canvas.save()
+        canvas.translate(cardLeft + pad, cardTop + cardH - pad - footerLayout.height)
+        footerLayout.draw(canvas)
+        canvas.restore()
+
+        return bitmap
+    }
+
+    /**
+     * Option 1 zero-crop 1024 x 512 (2:1) notification cover:
+     * Full background is a softly blurred & darkened colour-matched version of [sourceBitmap]
+     * (keeping Android's white left-side notification text crisp), with the complete upright
+     * uncropped book cover drawn on the right with rounded corners (24f) and subtle drop shadow.
+     */
+    fun frameCoverForNotification(sourceBitmap: Bitmap): Bitmap {
+        val safeW = 1024
+        val safeH = 512
+        val output = Bitmap.createBitmap(safeW, safeH, Bitmap.Config.ARGB_8888)
+        val canvas = Canvas(output)
+
+        // 1. Softly blurred full-bleed background via fast multi-pass downscale/upscale
+        val tiny = Bitmap.createScaledBitmap(sourceBitmap, 32, 16, true)
+        val softBg = Bitmap.createScaledBitmap(tiny, safeW, safeH, true)
+        if (tiny !== sourceBitmap) tiny.recycle()
+
+        val bgSrcW = softBg.width
+        val bgSrcH = softBg.height
+        canvas.drawBitmap(
+            softBg,
+            android.graphics.Rect(0, 0, bgSrcW, bgSrcH),
+            RectF(0f, 0f, safeW.toFloat(), safeH.toFloat()),
+            Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG),
+        )
+        if (softBg !== sourceBitmap) softBg.recycle()
+
+        // 2. Darken background for crisp left-side white notification text readability
+        val scrimPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            shader = LinearGradient(
+                0f,
+                0f,
+                safeW.toFloat(),
+                0f,
+                Color.argb(195, 10, 10, 14),
+                Color.argb(120, 10, 10, 14),
+                Shader.TileMode.CLAMP,
+            )
+        }
+        canvas.drawRect(0f, 0f, safeW.toFloat(), safeH.toFloat(), scrimPaint)
+
+        // 3. Draw complete 100% uncropped upright cover on the right side
+        val maxCoverH = safeH - 48f
+        val maxCoverW = safeW * 0.36f
+        val srcRatio = (sourceBitmap.width.toFloat() / sourceBitmap.height.coerceAtLeast(1).toFloat())
+            .coerceIn(0.45f, 1.5f)
+        var drawH = maxCoverH
+        var drawW = drawH * srcRatio
+        if (drawW > maxCoverW) {
+            drawW = maxCoverW
+            drawH = drawW / srcRatio
+        }
+        val coverRight = safeW - 44f
+        val coverLeft = coverRight - drawW
+        val coverTop = (safeH - drawH) * 0.5f
+        val coverRect = RectF(coverLeft, coverTop, coverRight, coverTop + drawH)
+        val cornerRadius = 24f
+
+        val shadowPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.argb(125, 0, 0, 0)
+            setShadowLayer(28f, 0f, 12f, Color.argb(175, 0, 0, 0))
+        }
+        canvas.drawRoundRect(coverRect, cornerRadius, cornerRadius, shadowPaint)
+
+        val clipPath = android.graphics.Path().apply {
+            addRoundRect(coverRect, cornerRadius, cornerRadius, android.graphics.Path.Direction.CW)
+        }
+        canvas.save()
+        canvas.clipPath(clipPath)
+        canvas.drawBitmap(
+            sourceBitmap,
+            android.graphics.Rect(0, 0, sourceBitmap.width, sourceBitmap.height),
+            coverRect,
+            Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG),
+        )
+        canvas.restore()
+
+        val edgePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            style = Paint.Style.STROKE
+            strokeWidth = 1.5f
+            color = Color.argb(58, 255, 255, 255)
+        }
+        canvas.drawRoundRect(coverRect, cornerRadius, cornerRadius, edgePaint)
+
+        return output
+    }
+
+    /**
+     * Deletes any previous auto-generated cover inside `filesDir/covers/`, generates a fresh
+     * 2:3 editorial cover for [book]'s current title/author, writes it to a new hashed filename
+     * (`auto_cover_${book.id}_${hash}.png`) so Coil invalidates its cache immediately,
+     * and registers it with [recordAutoGeneratedCover].
+     */
+    fun regenerateCoverForBook(
+        context: Context,
+        book: Book,
+        force: Boolean = false,
+        themeStartColor: Int? = null,
+        themeEndColor: Int? = null,
+    ): String? {
+        if (!force && !isAutoGeneratedCover(context, book.coverImage, book.fileType)) {
+            return book.coverImage
+        }
+        val coversDir = File(context.filesDir, "covers").apply { mkdirs() }
+        val oldPath = book.coverImage?.trim().orEmpty()
+            .let { if (it.startsWith("file://")) it.removePrefix("file://") else it }
+        if (oldPath.isNotEmpty()) {
+            runCatching {
+                val oldFile = File(oldPath)
+                if (oldFile.exists() &&
+                    oldFile.canonicalPath.startsWith(coversDir.canonicalPath) &&
+                    (force || isAutoGeneratedCover(context, oldPath, book.fileType))
+                ) {
+                    oldFile.delete()
+                }
+            }
+        }
+        // Clean up any stale hashed auto_cover files for this book id
+        val prefix = "auto_cover_${book.id}_"
+        runCatching {
+            coversDir.listFiles { _, name -> name.startsWith(prefix) }?.forEach { it.delete() }
+        }
+
+        val normalizedExt = book.fileType.trim().lowercase().let { ft ->
+            val pathExt = book.filePath.substringAfterLast('.', "").substringBefore('?').trim().lowercase()
+            when {
+                ft == "md" || ft == "markdown" || pathExt == "md" || pathExt == "markdown" -> "MD"
+                ft.isNotEmpty() -> ft.uppercase()
+                pathExt.isNotEmpty() -> pathExt.uppercase()
+                else -> "READER"
+            }
+        }
+
+        val bmp = generateCoverBitmap(
+            title = book.title,
+            author = book.author,
+            fileType = normalizedExt,
+            themeStartColor = themeStartColor,
+            themeEndColor = themeEndColor,
+        )
+        return try {
+            val hashInput = "${book.title}|${book.author}|$normalizedExt|${System.currentTimeMillis()}"
+            val hash = abs(hashInput.hashCode().let { if (it == Int.MIN_VALUE) 0 else it }).toString(16)
+            val file = File(coversDir, "${prefix}${hash}.png")
+            file.outputStream().use { out ->
+                bmp.compress(Bitmap.CompressFormat.PNG, 95, out)
+            }
+            file.absolutePath.also { savedPath ->
+                recordAutoGeneratedCover(context, savedPath)
+            }
+        } catch (_: Exception) {
+            null
+        } finally {
+            bmp.recycle()
+        }
+    }
+
     private fun pickPalette(
         title: String,
         themeStartColor: Int?,
