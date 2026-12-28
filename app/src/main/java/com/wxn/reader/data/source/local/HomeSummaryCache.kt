@@ -2,6 +2,9 @@ package com.wxn.reader.data.source.local
 
 import android.content.Context
 import com.wxn.base.bean.Book
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
@@ -16,6 +19,8 @@ data class CachedBookMeta(
     val coverImage: String?,
     val progress: Float,
     val lastOpened: Long?,
+    val scrollIndex: Int = 0,
+    val scrollOffset: Int = 0,
 ) {
     fun toBook(): Book = Book(
         id = id,
@@ -26,8 +31,8 @@ data class CachedBookMeta(
         fileType = fileType,
         coverImage = coverImage,
         progress = progress,
-        scrollIndex = 0,
-        scrollOffset = 0,
+        scrollIndex = scrollIndex,
+        scrollOffset = scrollOffset,
         lastOpened = lastOpened,
         category = null,
     )
@@ -42,6 +47,8 @@ data class CachedBookMeta(
             coverImage = book.coverImage,
             progress = book.progress,
             lastOpened = book.lastOpened,
+            scrollIndex = book.scrollIndex,
+            scrollOffset = book.scrollOffset,
         )
     }
 }
@@ -65,7 +72,11 @@ object HomeSummaryCache {
         encodeDefaults = true
     }
 
+    private val _liveSnapshot = MutableStateFlow<HomeSummarySnapshot?>(null)
+    val liveSnapshot: StateFlow<HomeSummarySnapshot?> = _liveSnapshot.asStateFlow()
+
     fun read(context: Context): HomeSummarySnapshot {
+        _liveSnapshot.value?.let { return it }
         val sp = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
         val raw = sp.getString(KEY_SNAPSHOT, null) ?: return HomeSummarySnapshot()
         return runCatching {
@@ -74,11 +85,14 @@ object HomeSummaryCache {
     }
 
     fun write(context: Context, hero: Book?, recent: List<Book>) {
-        val sp = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        val heroId = hero?.id
+        val dedupedRecent = recent.filter { it.id != heroId }.take(4).map { CachedBookMeta.fromBook(it) }
         val snapshot = HomeSummarySnapshot(
             hero = hero?.let { CachedBookMeta.fromBook(it) },
-            recent = recent.take(4).map { CachedBookMeta.fromBook(it) },
+            recent = dedupedRecent,
         )
+        _liveSnapshot.value = snapshot
+        val sp = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
         runCatching {
             sp.edit().putString(KEY_SNAPSHOT, json.encodeToString(snapshot)).apply()
         }
@@ -88,15 +102,23 @@ object HomeSummaryCache {
         val now = System.currentTimeMillis()
         val updated = openedBook.copy(lastOpened = now)
         val current = read(context)
+        val prevHero = current.hero
         val updatedRecent = buildList {
-            add(CachedBookMeta.fromBook(updated))
-            current.recent.filter { it.id != updated.id }.take(3).forEach { add(it) }
-        }
-        val sp = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            if (prevHero != null && prevHero.id != updated.id) {
+                add(prevHero)
+            }
+            current.recent.forEach { entry ->
+                if (entry.id != updated.id && none { it.id == entry.id }) {
+                    add(entry)
+                }
+            }
+        }.take(4)
         val snapshot = HomeSummarySnapshot(
             hero = CachedBookMeta.fromBook(updated),
             recent = updatedRecent,
         )
+        _liveSnapshot.value = snapshot
+        val sp = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
         runCatching {
             sp.edit().putString(KEY_SNAPSHOT, json.encodeToString(snapshot)).apply()
         }

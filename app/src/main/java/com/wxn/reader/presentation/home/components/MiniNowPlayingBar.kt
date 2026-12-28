@@ -1,7 +1,8 @@
 package com.wxn.reader.presentation.home.components
 
 import android.content.res.Configuration
-import androidx.activity.compose.BackHandler
+import android.view.HapticFeedbackConstants
+import androidx.activity.compose.PredictiveBackHandler
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.Spring
@@ -18,9 +19,9 @@ import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.detectTapGestures
-import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
@@ -85,6 +86,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -101,12 +103,17 @@ import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.input.pointer.changedToUpIgnoreConsumed
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.input.pointer.positionChange
+import androidx.compose.ui.input.pointer.util.VelocityTracker
+import androidx.compose.ui.input.pointer.util.addPointerInputChange
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -117,6 +124,7 @@ import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.lerp
 import androidx.compose.ui.unit.sp
+import kotlinx.coroutines.CancellationException
 import com.wxn.base.bean.MiniBarThumbnailShape
 import com.wxn.base.bean.NowPlayingSheetDefaultMode
 import com.wxn.base.bean.PlayerButtonStyle
@@ -422,25 +430,37 @@ fun MiniNowPlayingBar(
     onSelectEdgeVoice: (String) -> Unit = {},
     onSelectSleepMinutes: (Int) -> Unit = {},
     onSelectSleepEndOfChapter: () -> Unit = {},
+    onExpandProgressChanged: (Float) -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     val scope = rememberCoroutineScope()
     val density = LocalDensity.current
     val context = LocalContext.current
+    val hostView = LocalView.current
     val isAmoled = LocalAmoledBlack.current || MaterialTheme.colorScheme.background == Color.Black
 
     // 0f = collapsed floating Mini-Bar pill, 1f = full-bleed Expanded Pixel Music Player
     val expandProgress = remember { Animatable(0f) }
+    val detentPop = remember { Animatable(1f) }
     var isExpandedTarget by rememberSaveable { mutableStateOf(false) }
+    var isActivelyDragging by remember { mutableStateOf(false) }
 
-    // Sync target when restored after process death / rotation
+    LaunchedEffect(Unit) {
+        snapshotFlow { expandProgress.value.coerceIn(0f, 1f) }
+            .collect { progress ->
+                onExpandProgressChanged(progress)
+            }
+    }
+
+    // Sync target when restored after process death / rotation (never fights active drag)
     LaunchedEffect(isExpandedTarget) {
+        if (isActivelyDragging) return@LaunchedEffect
         val target = if (isExpandedTarget) 1f else 0f
         if (abs(expandProgress.value - target) > 0.01f) {
             expandProgress.animateTo(
                 targetValue = target,
                 animationSpec = spring(
-                    dampingRatio = 0.86f,
+                    dampingRatio = if (target == 0f) 0.76f else 0.86f,
                     stiffness = Spring.StiffnessMediumLow,
                 ),
             )
@@ -449,16 +469,33 @@ fun MiniNowPlayingBar(
 
     LaunchedEffect(ttsState.ttsPlayerStatus) {
         if (ttsState.ttsPlayerStatus == TtsPlaybackStatus.IDLE) {
+            isActivelyDragging = false
             isExpandedTarget = false
             expandProgress.snapTo(0f)
+            onExpandProgressChanged(0f)
         }
     }
 
     val collapseToMiniBar: () -> Unit = {
+        isActivelyDragging = false
         isExpandedTarget = false
         scope.launch {
             expandProgress.animateTo(
                 targetValue = 0f,
+                animationSpec = spring(
+                    dampingRatio = 0.76f,
+                    stiffness = Spring.StiffnessMediumLow,
+                ),
+            )
+        }
+    }
+
+    val expandToFullBleed: () -> Unit = {
+        isActivelyDragging = false
+        isExpandedTarget = true
+        scope.launch {
+            expandProgress.animateTo(
+                targetValue = 1f,
                 animationSpec = spring(
                     dampingRatio = 0.86f,
                     stiffness = Spring.StiffnessMediumLow,
@@ -467,21 +504,17 @@ fun MiniNowPlayingBar(
         }
     }
 
-    val expandToFullBleed: () -> Unit = {
-        isExpandedTarget = true
-        scope.launch {
-            expandProgress.animateTo(
-                targetValue = 1f,
-                animationSpec = spring(
-                    dampingRatio = 0.84f,
-                    stiffness = Spring.StiffnessMediumLow,
-                ),
-            )
+    PredictiveBackHandler(enabled = expandProgress.value > 0.05f || isExpandedTarget) { progressFlow ->
+        isActivelyDragging = true
+        try {
+            progressFlow.collect { backEvent ->
+                val p = backEvent.progress.coerceIn(0f, 1f)
+                expandProgress.snapTo((1f - p).coerceIn(0f, 1f))
+            }
+            collapseToMiniBar()
+        } catch (_: CancellationException) {
+            expandToFullBleed()
         }
-    }
-
-    BackHandler(enabled = expandProgress.value > 0.05f || isExpandedTarget) {
-        collapseToMiniBar()
     }
 
     val isPlaying = ttsState.ttsPlayerStatus.isPlaying
@@ -734,16 +767,26 @@ fun MiniNowPlayingBar(
             } else {
                 // Single morphing container: Pill (t=0) <-> Full-Bleed Edge-to-Edge Player (t=1)
                 val dismissThresholdPx = (miniBarWidthPx * 0.35f).coerceAtLeast(with(density) { 100.dp.toPx() })
+                val breakawayPx = with(density) { 56.dp.toPx() }
+                val tensionFrac = (t / 0.09f).coerceIn(0f, 1f)
+                val liftScale = if (t <= 0.14f) (1f + tensionFrac * 0.022f) * detentPop.value else detentPop.value
+                val dynamicShadowDp = when {
+                    isAmoled -> 0.dp
+                    t <= 0.09f -> 6.dp + (tensionFrac * 6.dp)
+                    else -> lerp(12.dp, 0.dp, ((t - 0.09f) / 0.91f).coerceIn(0f, 1f))
+                }
                 Surface(
                     shape = RoundedCornerShape(currentCornerDp),
                     color = lerp(miniBarContainerColor, expandedBottomTint, t),
                     tonalElevation = if (isAmoled) 0.dp else lerp(4.dp, 0.dp, t),
-                    shadowElevation = if (isAmoled) 0.dp else lerp(6.dp, 0.dp, t),
+                    shadowElevation = dynamicShadowDp,
                     modifier = Modifier
                         .then(if (t < 0.98f) Modifier.widthIn(max = lerp(520.dp, 1200.dp, t)) else Modifier)
                         .fillMaxWidth()
                         .height(currentHeightDp)
                         .graphicsLayer {
+                            scaleX = liftScale
+                            scaleY = liftScale
                             if (t < 0.05f) {
                                 translationX = swipeX.value
                                 alpha = (1f - (abs(swipeX.value) / (dismissThresholdPx * 1.45f))).coerceIn(0.18f, 1f)
@@ -755,62 +798,146 @@ fun MiniNowPlayingBar(
                                 onPillHeightChanged(sz.height)
                             }
                         }
-                        .then(
-                            if (t < 0.05f) {
-                                Modifier
-                                    .pointerInput(Unit) {
-                                        detectHorizontalDragGestures(
-                                            onDragEnd = {
-                                                if (abs(swipeX.value) >= dismissThresholdPx) {
-                                                    val sign = if (swipeX.value >= 0f) 1f else -1f
-                                                    wasPlayingBeforeDismiss = isPlaying
-                                                    if (isPlaying) onTogglePlayPause()
-                                                    scope.launch {
-                                                        swipeX.animateTo(sign * miniBarWidthPx, tween(160))
-                                                        dismissedWithUndo = true
-                                                    }
-                                                } else {
-                                                    scope.launch {
-                                                        swipeX.animateTo(0f, M3Motion.spatialDefault())
-                                                    }
-                                                }
-                                            },
-                                            onDragCancel = {
-                                                scope.launch {
-                                                    swipeX.animateTo(0f, M3Motion.spatialDefault())
-                                                }
-                                            },
-                                            onHorizontalDrag = { change, dragAmount ->
-                                                change.consume()
-                                                scope.launch { swipeX.snapTo(swipeX.value + dragAmount) }
-                                            },
-                                        )
+                        // CRITICAL: NEVER wrap pointerInput in `if (t < 0.05f)` — tearing down mid-drag cancels morph!
+                        .pointerInput(fullHeightPx, breakawayPx) {
+                            val touchSlop = viewConfiguration.touchSlop
+                            awaitEachGesture {
+                                val down = awaitFirstDown(requireUnconsumed = false)
+                                val pointerId = down.id
+                                val startExpanded = expandProgress.value >= 0.5f
+                                if (startExpanded || dismissedWithUndo) {
+                                    return@awaitEachGesture
+                                }
+
+                                val velocityTracker = VelocityTracker()
+                                velocityTracker.addPointerInputChange(down)
+                                var totalDx = 0f
+                                var totalDy = 0f
+                                var lockedAxis = 0 // 0 = undecided, 1 = horizontal, 2 = vertical
+                                var consumedByChild = false
+                                var rawUpPx = 0f
+                                var rawSwipeX = 0f
+                                var hasDetached = false
+                                var hasCrossedDismiss = false
+
+                                while (true) {
+                                    val event = awaitPointerEvent()
+                                    val change = event.changes.firstOrNull { it.id == pointerId } ?: break
+                                    if (change.changedToUpIgnoreConsumed()) {
+                                        velocityTracker.addPointerInputChange(change)
+                                        break
                                     }
-                                    .pointerInput(fullHeightPx) {
-                                        detectVerticalDragGestures(
-                                            onDragStart = {
-                                                scope.launch { expandProgress.stop() }
-                                            },
-                                            onVerticalDrag = { change, dragAmount ->
-                                                if (dragAmount < 0f || expandProgress.value > 0f) {
-                                                    change.consume()
-                                                    val next = (expandProgress.value - dragAmount / (fullHeightPx * 0.65f))
-                                                        .coerceIn(0f, 1f)
-                                                    scope.launch { expandProgress.snapTo(next) }
-                                                }
-                                            },
-                                            onDragEnd = {
-                                                if (expandProgress.value >= 0.16f) expandToFullBleed()
-                                                else collapseToMiniBar()
-                                            },
-                                            onDragCancel = { collapseToMiniBar() },
-                                        )
+                                    if (change.isConsumed && lockedAxis == 0) {
+                                        consumedByChild = true
                                     }
-                                    .clickable { expandToFullBleed() }
-                            } else {
-                                Modifier
-                            },
-                        ),
+                                    val delta = change.positionChange()
+                                    velocityTracker.addPointerInputChange(change)
+                                    totalDx += delta.x
+                                    totalDy += delta.y
+
+                                    if (lockedAxis == 0) {
+                                        if (abs(totalDx) > touchSlop && abs(totalDx) > abs(totalDy)) {
+                                            lockedAxis = 1
+                                            isActivelyDragging = true
+                                            scope.launch { swipeX.stop() }
+                                        } else if (abs(totalDy) > touchSlop && totalDy < 0f && abs(totalDy) >= abs(totalDx)) {
+                                            lockedAxis = 2
+                                            isActivelyDragging = true
+                                            scope.launch { expandProgress.stop() }
+                                        }
+                                    }
+
+                                    if (lockedAxis == 1) {
+                                        change.consume()
+                                        rawSwipeX += delta.x
+                                        val absRaw = abs(rawSwipeX)
+                                        val mappedX = if (absRaw <= dismissThresholdPx) {
+                                            rawSwipeX * 0.65f
+                                        } else {
+                                            val sign = if (rawSwipeX >= 0f) 1f else -1f
+                                            sign * (dismissThresholdPx * 0.65f + (absRaw - dismissThresholdPx))
+                                        }
+                                        val crossedNow = absRaw >= dismissThresholdPx
+                                        if (crossedNow != hasCrossedDismiss) {
+                                            hasCrossedDismiss = crossedNow
+                                            hostView.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+                                        }
+                                        scope.launch { swipeX.snapTo(mappedX) }
+                                    } else if (lockedAxis == 2) {
+                                        change.consume()
+                                        rawUpPx = (rawUpPx - delta.y).coerceAtLeast(0f)
+                                        val detachedNow = rawUpPx >= breakawayPx
+                                        if (detachedNow && !hasDetached) {
+                                            hasDetached = true
+                                            hostView.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+                                            scope.launch {
+                                                detentPop.snapTo(1.036f)
+                                                detentPop.animateTo(
+                                                    1f,
+                                                    spring(
+                                                        dampingRatio = 0.56f,
+                                                        stiffness = Spring.StiffnessMedium,
+                                                    ),
+                                                )
+                                            }
+                                        } else if (!detachedNow && hasDetached) {
+                                            hasDetached = false
+                                            hostView.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+                                        }
+
+                                        val nextProgress = if (rawUpPx <= breakawayPx) {
+                                            // Phase 1: tethered damped rubber-band tension (0f -> 0.09f)
+                                            val damped = (rawUpPx / breakawayPx).coerceIn(0f, 1f)
+                                            damped * 0.09f
+                                        } else {
+                                            // Phase 3: free 1:1 flight BOTH up and down seamlessly
+                                            (0.09f + ((rawUpPx - breakawayPx) / (fullHeightPx * 0.62f)) * 0.91f)
+                                                .coerceIn(0.09f, 1f)
+                                        }
+                                        scope.launch { expandProgress.snapTo(nextProgress) }
+                                    }
+                                }
+
+                                val velocity = velocityTracker.calculateVelocity()
+                                when (lockedAxis) {
+                                    1 -> {
+                                        isActivelyDragging = false
+                                        if (hasCrossedDismiss || abs(velocity.x) > 1200f && abs(rawSwipeX) > dismissThresholdPx * 0.45f) {
+                                            val sign = if (rawSwipeX >= 0f) 1f else -1f
+                                            wasPlayingBeforeDismiss = isPlaying
+                                            if (isPlaying) onTogglePlayPause()
+                                            scope.launch {
+                                                swipeX.animateTo(sign * miniBarWidthPx, tween(160))
+                                                dismissedWithUndo = true
+                                            }
+                                        } else {
+                                            scope.launch {
+                                                swipeX.animateTo(
+                                                    0f,
+                                                    spring(
+                                                        dampingRatio = 0.76f,
+                                                        stiffness = Spring.StiffnessMediumLow,
+                                                    ),
+                                                )
+                                            }
+                                        }
+                                    }
+                                    2 -> {
+                                        val shouldExpand = expandProgress.value >= 0.22f || velocity.y < -650f
+                                        if (shouldExpand) {
+                                            expandToFullBleed()
+                                        } else {
+                                            collapseToMiniBar()
+                                        }
+                                    }
+                                    else -> {
+                                        if (!consumedByChild && expandProgress.value < 0.05f) {
+                                            expandToFullBleed()
+                                        }
+                                    }
+                                }
+                            }
+                        },
                 ) {
                     Box(
                         modifier = Modifier
@@ -938,12 +1065,13 @@ fun MiniNowPlayingBar(
                                     showLoadingRing = showLoadingRing,
                                     sheetBottomTint = expandedBottomTint,
                                     onDragDownDelta = { dragAmount ->
-                                        val next = (expandProgress.value - dragAmount / (fullHeightPx * 0.65f))
+                                        isActivelyDragging = true
+                                        val next = (expandProgress.value - dragAmount / (fullHeightPx * 0.62f))
                                             .coerceIn(0f, 1f)
                                         scope.launch { expandProgress.snapTo(next) }
                                     },
-                                    onDragDownFinished = {
-                                        if (expandProgress.value <= 0.80f) collapseToMiniBar()
+                                    onDragDownFinished = { velocityY ->
+                                        if (expandProgress.value <= 0.78f || velocityY > 650f) collapseToMiniBar()
                                         else expandToFullBleed()
                                     },
                                     onRememberSheetMode = onRememberSheetMode,
@@ -991,7 +1119,7 @@ private fun ExpandedNowPlayingFloatingSheet(
     showLoadingRing: Boolean,
     sheetBottomTint: Color,
     onDragDownDelta: (Float) -> Unit,
-    onDragDownFinished: () -> Unit,
+    onDragDownFinished: (Float) -> Unit,
     onRememberSheetMode: (String) -> Unit,
     onDismiss: () -> Unit,
     onTogglePlayPause: () -> Unit,
@@ -1051,16 +1179,42 @@ private fun ExpandedNowPlayingFloatingSheet(
     val sleepBadge = computeSleepRemainingBadge(ttsState, endOfChapterSleepArmed, nowMs)
 
     val swipeDownModifier = Modifier.pointerInput(Unit) {
-        detectVerticalDragGestures(
-            onVerticalDrag = { change, dragAmount ->
-                if (dragAmount > 0f) {
-                    change.consume()
-                    onDragDownDelta(dragAmount)
+        val touchSlop = viewConfiguration.touchSlop
+        awaitEachGesture {
+            val down = awaitFirstDown(requireUnconsumed = false)
+            val velocityTracker = VelocityTracker()
+            velocityTracker.addPointerInputChange(down)
+            var totalDy = 0f
+            var totalDx = 0f
+            var lockedVertical = false
+            while (true) {
+                val event = awaitPointerEvent()
+                val change = event.changes.firstOrNull { it.id == down.id } ?: break
+                if (change.changedToUpIgnoreConsumed()) {
+                    velocityTracker.addPointerInputChange(change)
+                    break
                 }
-            },
-            onDragEnd = { onDragDownFinished() },
-            onDragCancel = { onDragDownFinished() },
-        )
+                val delta = change.positionChange()
+                velocityTracker.addPointerInputChange(change)
+                totalDx += delta.x
+                totalDy += delta.y
+                if (!lockedVertical) {
+                    if (abs(totalDy) > touchSlop && totalDy > 0f && abs(totalDy) >= abs(totalDx)) {
+                        lockedVertical = true
+                    } else if (abs(totalDx) > touchSlop && abs(totalDx) > abs(totalDy)) {
+                        return@awaitEachGesture
+                    }
+                }
+                if (lockedVertical) {
+                    change.consume()
+                    onDragDownDelta(delta.y)
+                }
+            }
+            if (lockedVertical) {
+                val vy = velocityTracker.calculateVelocity().y
+                onDragDownFinished(vy)
+            }
+        }
     }
 
     val appNameFallback = stringResource(R.string.app_name)

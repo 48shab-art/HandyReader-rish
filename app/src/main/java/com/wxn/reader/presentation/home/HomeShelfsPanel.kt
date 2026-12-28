@@ -185,7 +185,12 @@ fun HomeMainPanel(
     val selectionMode by viewModel.selectionMode.collectAsStateWithLifecycle()
     val isAddingBooks by viewModel.isAddingBooks.collectAsStateWithLifecycle()
 
-    var visible by remember { mutableStateOf(false) }
+    val returningFromBook = remember {
+        com.wxn.reader.navigation.BookTransitionState.isReturningFromBook.also {
+            com.wxn.reader.navigation.BookTransitionState.isReturningFromBook = false
+        }
+    }
+    var visible by remember { mutableStateOf(returningFromBook) }
 
     LaunchedEffect(Unit) {
         visible = true
@@ -204,6 +209,7 @@ fun HomeMainPanel(
             }
             val navigateToBook = {
                 isBookOpen = true
+                viewModel.recordBookOpenedImmediate(openedBook, "Library")
                 val route = buildReaderRoute(
                     openedBook.id,
                     openedBook.fileType,

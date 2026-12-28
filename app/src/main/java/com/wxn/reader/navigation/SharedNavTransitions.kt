@@ -41,6 +41,15 @@ private val BookCoverBoundsTransform = BoundsTransform { _, _ ->
     )
 }
 
+/**
+ * Tracks when the user is returning to Home/Library from an open book so Library suppresses
+ * its tab-switch upward entrance animation and avoids colliding with the shrink-to-cover transition.
+ */
+object BookTransitionState {
+    @Volatile
+    var isReturningFromBook: Boolean = false
+}
+
 @OptIn(ExperimentalSharedTransitionApi::class)
 fun Modifier.sharedBookCoverBounds(bookId: Long): Modifier = composed {
     if (bookId <= 0L) return@composed this
@@ -52,7 +61,8 @@ fun Modifier.sharedBookCoverBounds(bookId: Long): Modifier = composed {
             animatedVisibilityScope = animScope,
             boundsTransform = BookCoverBoundsTransform,
             resizeMode = SharedTransitionScope.ResizeMode.scaleToBounds(),
-        ).clip(RoundedCornerShape(12.dp))
+            clipInOverlayDuringTransition = OverlayClip(RoundedCornerShape(16.dp)),
+        )
     }
 }
 

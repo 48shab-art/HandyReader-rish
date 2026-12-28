@@ -204,14 +204,13 @@ fun LibrarySwipeHintPill(
     modifier: Modifier = Modifier,
 ) {
     Surface(
+        onClick = onDismiss,
         shape = CircleShape,
         color = MaterialTheme.colorScheme.inverseSurface,
         contentColor = MaterialTheme.colorScheme.inverseOnSurface,
         shadowElevation = 6.dp,
         tonalElevation = 2.dp,
-        modifier = modifier
-            .clip(CircleShape)
-            .clickable(onClick = onDismiss),
+        modifier = modifier,
     ) {
         Row(
             modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp),

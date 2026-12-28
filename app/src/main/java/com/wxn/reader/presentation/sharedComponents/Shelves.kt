@@ -52,14 +52,14 @@ fun Shelves(
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(horizontal = 16.dp, vertical = 6.dp),
+            .padding(end = 16.dp, top = 4.dp, bottom = 4.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
         LazyRow(
             state = listState,
             modifier = Modifier.weight(1f, fill = false),
-            contentPadding = PaddingValues(vertical = 2.dp),
+            contentPadding = PaddingValues(start = 16.dp, end = 4.dp, top = 4.dp, bottom = 6.dp),
             horizontalArrangement = Arrangement.spacedBy(8.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {

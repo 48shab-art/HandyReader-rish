@@ -99,18 +99,6 @@ class MainActivity : BaseActivity() {
             Log.d("StartupPerf", "MainActivity.onCreate @ +${sinceApp}ms")
         }
         enableEdgeToEdge()
-        val isNightMode = (resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) ==
-            Configuration.UI_MODE_NIGHT_YES
-        window.setBackgroundDrawable(
-            ColorDrawable(
-                if (isNightMode) android.graphics.Color.parseColor("#171717")
-                else android.graphics.Color.WHITE
-            )
-        )
-        @Suppress("DEPRECATION")
-        window.statusBarColor = android.graphics.Color.TRANSPARENT
-        @Suppress("DEPRECATION")
-        window.navigationBarColor = android.graphics.Color.TRANSPARENT
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             window.isStatusBarContrastEnforced = false
             window.isNavigationBarContrastEnforced = false

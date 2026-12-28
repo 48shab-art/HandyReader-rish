@@ -36,6 +36,7 @@ import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.firstOrNull
+import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -83,11 +84,14 @@ class AudioPlayerSettingsViewModel @Inject constructor(
     val previewError: StateFlow<String?> = voicePreviewPlayer.previewError
     val availablePreviewKeys: StateFlow<Set<String>> = voicePreviewPlayer.availablePreviewKeys
     val downloadedVoiceTags: StateFlow<Set<String>> = offlineTtsRepository.observeDownloadedVoiceTags(-1L)
+        .flowOn(Dispatchers.IO)
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptySet())
     val downloadedOfflineModels: StateFlow<List<TTSModelData>> = ttsModelsRepository.getDownloadedModels()
+        .flowOn(Dispatchers.IO)
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
 
     val unpinnedCacheSizeBytes: StateFlow<Long> = offlineTtsRepository.observeUnpinnedCacheSizeBytes()
+        .flowOn(Dispatchers.IO)
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), 0L)
 
     private val _rebuildingChapters = kotlinx.coroutines.flow.MutableStateFlow<Map<Pair<Long, Int>, Float?>>(emptyMap())
@@ -105,7 +109,9 @@ class AudioPlayerSettingsViewModel @Inject constructor(
                 summary = summary,
             )
         }
-    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+    }
+        .flowOn(Dispatchers.IO)
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
 
     private fun updatePrefs(transform: (TtsPreferences) -> TtsPreferences) {
         viewModelScope.launch(Dispatchers.IO) {

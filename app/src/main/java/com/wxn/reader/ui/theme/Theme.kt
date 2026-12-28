@@ -59,10 +59,6 @@ fun SystemBarContrastEffect(isDarkTheme: Boolean = LocalIsDarkTheme.current) {
         SideEffect {
             val isLight = !isDarkTheme
             activity?.window?.let { window ->
-                @Suppress("DEPRECATION")
-                window.statusBarColor = Color.Transparent.toArgb()
-                @Suppress("DEPRECATION")
-                window.navigationBarColor = Color.Transparent.toArgb()
                 WindowCompat.getInsetsController(window, window.decorView).apply {
                     isAppearanceLightStatusBars = isLight
                     isAppearanceLightNavigationBars = isLight
@@ -183,25 +179,13 @@ fun ReadTheme(
 
         val isLightBars = !darkTheme
         if (!view.isInEditMode) {
-            SideEffect {
+            LaunchedEffect(darkTheme, isAmoledActive, targetScheme.background, activity) {
                 activity?.window?.let { window ->
-                    window.setBackgroundDrawable(ColorDrawable(animatedScheme.background.toArgb()))
-                    @Suppress("DEPRECATION")
-                    window.statusBarColor = Color.Transparent.toArgb()
-                    @Suppress("DEPRECATION")
-                    window.navigationBarColor = Color.Transparent.toArgb()
+                    window.setBackgroundDrawable(ColorDrawable(targetScheme.background.toArgb()))
                     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                         window.isStatusBarContrastEnforced = false
                         window.isNavigationBarContrastEnforced = false
                     }
-                    WindowCompat.getInsetsController(window, window.decorView).apply {
-                        isAppearanceLightStatusBars = isLightBars
-                        isAppearanceLightNavigationBars = isLightBars
-                    }
-                }
-            }
-            LaunchedEffect(darkTheme, view, activity) {
-                activity?.window?.let { window ->
                     WindowCompat.getInsetsController(window, window.decorView).apply {
                         isAppearanceLightStatusBars = isLightBars
                         isAppearanceLightNavigationBars = isLightBars

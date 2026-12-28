@@ -34,8 +34,13 @@ object BookOpenMemoryCache {
     ): WarmBookEntry? {
         if (bookId <= 0L) return null
         val entry = cache.get(bookId) ?: return null
-        if (!expectedFilePath.isNullOrBlank() && entry.book.filePath != expectedFilePath) {
-            return null
+        if (!expectedFilePath.isNullOrBlank()) {
+            val cachedPath = entry.book.filePath
+            val decodedExpected = runCatching { android.net.Uri.decode(expectedFilePath) }.getOrDefault(expectedFilePath)
+            val decodedCached = runCatching { android.net.Uri.decode(cachedPath) }.getOrDefault(cachedPath)
+            if (cachedPath != expectedFilePath && decodedCached != decodedExpected) {
+                return null
+            }
         }
         if (entry.chapters.isEmpty() || entry.activeTextChapter.pages.isEmpty()) {
             return null

@@ -75,6 +75,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.drawscope.DrawScope
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.hapticfeedback.HapticFeedback
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
@@ -968,7 +969,9 @@ fun ContinuousScrollContent(
         LazyColumn(
             state = lazyListState,
             contentPadding = PaddingValues(top = topSafeInset, bottom = bottomSafeInset + extraTtsBottom),
-            modifier = Modifier.fillMaxSize(),
+            modifier = Modifier
+                .fillMaxSize()
+                .graphicsLayer { alpha = if (initialPositionResolved) 1f else 0f },
             userScrollEnabled = !isHandleDragging
         ) {
             itemsIndexed(

@@ -1554,6 +1554,22 @@ class HomeViewModel
         }
     }
 
+    fun recordBookOpenedImmediate(openedBook: Book, sourceTab: String = "Home") {
+        val now = System.currentTimeMillis()
+        com.wxn.reader.data.source.local.HomeSummaryCache.recordBookOpenedImmediate(context, openedBook)
+        com.wxn.reader.data.source.local.PerfColorTelemetry.beginBookOpen(openedBook.id, openedBook.title, openedBook.fileType, sourceTab)
+        com.wxn.reader.data.source.local.UiLabPreferences.resetBookOpenMs()
+        viewModelScope.launch(Dispatchers.IO) {
+            runCatching {
+                val pref = appPreferencesUtil.appPrefsFlow.firstOrNull()
+                if (pref != null && pref.lastBookId != openedBook.id) {
+                    appPreferencesUtil.updateAppPreferences(pref.copy(lastBookId = openedBook.id))
+                }
+                booksRepository.updateLastOpened(openedBook.id, now)
+            }
+        }
+    }
+
     fun openBook(openedBook: Book, onRouteNav: (String)->Unit) {
         val route = buildReaderRoute(openedBook.id,
             openedBook.fileType,
@@ -1562,19 +1578,7 @@ class HomeViewModel
             title = openedBook.title,
             author = openedBook.author)
         if (route.isNotEmpty()) {
-            val now = System.currentTimeMillis()
-            com.wxn.reader.data.source.local.HomeSummaryCache.recordBookOpenedImmediate(context, openedBook)
-            com.wxn.reader.data.source.local.PerfColorTelemetry.beginBookOpen(openedBook.id, openedBook.title, openedBook.fileType, "Library")
-            com.wxn.reader.data.source.local.UiLabPreferences.resetBookOpenMs()
-            viewModelScope.launch(Dispatchers.IO) {
-                runCatching {
-                    val pref = appPreferencesUtil.appPrefsFlow.firstOrNull()
-                    if (pref != null && pref.lastBookId != openedBook.id) {
-                        appPreferencesUtil.updateAppPreferences(pref.copy(lastBookId = openedBook.id))
-                    }
-                    booksRepository.updateLastOpened(openedBook.id, now)
-                }
-            }
+            recordBookOpenedImmediate(openedBook, sourceTab = "Library")
             onRouteNav(route)
         }
     }

@@ -1,6 +1,7 @@
 package com.wxn.reader.presentation.home.overview.components
 
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -26,6 +27,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
@@ -129,7 +131,9 @@ private fun HeroContent(book: Book, onOpenBook: (Book) -> Unit) {
             modifier = Modifier
                 .width(100.dp)
                 .height(150.dp)
-                .sharedBookCoverBounds(book.id),
+                .sharedBookCoverBounds(book.id)
+                .clip(RoundedCornerShape(16.dp))
+                .clickable { onOpenBook(book) },
             bookSource = book.source,
             shape = RoundedCornerShape(16.dp),
             showText = true,

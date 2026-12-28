@@ -201,11 +201,11 @@ fun LibraryFabSpeedDialMenu(
                 initialScale = 0.86f,
                 transformOrigin = TransformOrigin(1f, 1f),
             ) +
-            expandVertically(expandFrom = Alignment.Bottom),
+            expandVertically(expandFrom = Alignment.Bottom, clip = false),
         exit = fadeOut(tween(130)) +
             slideOutVertically(tween(130), targetOffsetY = { it / 3 }) +
             scaleOut(tween(130), targetScale = 0.90f, transformOrigin = TransformOrigin(1f, 1f)) +
-            shrinkVertically(shrinkTowards = Alignment.Bottom),
+            shrinkVertically(shrinkTowards = Alignment.Bottom, clip = false),
         modifier = modifier,
     ) {
         Column(

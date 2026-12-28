@@ -235,38 +235,6 @@ fun MainReadScreen(viewModel: MainReadViewModel = hiltViewModel()) {
     }
 
     val currentBookId by viewModel.currentBookId.collectAsStateWithLifecycle()
-    var predictiveBackProgress by remember { mutableStateOf(0f) }
-    var predictiveSwipeLeftEdge by remember { mutableStateOf(true) }
-
-    val anyOverlayOpen = showMenu ||
-        showReaderUISettings ||
-        showReaderSettings ||
-        chapterTranslationState.isSheetVisible ||
-        showQuickEdit ||
-        showAutoReadSheet ||
-        showTextToolbar ||
-        isDrawerOpen ||
-        showReadBgList ||
-        showNoteDialog ||
-        showTranslatePanel ||
-        showTranslatePicker ||
-        showDictionaryPanel ||
-        showDictionaryPicker ||
-        searchSheetState == SearchSheetState.EXPANDED ||
-        autoReadActive
-
-    PredictiveBackHandler(enabled = !anyOverlayOpen) { progressFlow ->
-        try {
-            progressFlow.collect { backEvent ->
-                predictiveBackProgress = backEvent.progress.coerceIn(0f, 1f)
-                predictiveSwipeLeftEdge = backEvent.swipeEdge == BackEventCompat.EDGE_LEFT
-            }
-            predictiveBackProgress = 0f
-            navigateToHome(navController)
-        } catch (_: CancellationException) {
-            predictiveBackProgress = 0f
-        }
-    }
 
     val isLoading = uiState is BookReaderUiState.Loading
     val isError = uiState is BookReaderUiState.Error
@@ -284,20 +252,10 @@ fun MainReadScreen(viewModel: MainReadViewModel = hiltViewModel()) {
         rawPageBgColor.copy(alpha = 1f)
     }
 
-    val cornerRadiusDp = (28f * predictiveBackProgress).dp
-    val backScale = 1f - 0.12f * predictiveBackProgress
-
     Box(
         modifier = Modifier
             .fillMaxSize()
             .sharedBookCoverBounds(currentBookId ?: -1L)
-            .graphicsLayer {
-                scaleX = backScale
-                scaleY = backScale
-                val dir = if (predictiveSwipeLeftEdge) 1f else -1f
-                translationX = dir * 24.dp.toPx() * predictiveBackProgress
-            }
-            .clip(RoundedCornerShape(cornerRadiusDp))
             .background(activePageBgColor),
         contentAlignment = Alignment.Center
     ) {
@@ -349,12 +307,15 @@ fun MainReadScreen(viewModel: MainReadViewModel = hiltViewModel()) {
 
         val latestLoading by androidx.compose.runtime.rememberUpdatedState(isLoading)
         androidx.compose.runtime.DisposableEffect(Unit) {
-            onDispose { com.wxn.reader.data.source.local.PerfColorTelemetry.markReaderClosed(latestLoading) }
+            onDispose {
+                com.wxn.reader.navigation.BookTransitionState.isReturningFromBook = true
+                com.wxn.reader.data.source.local.PerfColorTelemetry.markReaderClosed(latestLoading)
+            }
         }
         var showSlowLoadingCover by remember { mutableStateOf(false) }
         LaunchedEffect(isLoading) {
             if (isLoading) {
-                delay(250L)
+                delay(300L)
                 showSlowLoadingCover = true
             } else {
                 showSlowLoadingCover = false
@@ -370,26 +331,21 @@ fun MainReadScreen(viewModel: MainReadViewModel = hiltViewModel()) {
             Box(
                 modifier = Modifier
                     .fillMaxSize()
+                    .background(activePageBgColor)
                     .consumeClick(),
                 contentAlignment = Alignment.Center
             ) {
-                BookCover(
-                    coverImage = displayCover,
-                    title = displayTitle.orEmpty(),
-                    author = displayAuthor.orEmpty(),
-                    isAudiobook = false,
-                    modifier = Modifier
-                        .fillMaxWidth(0.81f)
-                        .fillMaxHeight(0.75f)
-                        .padding(8.dp),
-                    shape = RectangleShape,
-                    contentScale = ContentScale.FillWidth,
-                )
-                ExpressiveLoadingIndicator(
-                    modifier = Modifier
-                        .align(Alignment.BottomCenter)
-                        .padding(bottom = 42.dp)
-                )
+                Column(
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(16.dp),
+                ) {
+                    ExpressiveLoadingIndicator()
+                    Text(
+                        text = stringResource(R.string.loading_chapters),
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
             }
         }
 
@@ -398,7 +354,10 @@ fun MainReadScreen(viewModel: MainReadViewModel = hiltViewModel()) {
             val isDeleting by viewModel.isDeleting.collectAsStateWithLifecycle()
             val coroutineScope = rememberCoroutineScope()
             Column(
-                modifier = Modifier.fillMaxSize(),
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(activePageBgColor)
+                    .padding(horizontal = 24.dp),
                 verticalArrangement = Arrangement.Center,
                 horizontalAlignment = Alignment.CenterHorizontally
             ) {
@@ -413,40 +372,47 @@ fun MainReadScreen(viewModel: MainReadViewModel = hiltViewModel()) {
                     text = errorState?.message ?: stringResource(R.string.book_file_not_found),
                     style = MaterialTheme.typography.bodyLarge,
                     color = MaterialTheme.colorScheme.onSurface,
-                    modifier = Modifier.fillMaxWidth().padding(horizontal = 24.dp)
+                    textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+                    modifier = Modifier.fillMaxWidth()
                 )
                 Spacer(modifier = Modifier.height(24.dp))
                 Row(
                     horizontalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
                     Button(
-                        onClick = {
-                            coroutineScope.launch {
-                                viewModel.removeCurrentBook()
-                                navigateToHome(navController)
-                            }
-                        },
-                        colors = ButtonDefaults.buttonColors(
-                            containerColor = MaterialTheme.colorScheme.error,
-                            contentColor = MaterialTheme.colorScheme.onError
-                        ),
-                        enabled = !isDeleting
+                        onClick = { viewModel.retryLoadCurrentBook() },
+                        enabled = !isDeleting,
                     ) {
-                        if (isDeleting) {
-                            ExpressiveLoadingIndicator(
-                                modifier = Modifier.size(18.dp),
-                                strokeWidth = 2.dp,
-                                color = MaterialTheme.colorScheme.onError
-                            )
-                            Spacer(modifier = Modifier.width(8.dp))
-                        }
-                        Text(stringResource(R.string.remove_from_library))
+                        Text(stringResource(R.string.retry))
                     }
                     FilledTonalButton(
                         onClick = { navigateToHome(navController) }
                     ) {
-                        Text(stringResource(R.string.ignore))
+                        Text(stringResource(R.string.back))
                     }
+                }
+                Spacer(modifier = Modifier.height(10.dp))
+                androidx.compose.material3.TextButton(
+                    onClick = {
+                        coroutineScope.launch {
+                            viewModel.removeCurrentBook()
+                            navigateToHome(navController)
+                        }
+                    },
+                    enabled = !isDeleting,
+                ) {
+                    if (isDeleting) {
+                        ExpressiveLoadingIndicator(
+                            modifier = Modifier.size(16.dp),
+                            strokeWidth = 2.dp,
+                            color = MaterialTheme.colorScheme.error
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
+                    }
+                    Text(
+                        text = stringResource(R.string.remove_from_library),
+                        color = MaterialTheme.colorScheme.error,
+                    )
                 }
             }
         }

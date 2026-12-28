@@ -24,6 +24,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.map
@@ -43,7 +44,9 @@ class HomeOverviewViewModel @Inject constructor(
 
     private val cachedSnapshot = HomeSummaryCache.read(application)
     private val initialHero = cachedSnapshot.hero?.toBook()
-    private val initialRecent = cachedSnapshot.recent.map { it.toBook() }
+    private val initialRecent = cachedSnapshot.recent
+        .filter { it.id != initialHero?.id }
+        .map { it.toBook() }
 
     // 滚动 52 周窗口的起点(今天零点往前推 364 天)。热力图始终展示最近一年,
     // 跨年时上一年数据不会丢失。复用组件层的共享算法,保证 VM 与组件口径一致。
@@ -87,30 +90,63 @@ class HomeOverviewViewModel @Inject constructor(
     }
 
     @OptIn(ExperimentalCoroutinesApi::class)
-    val heroBook: StateFlow<Book?> = appPreferencesUtil.appPrefsFlow
+    private val dbHeroBook: StateFlow<Book?> = appPreferencesUtil.appPrefsFlow
         .map { it.lastBookId }
         .distinctUntilChanged()
         .flatMapLatest { lastBookId -> getHeroBookUseCase(lastBookId) }
         .onEach { book ->
             markInitialSectionLoaded(isHero = true)
             if (book != null) {
-                HomeSummaryCache.write(application, book, recentBooks.value)
+                val liveHero = HomeSummaryCache.liveSnapshot.value?.hero
+                if (liveHero == null || liveHero.id == book.id || (book.lastOpened ?: 0L) >= (liveHero.lastOpened ?: 0L)) {
+                    HomeSummaryCache.write(application, book, dbRecentBooks.value)
+                }
             }
         }
         .stateIn(viewModelScope, SharingStarted.Eagerly, initialHero)
 
     @OptIn(ExperimentalCoroutinesApi::class)
-    val recentBooks: StateFlow<List<Book>> = appPreferencesUtil.appPrefsFlow
+    private val dbRecentBooks: StateFlow<List<Book>> = appPreferencesUtil.appPrefsFlow
         .map { it.recentBooksToggle }
         .distinctUntilChanged()
         .flatMapLatest { toggle -> getRecentBooksUseCase(toggle, limit = 30) }
         .onEach { books ->
             markInitialSectionLoaded(isHero = false)
             if (books.isNotEmpty()) {
-                HomeSummaryCache.write(application, heroBook.value, books)
+                HomeSummaryCache.write(application, dbHeroBook.value, books)
             }
         }
         .stateIn(viewModelScope, SharingStarted.Eagerly, initialRecent)
+
+    val heroBook: StateFlow<Book?> = combine(
+        dbHeroBook,
+        HomeSummaryCache.liveSnapshot,
+    ) { dbHero, snapshot ->
+        val liveHero = snapshot?.hero?.toBook()
+        when {
+            liveHero == null -> dbHero
+            dbHero == null -> liveHero
+            liveHero.id == dbHero.id -> {
+                if ((dbHero.lastOpened ?: 0L) >= (liveHero.lastOpened ?: 0L) || dbHero.progress > liveHero.progress) {
+                    dbHero
+                } else {
+                    liveHero.copy(progress = maxOf(liveHero.progress, dbHero.progress))
+                }
+            }
+            (liveHero.lastOpened ?: 0L) > (dbHero.lastOpened ?: 0L) -> liveHero
+            else -> dbHero
+        }
+    }.stateIn(viewModelScope, SharingStarted.Eagerly, initialHero)
+
+    val recentBooks: StateFlow<List<Book>> = combine(
+        dbRecentBooks,
+        heroBook,
+        HomeSummaryCache.liveSnapshot,
+    ) { dbRecent, activeHero, snapshot ->
+        val heroId = activeHero?.id
+        val base = if (dbRecent.isNotEmpty()) dbRecent else snapshot?.recent?.map { it.toBook() }.orEmpty()
+        base.filter { it.id != heroId }
+    }.stateIn(viewModelScope, SharingStarted.Eagerly, initialRecent)
 
     @OptIn(ExperimentalCoroutinesApi::class)
     val recentToggle: StateFlow<RecentToggle> = appPreferencesUtil.appPrefsFlow

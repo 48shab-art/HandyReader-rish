@@ -1390,7 +1390,7 @@ class MainReadViewModel @Inject constructor(
     private companion object {
         const val LOADING_SHOW_DELAY_MS = 300L
         const val LOADING_MIN_DISPLAY_MS = 500L
-        const val LOADING_TIMEOUT_MS = 30000L
+        const val LOADING_TIMEOUT_MS = 18_000L
     }
 
     private var loadingShowJob: Job? = null
@@ -2834,6 +2834,78 @@ class MainReadViewModel @Inject constructor(
         val chapter = pageController.textChapter(0)
         if (chapter != null && chapter.position == chapterIndex) {
             _isBookmarked.value = (chapter.pages?.getOrNull(pageIndex)?.bookmarkId ?: -1) > 0
+        }
+        val activeBook = _book.value
+        val activeTextChapter = pageController.getCachedChapter(chapterIndex) ?: pageController.curTextChapter
+        if (activeBook != null && activeTextChapter != null && allChapters.isNotEmpty() && activeTextChapter.pages.isNotEmpty()) {
+            BookOpenMemoryCache.put(
+                book = activeBook.copy(
+                    scrollIndex = chapterIndex,
+                    scrollOffset = pageIndex,
+                    progress = (resolvedProgression * 100.0).toFloat(),
+                ),
+                chapters = allChapters,
+                activeChapterIndex = chapterIndex,
+                activeTextChapter = activeTextChapter,
+                styleVersion = ChapterProvider.styleVersion.get(),
+                layoutWidth = ChapterProvider.viewWidth,
+                layoutHeight = ChapterProvider.viewHeight,
+            )
+        }
+    }
+
+    fun retryLoadCurrentBook() {
+        val currentBook = _book.value
+        val bookId = currentBook?.id ?: _currentBookId.value ?: return
+        if (bookId <= 0L) return
+        _uiState.value = BookReaderUiState.Loading
+        viewModelScope.launchIO {
+            val loadedBook = currentBook ?: runCatching { getBookByIdUseCase(bookId) }.getOrNull()
+            if (loadedBook == null) {
+                _uiState.value = BookReaderUiState.Error(context.getString(R.string.book_file_not_found))
+                return@launchIO
+            }
+            if (allChapters.isEmpty()) {
+                val reparsed = runCatching {
+                    BookHelper.getChapters(context, loadedBook.id, loadedBook.filePath, textParser)
+                }.getOrNull().orEmpty()
+                if (reparsed.isEmpty()) {
+                    _uiState.value = BookReaderUiState.Error(context.getString(R.string.chapter_load_failed))
+                    return@launchIO
+                }
+                allChapters.clear()
+                allChapters.addAll(reparsed)
+                _showOutChapters.value = allChapters.filter { it.chapterName.isNotEmpty() }
+            }
+            val watchdog = viewModelScope.launch {
+                delay(LOADING_TIMEOUT_MS)
+                if (_uiState.value is BookReaderUiState.Loading) {
+                    _uiState.value = BookReaderUiState.Error(context.getString(R.string.chapter_load_failed))
+                }
+            }
+            pageControllerOwnerToken = pageController.resetBookActiveChapterFirst(
+                book = loadedBook,
+                chaptersCount = allChapters.size,
+            ) { success ->
+                watchdog.cancel()
+                if (success) {
+                    _uiState.value = BookReaderUiState.LOAD_SUCCESS
+                    pageController.curTextChapter?.let { loadedChapter ->
+                        BookOpenMemoryCache.put(
+                            book = loadedBook,
+                            chapters = allChapters,
+                            activeChapterIndex = pageController.durChapterIndex,
+                            activeTextChapter = loadedChapter,
+                            styleVersion = ChapterProvider.styleVersion.get(),
+                            layoutWidth = ChapterProvider.viewWidth,
+                            layoutHeight = ChapterProvider.viewHeight,
+                        )
+                    }
+                    viewModelScope.launchIO { pageController.loadAdjacentChaptersInBackground() }
+                } else {
+                    _uiState.value = BookReaderUiState.Error(context.getString(R.string.chapter_load_failed))
+                }
+            }
         }
     }
 

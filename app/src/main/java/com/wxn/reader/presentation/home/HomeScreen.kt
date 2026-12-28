@@ -546,6 +546,7 @@ fun HomeScreen(
         var libraryTabBoundsInRoot by remember { mutableStateOf(Rect.Zero) }
         var bottomBarHeightPx by remember { mutableIntStateOf(0) }
         var miniBarHeightPx by remember { mutableIntStateOf(0) }
+        var outerExpandProgress by remember { mutableFloatStateOf(0f) }
         val density = LocalDensity.current
         val ttsState by viewModel.ttsState.collectAsStateWithLifecycle()
         val ttsPreferences by viewModel.ttsPreferences.collectAsStateWithLifecycle()
@@ -555,6 +556,9 @@ fun HomeScreen(
             selectedTabRow in 0..2 &&
             ttsState.ttsPlayerStatus != TtsPlaybackStatus.IDLE &&
             ttsState.bookTitle.isNotBlank()
+        LaunchedEffect(isMiniBarVisible) {
+            if (!isMiniBarVisible) outerExpandProgress = 0f
+        }
         val bottomBarHeightDp = with(density) { bottomBarHeightPx.toDp() }
         val miniBarHeightDp = if (isMiniBarVisible && miniBarHeightPx > 0) {
             with(density) { miniBarHeightPx.toDp() } + 8.dp
@@ -652,9 +656,18 @@ fun HomeScreen(
                         enter = fadeIn() + slideInVertically(initialOffsetY = { it }),
                         exit = fadeOut() + slideOutVertically(targetOffsetY = { it }),
                     ) {
+                        val navSep = ((outerExpandProgress - 0.08f) / 0.30f).coerceIn(0f, 1f)
                         FloatingPillNavigationBar(
                             selectedTabRow = selectedTabRow,
+                            modifier = Modifier.graphicsLayer {
+                                translationY = navSep * 16.dp.toPx()
+                                val s = 1f - navSep * 0.04f
+                                scaleX = s
+                                scaleY = s
+                                alpha = 1f - navSep
+                            },
                             onTabSelected = { tabIndex ->
+                                com.wxn.reader.navigation.BookTransitionState.isReturningFromBook = false
                                 com.wxn.reader.data.source.local.PerfColorTelemetry.recordTabTap(selectedTabRow, tabIndex)
                                 viewModel.updateCurrentTabRow(tabIndex)
                             },
@@ -793,8 +806,7 @@ fun HomeScreen(
                                         onOpenBook = { book ->
                                             if (!isBookOpen && viewModel.openBookWithAccessCheck(book)) {
                                                 isBookOpen = true
-                                                com.wxn.reader.data.source.local.PerfColorTelemetry.beginBookOpen(book.id, book.title, book.fileType, "Home")
-                                                com.wxn.reader.data.source.local.UiLabPreferences.resetBookOpenMs()
+                                                viewModel.recordBookOpenedImmediate(book, "Home")
                                                 val route = buildReaderRoute(
                                                     book.id,
                                                     book.fileType,
@@ -1012,6 +1024,7 @@ fun HomeScreen(
                     onSelectEdgeVoice = { viewModel.setOuterPlayerEdgeVoice(it) },
                     onSelectSleepMinutes = { viewModel.setOuterPlayerSleepMinutes(it) },
                     onSelectSleepEndOfChapter = { viewModel.setOuterPlayerSleepEndOfChapter() },
+                    onExpandProgressChanged = { outerExpandProgress = it },
                     onReadAlong = {
                         viewModel.openReadAlongBook { route ->
                             navController.navigate(route)

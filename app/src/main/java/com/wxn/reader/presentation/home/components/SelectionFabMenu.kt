@@ -58,8 +58,8 @@ fun SelectionFabMenu(
     ) {
         AnimatedVisibility(
             visible = isExpanded,
-            enter = fadeIn() + expandVertically(),
-            exit = fadeOut() + shrinkVertically(),
+            enter = fadeIn() + expandVertically(clip = false),
+            exit = fadeOut() + shrinkVertically(clip = false),
         ) {
             Column(
                 modifier = Modifier.padding(bottom = 12.dp),

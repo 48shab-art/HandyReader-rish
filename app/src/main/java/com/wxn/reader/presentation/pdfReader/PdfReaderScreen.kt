@@ -154,8 +154,10 @@ import com.wxn.base.bean.TtsPlaybackStatus
 import com.wxn.bookparser.parser.pdf.PdfTextCleaner
 import com.wxn.reader.BuildConfig
 import com.wxn.reader.R
+import com.wxn.reader.navigation.BookTransitionState
 import com.wxn.reader.navigation.LocalNavController
 import com.wxn.reader.navigation.navigateToHome
+import com.wxn.reader.navigation.sharedBookCoverBounds
 import com.wxn.reader.presentation.bookReader.components.TtsPlayerContent
 import com.wxn.reader.presentation.bookReader.components.drawers.PdfChaptersDrawer
 import com.wxn.reader.presentation.bookReader.util.TtsPlayerPanelStatus
@@ -492,11 +494,16 @@ fun PdfReaderScreen(
         }
     }
 
+    DisposableEffect(Unit) {
+        onDispose { BookTransitionState.isReturningFromBook = true }
+    }
+
     CompositionLocalProvider(LocalIsDarkTheme provides !isLightPageTint) {
         MaterialTheme(colorScheme = pdfColorScheme) {
             Box(
                 modifier = Modifier
                     .fillMaxSize()
+                    .sharedBookCoverBounds(book?.id ?: -1L)
                     .background(pageBackdropColor),
             ) {
                 // Cover intro
