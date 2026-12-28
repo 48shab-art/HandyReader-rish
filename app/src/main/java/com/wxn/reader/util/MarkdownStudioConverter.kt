@@ -414,7 +414,7 @@ object MarkdownStudioConverter {
         val rows = table.select("tr")
         if (rows.isEmpty()) return ""
 
-        val headerRow = table.select("thead > tr").firstOrNull() ?: rows.first()
+        val headerRow = table.select("thead > tr").firstOrNull() ?: rows.firstOrNull() ?: return ""
         val bodyRows = if (headerRow.parent()?.tagName()?.lowercase() == "thead") {
             table.select("tbody > tr").ifEmpty { rows.drop(1) }
         } else {
