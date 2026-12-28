@@ -5633,7 +5633,7 @@ class MainReadViewModel @Inject constructor(
             val computed = if (endP > startP) {
                 (startP + (endP - startP) * inChapterProgress.coerceIn(0f, 1f)).coerceIn(0.0, 1.0)
             } else {
-                ((pos + inChapterProgress.coerceIn(0f, 1f)) / chaptersSnapshot.size.coerceAtLeast(1)).coerceIn(0.0, 1.0)
+                ((pos + inChapterProgress.coerceIn(0f, 1f).toDouble()) / chaptersSnapshot.size.coerceAtLeast(1)).coerceIn(0.0, 1.0)
             }
             _readProgression.value = computed
         }
