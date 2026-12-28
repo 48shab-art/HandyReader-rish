@@ -927,6 +927,23 @@ kotlin.coroutines.Continuation suspend*(...);
     *** getClass();
 }
 
+# Keep WebView @JavascriptInterface bridges (including Studio Editor JS bridge)
+-keepattributes JavascriptInterface
+-keepclasseswithmembers class * {
+    @android.webkit.JavascriptInterface <methods>;
+}
+-keepclassmembers class * {
+    @android.webkit.JavascriptInterface <methods>;
+}
+-keep class com.wxn.reader.presentation.bookReader.components.StudioJsBridge { *; }
+-keep class com.wxn.reader.presentation.bookReader.components.QuickEditScreen* {
+    @android.webkit.JavascriptInterface <methods>;
+}
+
+# Safe warnings suppression for HTML/Markdown parsing libraries
+-dontwarn org.jsoup.**
+-dontwarn org.commonmark.**
+
 -obfuscationdictionary bt-proguard.txt
 -classobfuscationdictionary bt-proguard.txt
 -packageobfuscationdictionary bt-proguard.txt

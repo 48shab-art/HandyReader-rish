@@ -479,6 +479,15 @@ dependencies {
     // MaterialKolor: runtime M3 ColorScheme generation from a seed color
     implementation(libs.material.kolor)
 
+    // Studio Editor HTML sanitization & Markdown GFM table conversion
+    // (androidx.palette:palette-ktx is already declared above)
+    implementation(libs.jsoup)
+    implementation(libs.commonmark)
+    implementation(libs.commonmark.ext.gfm.tables)
+
+    // Telephoto: smooth pinch-zoom & pan for PDF pages
+    implementation(libs.telephoto.zoomable)
+
     // Unit tests: Compose color APIs + Robolectric (for ColorSchemeContrastTest)
     testImplementation(libs.androidx.ui.graphics)
     testImplementation(platform(libs.androidx.compose.bom))

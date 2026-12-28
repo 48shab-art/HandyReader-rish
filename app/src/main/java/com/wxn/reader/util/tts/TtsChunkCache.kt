@@ -309,6 +309,119 @@ class TtsChunkCache @Inject constructor(
         poolUpdateListener?.invoke()
     }
 
+    /**
+     * Returns `true` when any cached voice pool for `(bookId, chapterIndex)` holds a valid WAV
+     * chunk whose manifest `contentHash` matches [paragraphHash].
+     */
+    fun hasChunkForParagraphHash(
+        bookId: Long,
+        chapterIndex: Int,
+        paragraphHash: String,
+    ): Boolean {
+        if (bookId <= 0L || chapterIndex < 0 || paragraphHash.isBlank()) return false
+        val chDir = File(File(rootDir, "$bookId"), "$chapterIndex")
+        if (!chDir.exists() || !chDir.isDirectory) return false
+        for (sub in chDir.listFiles().orEmpty().filter { it.isDirectory }) {
+            val mf = File(sub, MANIFEST_FILE_NAME)
+            if (!mf.exists()) continue
+            val manifest = runCatching {
+                OfflineChapterManifest.fromJsonString(mf.readText(Charsets.UTF_8))
+            }.getOrNull() ?: continue
+            val matchingChunk = manifest.chunks.firstOrNull {
+                it.contentHash.isNotEmpty() && it.contentHash == paragraphHash
+            } ?: continue
+            val wavFile = File(sub, matchingChunk.fileName.ifBlank { slotFileName(matchingChunk.chunkIndex) })
+            if (wavFile.exists() && wavFile.length() > 44L) {
+                return true
+            }
+        }
+        return false
+    }
+
+    /**
+     * Invalidates ONLY chunk slots whose text hash is in [dirtyParagraphHashes] or whose paragraph
+     * range overlaps [dirtyParagraphIndices]. Untouched chunks remain cached and existing
+     * `pinned` / `pcmPolished` / `polishVersion` metadata on surviving chunks is preserved strictly
+     * (never marking unpolished chunks as polished).
+     *
+     * @return total number of chunk slots removed across voice pools for this chapter.
+     */
+    fun invalidateModifiedParagraphs(
+        bookId: Long,
+        chapterIndex: Int,
+        dirtyParagraphHashes: Set<String>,
+        dirtyParagraphIndices: Set<Int> = emptySet(),
+    ): Int {
+        if (bookId <= 0L || chapterIndex < 0) return 0
+        if (dirtyParagraphHashes.isEmpty() && dirtyParagraphIndices.isEmpty()) return 0
+
+        var totalInvalidated = 0
+        synchronized(ioLock) {
+            val chDir = File(File(rootDir, "$bookId"), "$chapterIndex")
+            if (!chDir.exists() || !chDir.isDirectory) return 0
+
+            for (sub in chDir.listFiles().orEmpty().filter { it.isDirectory }) {
+                try {
+                    val manifestFile = File(sub, MANIFEST_FILE_NAME)
+                    if (!manifestFile.exists()) continue
+                    val manifest = runCatching {
+                        OfflineChapterManifest.fromJsonString(manifestFile.readText(Charsets.UTF_8))
+                    }.getOrNull() ?: continue
+
+                    val (dirtyChunks, cleanChunks) = manifest.chunks.partition { mc ->
+                        val hashMatch = mc.contentHash.isNotEmpty() && mc.contentHash in dirtyParagraphHashes
+                        val indexMatch = dirtyParagraphIndices.isNotEmpty() &&
+                            mc.firstParagraphIndex <= mc.lastParagraphIndex &&
+                            (mc.firstParagraphIndex..mc.lastParagraphIndex).any { it in dirtyParagraphIndices }
+                        hashMatch || indexMatch
+                    }
+                    if (dirtyChunks.isEmpty()) continue
+
+                    for (mc in dirtyChunks) {
+                        val wavFile = File(sub, mc.fileName.ifBlank { slotFileName(mc.chunkIndex) })
+                        if (wavFile.exists()) wavFile.delete()
+                        val metaFile = File(sub, slotMetaFileName(mc.chunkIndex))
+                        if (metaFile.exists()) metaFile.delete()
+                        totalInvalidated++
+                    }
+
+                    var cursorMs = 0L
+                    val reindexed = cleanChunks.sortedBy { it.chunkIndex }.map { mc ->
+                        val start = cursorMs
+                        val end = start + mc.durationMs
+                        cursorMs = end
+                        mc.copy(startMsInChapter = start, endMsInChapter = end)
+                    }
+                    val survivingChunkIndices = reindexed.mapTo(HashSet()) { it.chunkIndex }
+                    val survivingMappings = manifest.paragraphMappings.filter { it.chunkIndex in survivingChunkIndices }
+                    val dirBytes = sub.listFiles().orEmpty().filter { it.isFile }.sumOf { it.length() }
+                    val updatedManifest = manifest.copy(
+                        totalDurationMs = cursorMs,
+                        totalBytes = dirBytes,
+                        createdAtMs = System.currentTimeMillis(),
+                        chunks = reindexed,
+                        paragraphMappings = survivingMappings,
+                        pcmPolished = manifest.pcmPolished,
+                        polishVersion = manifest.polishVersion,
+                    )
+                    val tmpManifest = File(sub, "$MANIFEST_FILE_NAME.tmp")
+                    tmpManifest.writeText(updatedManifest.toJsonString(), Charsets.UTF_8)
+                    if (manifestFile.exists()) manifestFile.delete()
+                    if (!tmpManifest.renameTo(manifestFile)) {
+                        tmpManifest.copyTo(manifestFile, overwrite = true)
+                        tmpManifest.delete()
+                    }
+                } catch (t: Throwable) {
+                    Logger.w("TtsChunkCache: failed invalidating paragraphs for book=$bookId ch=$chapterIndex in ${sub.name}: ${t.message}")
+                }
+            }
+        }
+        if (totalInvalidated > 0) {
+            poolUpdateListener?.invoke()
+        }
+        return totalInvalidated
+    }
+
     private fun updateManifestForLiveChunkLocked(
         dir: File,
         key: CacheKey,

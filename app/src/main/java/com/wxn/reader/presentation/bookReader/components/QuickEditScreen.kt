@@ -1,30 +1,51 @@
 package com.wxn.reader.presentation.bookReader.components
 
+import android.annotation.SuppressLint
 import android.app.Activity
+import android.net.Uri
+import android.os.Handler
+import android.os.Looper
+import android.view.View
+import android.view.ViewGroup
+import android.webkit.JavascriptInterface
+import android.webkit.WebResourceRequest
+import android.webkit.WebResourceResponse
+import android.webkit.WebSettings
+import android.webkit.WebView
+import android.webkit.WebViewClient
+import android.widget.Toast
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.annotation.Keep
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.AnimatedVisibilityScope
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.displayCutout
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsIgnoringVisibility
 import androidx.compose.foundation.layout.only
@@ -32,38 +53,60 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsIgnoringVisibility
 import androidx.compose.foundation.layout.union
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Check
+import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.Code
+import androidx.compose.material.icons.rounded.Edit
+import androidx.compose.material.icons.rounded.FileOpen
+import androidx.compose.material.icons.rounded.FormatAlignCenter
+import androidx.compose.material.icons.rounded.FormatAlignLeft
+import androidx.compose.material.icons.rounded.FormatAlignRight
 import androidx.compose.material.icons.rounded.FormatBold
 import androidx.compose.material.icons.rounded.FormatItalic
+import androidx.compose.material.icons.rounded.FormatListBulleted
 import androidx.compose.material.icons.rounded.HorizontalRule
-import androidx.compose.material.icons.rounded.Title
+import androidx.compose.material.icons.rounded.PostAdd
+import androidx.compose.material.icons.rounded.Redo
+import androidx.compose.material.icons.rounded.TableChart
+import androidx.compose.material.icons.rounded.Undo
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
@@ -75,20 +118,103 @@ import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.TextFieldValue
-import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.view.WindowCompat
 import com.wxn.base.ext.toComposeColor
 import com.wxn.bookread.data.model.preference.ReaderPreferences
 import com.wxn.reader.R
 import com.wxn.reader.presentation.mainReader.QuickEditUiState
 import com.wxn.reader.ui.theme.ExpressiveLoadingIndicator
+import com.wxn.reader.ui.theme.LocalAmoledBlack
+import com.wxn.reader.ui.theme.LocalIsDarkTheme
 import com.wxn.reader.ui.theme.M3Motion
-import com.wxn.reader.util.ShareQuoteCardUtil
+import com.wxn.reader.util.HtmlTableCleaner
+import com.wxn.reader.util.MarkdownStudioConverter
 import com.wxn.reader.util.consumeClick
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import org.json.JSONObject
+import org.json.JSONTokener
+import java.io.ByteArrayInputStream
+import java.util.Locale
+
+private const val STUDIO_ASSET_PREFIX = "file:///android_asset/"
+private const val STUDIO_ASSET_URL = "file:///android_asset/markdown_studio.html"
+private const val STUDIO_BRIDGE_NAME = "StudioJsBridge"
+private const val DEFAULT_GFM_TABLE =
+    "| Column 1 | Column 2 | Column 3 |\n| :--- | :---: | ---: |\n| Item | Detail | 0.00 |\n| **Total** | | **0.00** |"
+
+private enum class StudioEditorMode {
+    VISUAL,
+    SOURCE,
+}
+
+private data class StudioCursorContext(
+    val inTable: Boolean = false,
+    val canUndo: Boolean = false,
+    val canRedo: Boolean = false,
+    val isBold: Boolean = false,
+    val isItalic: Boolean = false,
+    val heading: Int = 0,
+    val align: String = "left",
+) {
+    companion object {
+        fun fromJson(rawJson: String): StudioCursorContext {
+            return runCatching {
+                val obj = JSONObject(rawJson)
+                StudioCursorContext(
+                    inTable = obj.optBoolean("inTable", false),
+                    canUndo = obj.optBoolean("canUndo", false),
+                    canRedo = obj.optBoolean("canRedo", false),
+                    isBold = obj.optBoolean("isBold", false),
+                    isItalic = obj.optBoolean("isItalic", false),
+                    heading = obj.optInt("heading", 0).coerceIn(0, 6),
+                    align = when (obj.optString("align", "left").lowercase(Locale.US)) {
+                        "center" -> "center"
+                        "right" -> "right"
+                        else -> "left"
+                    },
+                )
+            }.getOrDefault(StudioCursorContext())
+        }
+    }
+}
+
+/**
+ * Offline WebView JavaScript bridge exposed as `window.StudioJsBridge`.
+ * Kept explicitly via `@Keep` and `proguard-rules.pro` so R8 preserves every entry point.
+ */
+@Keep
+class StudioJsBridge(
+    private val onReadyCallback: () -> Unit,
+    private val onContentChangedCallback: (String) -> Unit,
+    private val onCursorContextChangedCallback: (String) -> Unit,
+) {
+    private val mainHandler = Handler(Looper.getMainLooper())
+
+    @Keep
+    @JavascriptInterface
+    fun onReady() {
+        mainHandler.post { onReadyCallback() }
+    }
+
+    @Keep
+    @JavascriptInterface
+    fun onContentChanged(html: String) {
+        mainHandler.post { onContentChangedCallback(html) }
+    }
+
+    @Keep
+    @JavascriptInterface
+    fun onCursorContextChanged(contextJson: String) {
+        mainHandler.post { onCursorContextChangedCallback(contextJson) }
+    }
+}
 
 @Composable
 fun QuickEditScreen(
@@ -96,6 +222,8 @@ fun QuickEditScreen(
     readerPreferences: ReaderPreferences,
     onSave: (String) -> Unit,
     onDismiss: () -> Unit,
+    isMarkdown: Boolean = !state.fileExtension.equals("txt", ignoreCase = true),
+    onAppendChapter: ((String) -> Unit)? = null,
 ) {
     var cachedState by remember { mutableStateOf(state) }
     if (state.isVisible) {
@@ -128,67 +256,114 @@ fun QuickEditScreen(
             isVisible = state.isVisible,
             state = renderState,
             readerPreferences = readerPreferences,
+            isMarkdown = isMarkdown,
             onSave = onSave,
             onDismiss = onDismiss,
+            onAppendChapter = onAppendChapter,
         )
     }
 }
 
-@OptIn(ExperimentalLayoutApi::class)
+@OptIn(ExperimentalLayoutApi::class, ExperimentalMaterial3Api::class)
 @Composable
 private fun AnimatedVisibilityScope.QuickEditContent(
     isVisible: Boolean,
     state: QuickEditUiState,
     readerPreferences: ReaderPreferences,
+    isMarkdown: Boolean,
     onSave: (String) -> Unit,
     onDismiss: () -> Unit,
+    onAppendChapter: ((String) -> Unit)?,
 ) {
     val context = LocalContext.current
     val view = LocalView.current
     val configuration = LocalConfiguration.current
+    val coroutineScope = rememberCoroutineScope()
+
+    val cs = MaterialTheme.colorScheme
+    val isAmoled = LocalAmoledBlack.current ||
+        cs.background == Color.Black ||
+        cs.background.luminance() < 0.01f
+    val isDarkTheme = LocalIsDarkTheme.current || cs.surface.luminance() <= 0.5f
 
     val rawPageBgColor = remember(readerPreferences.backgroundColor) {
         readerPreferences.backgroundColor.toComposeColor()
     }
-    val pageBgColor = if (rawPageBgColor == Color.Unspecified || rawPageBgColor.alpha == 0f) {
-        MaterialTheme.colorScheme.surface
-    } else {
-        rawPageBgColor.copy(alpha = 1f)
+    val pageBgColor = when {
+        isAmoled -> Color.Black
+        rawPageBgColor == Color.Unspecified || rawPageBgColor.alpha == 0f -> cs.background
+        else -> rawPageBgColor.copy(alpha = 1f)
     }
 
     val rawTextColor = remember(readerPreferences.textColor) {
         readerPreferences.textColor.toComposeColor()
     }
-    val pageTextColor = if (rawTextColor == Color.Unspecified || rawTextColor.alpha == 0f) {
-        MaterialTheme.colorScheme.onBackground
+    val pageTextColor = when {
+        isAmoled -> cs.onBackground
+        rawTextColor == Color.Unspecified || rawTextColor.alpha == 0f -> cs.onBackground
+        else -> rawTextColor.copy(alpha = 1f)
+    }
+
+    val chromeContainerColor = if (isAmoled) {
+        Color(0xFF141414)
     } else {
-        rawTextColor.copy(alpha = 1f)
+        cs.surfaceContainerHigh
     }
+    val chromeBorderColor = cs.outlineVariant.copy(
+        alpha = when {
+            isAmoled -> 0.34f
+            isDarkTheme -> 0.36f
+            else -> 0.55f
+        },
+    )
 
-    val bodyFontFamily = remember(readerPreferences.font, readerPreferences.fontVariant) {
+    val editorFontSizeSp = remember(readerPreferences.fontSize) {
+        (16f * readerPreferences.fontSize.toFloat()).coerceIn(11f, 32f)
+    }
+    val editorFontSize = editorFontSizeSp.sp
+    val editorLineHeight = remember(editorFontSizeSp, readerPreferences.lineHeight) {
+        (editorFontSizeSp * readerPreferences.lineHeight.toFloat().coerceIn(1.1f, 2.8f)).sp
+    }
+    val cssFontFamily = remember(readerPreferences.font) {
         when (readerPreferences.font) {
-            "serif" -> FontFamily.Serif
-            "sans_serif", "" -> FontFamily.SansSerif
-            "monospace" -> FontFamily.Monospace
-            else -> FontFamily(
-                ShareQuoteCardUtil.resolveTypeface(
-                    context = context,
-                    fontPath = readerPreferences.font,
-                    fontVariant = readerPreferences.fontVariant,
-                )
-            )
+            "serif" -> "Noto Serif"
+            "monospace" -> "Roboto Mono"
+            else -> ""
         }
-    }
-
-    val editorFontSize = remember(readerPreferences.fontSize) {
-        (16f * readerPreferences.fontSize.toFloat()).coerceIn(10f, 36f).sp
-    }
-    val editorLineHeight = remember(editorFontSize, readerPreferences.lineHeight) {
-        (editorFontSize.value * readerPreferences.lineHeight.toFloat().coerceIn(1.0f, 3.0f)).sp
     }
     val horizontalMarginDp = remember(configuration.screenWidthDp, readerPreferences.pageHorizontalMargins) {
         val marginRatio = (readerPreferences.pageHorizontalMargins.toFloat().coerceIn(0f, 5f) * 0.1f) / 2f
-        (configuration.screenWidthDp * marginRatio).dp.coerceIn(20.dp, 64.dp)
+        (configuration.screenWidthDp * marginRatio).dp.coerceIn(16.dp, 48.dp)
+    }
+
+    val themeJson = remember(
+        pageBgColor,
+        pageTextColor,
+        cs.surface,
+        chromeContainerColor,
+        cs.primary,
+        cs.onPrimary,
+        cs.outlineVariant,
+        cs.error,
+        isAmoled,
+        isDarkTheme,
+        editorFontSizeSp,
+        cssFontFamily,
+    ) {
+        JSONObject().apply {
+            put("background", pageBgColor.toCssHex())
+            put("onBackground", pageTextColor.toCssHex())
+            put("surface", (if (isAmoled) Color.Black else cs.surface).toCssHex())
+            put("surfaceContainerHigh", chromeContainerColor.toCssHex())
+            put("primary", cs.primary.toCssHex())
+            put("onPrimary", cs.onPrimary.toCssHex())
+            put("outlineVariant", cs.outlineVariant.toCssHex())
+            put("error", cs.error.toCssHex())
+            put("isAmoled", isAmoled)
+            put("isDark", isDarkTheme || pageBgColor.luminance() <= 0.5f)
+            put("fontSizeSp", editorFontSizeSp.toDouble())
+            put("fontFamily", cssFontFamily)
+        }.toString()
     }
 
     val isPageLight = pageBgColor.luminance() > 0.5f
@@ -209,22 +384,247 @@ private fun AnimatedVisibilityScope.QuickEditContent(
         }
     }
 
-    var textFieldValue by remember(state.initialText, state.initialCursorOffset, state.isLoading) {
+    // Core studio state keyed to loaded document
+    var editorMode by remember(state.initialText, state.isLoading, isMarkdown) {
+        mutableStateOf(if (isMarkdown) StudioEditorMode.VISUAL else StudioEditorMode.SOURCE)
+    }
+    var sourceFieldValue by remember(state.initialText, state.initialCursorOffset, state.isLoading) {
         val safeCursor = state.initialCursorOffset.coerceIn(0, state.initialText.length)
         mutableStateOf(
             TextFieldValue(
                 text = state.initialText,
                 selection = TextRange(safeCursor),
-            )
+            ),
         )
     }
-    val hasUnsavedChanges by remember(state.initialText) {
-        derivedStateOf { !state.isLoading && textFieldValue.text != state.initialText }
-    }
+    var pendingHtmlToLoad by remember(state.initialText, state.isLoading) { mutableStateOf("") }
+    var isConvertingHtml by remember(state.initialText, state.isLoading) { mutableStateOf(false) }
+    var liveHtml by remember(state.initialText, state.isLoading) { mutableStateOf("") }
+    var baselineHtml by remember(state.initialText, state.isLoading) { mutableStateOf("") }
+    var hasUnsavedChanges by remember(state.initialText, state.isLoading) { mutableStateOf(false) }
+    var isExportingSave by remember { mutableStateOf(false) }
+    var isSwitchingMode by remember { mutableStateOf(false) }
+    var cursorContext by remember { mutableStateOf(StudioCursorContext()) }
+
     var showDiscardDialog by remember { mutableStateOf(false) }
+    var showTemplatesSheet by remember { mutableStateOf(false) }
+    var showAppendDialog by remember { mutableStateOf(false) }
+
+    // WebView reference & readiness
+    var studioWebView by remember { mutableStateOf<WebView?>(null) }
+    var isWebViewReady by remember { mutableStateOf(false) }
+    var loadRevision by remember(state.initialText, state.isLoading) { mutableIntStateOf(0) }
+    var lastLoadedKey by remember(studioWebView) { mutableStateOf("") }
+
+    // Convert initial markdown -> safe HTML once loaded for Visual mode
+    LaunchedEffect(state.initialText, state.isLoading, isMarkdown) {
+        if (!state.isLoading && isMarkdown) {
+            isConvertingHtml = true
+            val safeHtml = withContext(Dispatchers.Default) {
+                HtmlTableCleaner.sanitizeStudioHtml(
+                    MarkdownStudioConverter.markdownToHtml(state.initialText),
+                )
+            }
+            pendingHtmlToLoad = safeHtml
+            liveHtml = safeHtml
+            baselineHtml = safeHtml.trim()
+            loadRevision += 1
+            isConvertingHtml = false
+        }
+    }
+
+    // Push theme updates live whenever active MaterialTheme / AMOLED changes
+    LaunchedEffect(studioWebView, isWebViewReady, themeJson) {
+        val wv = studioWebView ?: return@LaunchedEffect
+        wv.setBackgroundColor(pageBgColor.toArgb())
+        if (isWebViewReady) {
+            wv.evalStudioCall("setTheme", themeJson)
+        }
+    }
+
+    // Push HTML updates whenever loadRevision bumps and WebView is ready (once per revision)
+    LaunchedEffect(studioWebView, isWebViewReady, loadRevision, pendingHtmlToLoad, editorMode, isConvertingHtml) {
+        if (editorMode != StudioEditorMode.VISUAL) return@LaunchedEffect
+        val wv = studioWebView ?: return@LaunchedEffect
+        if (!isWebViewReady || isConvertingHtml) return@LaunchedEffect
+        val key = "$loadRevision:${pendingHtmlToLoad.hashCode()}"
+        if (key == lastLoadedKey) return@LaunchedEffect
+        lastLoadedKey = key
+        wv.evalStudioCall("setTheme", themeJson)
+        wv.evalStudioCall("loadHtml", pendingHtmlToLoad)
+    }
+
+    val latestBaselineHtml by rememberUpdatedState(baselineHtml)
+    val latestHasUnsaved by rememberUpdatedState(hasUnsavedChanges)
+    val latestSourceFieldValue by rememberUpdatedState(sourceFieldValue)
+    val latestEditorMode by rememberUpdatedState(editorMode)
+    val latestLiveHtml by rememberUpdatedState(liveHtml)
+    val latestWebView by rememberUpdatedState(studioWebView)
+    val latestOnSave by rememberUpdatedState(onSave)
+    val latestOnAppendChapter by rememberUpdatedState(onAppendChapter)
+
+    val fetchCurrentHtml: ((String) -> Unit) -> Unit = remember {
+        { callback ->
+            val wv = latestWebView
+            if (wv == null) {
+                callback(latestLiveHtml)
+            } else {
+                wv.evaluateJavascript(
+                    "(function(){ return window.StudioEditor ? window.StudioEditor.getHtml() : ''; })();",
+                ) { raw ->
+                    val decoded = decodeJsEvaluatedString(raw)
+                    val resolved = if (decoded != null && (decoded.isNotEmpty() || latestLiveHtml.isEmpty())) {
+                        decoded
+                    } else {
+                        latestLiveHtml
+                    }
+                    callback(resolved)
+                }
+            }
+        }
+    }
+
+    val fetchCurrentMarkdown: ((String) -> Unit) -> Unit = remember(coroutineScope) {
+        { callback ->
+            if (latestEditorMode == StudioEditorMode.SOURCE) {
+                callback(latestSourceFieldValue.text)
+            } else {
+                fetchCurrentHtml { freshHtml ->
+                    coroutineScope.launch {
+                        val markdown = withContext(Dispatchers.Default) {
+                            MarkdownStudioConverter.htmlToMarkdown(
+                                HtmlTableCleaner.sanitizeStudioHtml(freshHtml),
+                            )
+                        }
+                        callback(markdown)
+                    }
+                }
+            }
+        }
+    }
+
+    val switchMode: (StudioEditorMode) -> Unit = remember(coroutineScope) {
+        { targetMode ->
+            if (targetMode != latestEditorMode && !isSwitchingMode && !state.isLoading && !state.isSaving && !isExportingSave) {
+                if (targetMode == StudioEditorMode.SOURCE) {
+                    isSwitchingMode = true
+                    fetchCurrentHtml { freshHtml ->
+                        coroutineScope.launch {
+                            val convertedMd = withContext(Dispatchers.Default) {
+                                MarkdownStudioConverter.htmlToMarkdown(
+                                    HtmlTableCleaner.sanitizeStudioHtml(freshHtml),
+                                )
+                            }
+                            liveHtml = freshHtml
+                            sourceFieldValue = TextFieldValue(
+                                text = convertedMd,
+                                selection = TextRange(0),
+                            )
+                            editorMode = StudioEditorMode.SOURCE
+                            isSwitchingMode = false
+                        }
+                    }
+                } else {
+                    isSwitchingMode = true
+                    val rawMd = latestSourceFieldValue.text
+                    coroutineScope.launch {
+                        val safeHtml = withContext(Dispatchers.Default) {
+                            HtmlTableCleaner.sanitizeStudioHtml(
+                                MarkdownStudioConverter.markdownToHtml(rawMd),
+                            )
+                        }
+                        pendingHtmlToLoad = safeHtml
+                        liveHtml = safeHtml
+                        if (!latestHasUnsaved) {
+                            baselineHtml = safeHtml.trim()
+                        }
+                        loadRevision += 1
+                        editorMode = StudioEditorMode.VISUAL
+                        isSwitchingMode = false
+                    }
+                }
+            }
+        }
+    }
+
+    val handleSaveClick: () -> Unit = remember(coroutineScope) {
+        {
+            if (isVisible && !state.isLoading && !state.isSaving && !isExportingSave && !isSwitchingMode) {
+                isExportingSave = true
+                fetchCurrentMarkdown { markdown ->
+                    isExportingSave = false
+                    latestOnSave(markdown)
+                }
+            }
+        }
+    }
+
+    val handleInsertTemplate: (StudioTemplate) -> Unit = remember(coroutineScope) {
+        { template ->
+            showTemplatesSheet = false
+            hasUnsavedChanges = true
+            if (latestEditorMode == StudioEditorMode.VISUAL) {
+                val safeTemplateHtml = HtmlTableCleaner.sanitizeStudioHtml(template.html)
+                latestWebView?.evalStudioCall("insertHtml", safeTemplateHtml)
+            } else {
+                sourceFieldValue = insertTextAtCursor(
+                    tfv = latestSourceFieldValue,
+                    snippet = template.markdownFallback,
+                    ensureBlankLines = true,
+                )
+            }
+        }
+    }
+
+    val handleAppendChapterContent: (String) -> Unit = remember(coroutineScope, context) {
+        { rawChapterContent ->
+            val cleanedChapter = rawChapterContent.trim()
+            if (cleanedChapter.isEmpty()) {
+                Toast.makeText(context, "Nothing to append", Toast.LENGTH_SHORT).show()
+            } else {
+                val externalAppender = latestOnAppendChapter
+                if (externalAppender != null && !latestHasUnsaved) {
+                    showAppendDialog = false
+                    externalAppender(cleanedChapter)
+                } else {
+                    showAppendDialog = false
+                    fetchCurrentMarkdown { currentMd ->
+                        coroutineScope.launch {
+                            val mergedMd = withContext(Dispatchers.Default) {
+                                MarkdownStudioConverter.appendChapterMarkdown(currentMd, cleanedChapter)
+                            }
+                            sourceFieldValue = TextFieldValue(
+                                text = mergedMd,
+                                selection = TextRange(mergedMd.length),
+                            )
+                            hasUnsavedChanges = true
+                            if (latestEditorMode == StudioEditorMode.VISUAL) {
+                                val mergedHtml = withContext(Dispatchers.Default) {
+                                    HtmlTableCleaner.sanitizeStudioHtml(
+                                        MarkdownStudioConverter.markdownToHtml(mergedMd),
+                                    )
+                                }
+                                pendingHtmlToLoad = mergedHtml
+                                liveHtml = mergedHtml
+                                loadRevision += 1
+                            }
+                            Toast.makeText(
+                                context,
+                                "Chapter appended — tap Save to update TOC",
+                                Toast.LENGTH_SHORT,
+                            ).show()
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    val isBusy = state.isLoading || state.isSaving || isExportingSave || isSwitchingMode || isConvertingHtml
+    val editorActionsEnabled = isVisible && !isBusy
 
     val requestClose = {
-        if (isVisible && !state.isSaving) {
+        if (isVisible && !state.isSaving && !isExportingSave) {
             if (hasUnsavedChanges) {
                 showDiscardDialog = true
             } else {
@@ -234,17 +634,12 @@ private fun AnimatedVisibilityScope.QuickEditContent(
     }
 
     BackHandler(enabled = isVisible) {
-        requestClose()
+        when {
+            showTemplatesSheet -> showTemplatesSheet = false
+            showAppendDialog -> showAppendDialog = false
+            else -> requestClose()
+        }
     }
-
-    val isLightTheme = MaterialTheme.colorScheme.surface.luminance() > 0.5f
-    val borderColor = MaterialTheme.colorScheme.outlineVariant.copy(
-        alpha = if (isLightTheme) 0.55f else 0.35f
-    )
-    val saveBorderColor = MaterialTheme.colorScheme.outlineVariant.copy(
-        alpha = if (isLightTheme) 0.45f else 0.28f
-    )
-    val editorActionsEnabled = !state.isLoading && !state.isSaving
 
     Surface(
         color = pageBgColor,
@@ -254,8 +649,11 @@ private fun AnimatedVisibilityScope.QuickEditContent(
             .consumeClick(),
     ) {
         Column(modifier = Modifier.fillMaxSize()) {
-            // Clean split top row matching the Reader (detached circular Back + centered document title)
-            Box(
+            // Native Material 3 Expressive Top Chrome (2 crisp rows so titles & controls never cramp)
+            Surface(
+                color = if (isAmoled) Color.Black else cs.surface,
+                contentColor = cs.onSurface,
+                tonalElevation = 0.dp,
                 modifier = Modifier
                     .fillMaxWidth()
                     .animateEnterExit(
@@ -283,52 +681,190 @@ private fun AnimatedVisibilityScope.QuickEditContent(
                                 easing = M3Motion.EmphasizedAccelerate,
                             ),
                         ),
-                    )
-                    .windowInsetsPadding(
-                        WindowInsets.statusBarsIgnoringVisibility
-                            .union(WindowInsets.displayCutout)
-                            .only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal)
-                    )
-                    .padding(horizontal = 12.dp, vertical = 8.dp),
+                    ),
             ) {
-                Surface(
-                    onClick = requestClose,
-                    enabled = isVisible && !state.isSaving,
-                    shape = CircleShape,
-                    color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                    contentColor = MaterialTheme.colorScheme.onSurface,
-                    tonalElevation = 0.dp,
-                    shadowElevation = 6.dp,
-                    border = BorderStroke(1.dp, borderColor),
-                    modifier = Modifier
-                        .size(44.dp)
-                        .align(Alignment.CenterStart),
-                ) {
-                    Box(contentAlignment = Alignment.Center) {
-                        Icon(
-                            imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
-                            contentDescription = stringResource(R.string.back),
-                            modifier = Modifier.size(20.dp),
-                        )
-                    }
-                }
-
-                Text(
-                    text = state.bookTitle.ifBlank { stringResource(R.string.quick_edit) },
-                    style = MaterialTheme.typography.titleMedium,
-                    fontWeight = FontWeight.SemiBold,
-                    color = pageTextColor.copy(alpha = 0.92f),
-                    textAlign = TextAlign.Center,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
+                Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = 56.dp)
-                        .align(Alignment.Center),
-                )
+                        .windowInsetsPadding(
+                            WindowInsets.statusBarsIgnoringVisibility
+                                .union(WindowInsets.displayCutout)
+                                .only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal),
+                        ),
+                ) {
+                    // Row 1: Close + Chapter/Book Title + Save Pill
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 12.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        Surface(
+                            onClick = requestClose,
+                            enabled = isVisible && !state.isSaving && !isExportingSave,
+                            shape = CircleShape,
+                            color = chromeContainerColor,
+                            contentColor = cs.onSurface,
+                            tonalElevation = 0.dp,
+                            border = BorderStroke(1.dp, chromeBorderColor),
+                            modifier = Modifier.size(40.dp),
+                        ) {
+                            Box(contentAlignment = Alignment.Center) {
+                                Icon(
+                                    imageVector = if (hasUnsavedChanges) {
+                                        Icons.Rounded.Close
+                                    } else {
+                                        Icons.AutoMirrored.Rounded.ArrowBack
+                                    },
+                                    contentDescription = stringResource(R.string.back),
+                                    modifier = Modifier.size(20.dp),
+                                )
+                            }
+                        }
+
+                        Column(
+                            modifier = Modifier.weight(1f),
+                            verticalArrangement = Arrangement.Center,
+                        ) {
+                            Text(
+                                text = state.bookTitle.ifBlank { stringResource(R.string.quick_edit) },
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.SemiBold,
+                                color = cs.onSurface,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            Text(
+                                text = if (hasUnsavedChanges) "Unsaved changes" else "Offline Markdown Studio",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = if (hasUnsavedChanges) cs.primary else cs.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+
+                        val saveActive = hasUnsavedChanges || state.isSaving || isExportingSave
+                        val saveContainerColor by animateColorAsState(
+                            targetValue = if (saveActive) cs.primary else cs.primaryContainer,
+                            animationSpec = tween(durationMillis = 180),
+                            label = "studioSaveContainer",
+                        )
+                        val saveContentColor by animateColorAsState(
+                            targetValue = if (saveActive) cs.onPrimary else cs.onPrimaryContainer,
+                            animationSpec = tween(durationMillis = 180),
+                            label = "studioSaveContent",
+                        )
+                        Surface(
+                            onClick = handleSaveClick,
+                            enabled = isVisible && !state.isLoading && !state.isSaving && !isExportingSave && !isSwitchingMode,
+                            shape = CircleShape,
+                            color = saveContainerColor,
+                            contentColor = saveContentColor,
+                            tonalElevation = 0.dp,
+                            shadowElevation = if (saveActive) 4.dp else 0.dp,
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 9.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                if (state.isSaving || isExportingSave) {
+                                    ExpressiveLoadingIndicator(
+                                        modifier = Modifier.size(16.dp),
+                                        strokeWidth = 2.dp,
+                                        color = saveContentColor,
+                                    )
+                                } else {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Check,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(17.dp),
+                                    )
+                                }
+                                Text(
+                                    text = stringResource(R.string.quick_edit_save),
+                                    style = MaterialTheme.typography.labelLarge,
+                                    fontWeight = FontWeight.SemiBold,
+                                    maxLines = 1,
+                                )
+                            }
+                        }
+                    }
+
+                    // Row 2: Visual | Source pill toggle + Templates (+) + Append Chapter
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(start = 12.dp, end = 12.dp, bottom = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        StudioModeTogglePill(
+                            selectedMode = editorMode,
+                            enabled = editorActionsEnabled,
+                            containerColor = chromeContainerColor,
+                            borderColor = chromeBorderColor,
+                            onSelectMode = switchMode,
+                        )
+
+                        Spacer(modifier = Modifier.weight(1f))
+
+                        // Templates (+) button
+                        Surface(
+                            onClick = { showTemplatesSheet = true },
+                            enabled = editorActionsEnabled,
+                            shape = CircleShape,
+                            color = cs.secondaryContainer,
+                            contentColor = cs.onSecondaryContainer,
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 11.dp, vertical = 7.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Add,
+                                    contentDescription = "Insert template",
+                                    modifier = Modifier.size(17.dp),
+                                )
+                                Text(
+                                    text = "Template",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontWeight = FontWeight.SemiBold,
+                                    maxLines = 1,
+                                )
+                            }
+                        }
+
+                        // Append / Merge Chapter button
+                        Surface(
+                            onClick = { showAppendDialog = true },
+                            enabled = editorActionsEnabled,
+                            shape = CircleShape,
+                            color = chromeContainerColor,
+                            contentColor = cs.onSurface,
+                            border = BorderStroke(1.dp, chromeBorderColor),
+                            modifier = Modifier.size(34.dp),
+                        ) {
+                            Box(contentAlignment = Alignment.Center) {
+                                Icon(
+                                    imageVector = Icons.Rounded.PostAdd,
+                                    contentDescription = "Append or merge chapter",
+                                    modifier = Modifier.size(18.dp),
+                                )
+                            }
+                        }
+                    }
+
+                    HorizontalDivider(
+                        thickness = 0.75.dp,
+                        color = chromeBorderColor.copy(alpha = if (isAmoled) 0.45f else 0.65f),
+                    )
+                }
             }
 
-            // Same-theme reader prose editor body
+            // Editor Body: Visual Offline WebView Studio OR Raw Source Markdown Editor
             Box(
                 modifier = Modifier
                     .weight(1f)
@@ -340,7 +876,7 @@ private fun AnimatedVisibilityScope.QuickEditContent(
                                 easing = M3Motion.EmphasizedDecelerate,
                             ),
                         ) + scaleIn(
-                            initialScale = 0.96f,
+                            initialScale = 0.98f,
                             animationSpec = spring(
                                 dampingRatio = Spring.DampingRatioNoBouncy,
                                 stiffness = Spring.StiffnessMediumLow,
@@ -352,7 +888,7 @@ private fun AnimatedVisibilityScope.QuickEditContent(
                                 easing = M3Motion.EmphasizedAccelerate,
                             ),
                         ) + scaleOut(
-                            targetScale = 0.96f,
+                            targetScale = 0.98f,
                             animationSpec = spring(
                                 dampingRatio = Spring.DampingRatioNoBouncy,
                                 stiffness = Spring.StiffnessMedium,
@@ -360,51 +896,88 @@ private fun AnimatedVisibilityScope.QuickEditContent(
                         ),
                     ),
             ) {
-                if (state.isLoading) {
-                    ExpressiveLoadingIndicator(
-                        modifier = Modifier.align(Alignment.Center),
-                    )
-                } else {
-                    val scrollState = rememberScrollState()
-                    var textLayoutResult by remember { mutableStateOf<TextLayoutResult?>(null) }
-                    var didInitialScroll by remember(state.initialText, state.initialCursorOffset) {
-                        mutableStateOf(false)
+                when {
+                    state.isLoading || isConvertingHtml || isSwitchingMode -> {
+                        ExpressiveLoadingIndicator(
+                            modifier = Modifier.align(Alignment.Center),
+                        )
                     }
-                    val viewportMarginPx = with(LocalDensity.current) { 72.dp.toPx() }
 
-                    LaunchedEffect(textLayoutResult, didInitialScroll) {
-                        val layout = textLayoutResult ?: return@LaunchedEffect
-                        if (!didInitialScroll && state.initialCursorOffset > 0) {
-                            val safeOffset = state.initialCursorOffset.coerceIn(0, textFieldValue.text.length)
-                            val line = layout.getLineForOffset(safeOffset)
-                            val lineTop = layout.getLineTop(line)
-                            scrollState.scrollTo((lineTop - viewportMarginPx).toInt().coerceAtLeast(0))
-                            didInitialScroll = true
+                    editorMode == StudioEditorMode.VISUAL -> {
+                        StudioWebViewEditor(
+                            pageBgArgb = pageBgColor.toArgb(),
+                            onWebViewCreated = { wv ->
+                                studioWebView = wv
+                                isWebViewReady = false
+                            },
+                            onWebViewDisposed = {
+                                studioWebView = null
+                                isWebViewReady = false
+                            },
+                            onPageReady = {
+                                isWebViewReady = true
+                            },
+                            onContentChanged = { html ->
+                                liveHtml = html
+                                if (latestBaselineHtml.isNotEmpty() && html.trim() != latestBaselineHtml) {
+                                    hasUnsavedChanges = true
+                                } else if (latestBaselineHtml.isEmpty() && html.isNotBlank()) {
+                                    hasUnsavedChanges = true
+                                }
+                            },
+                            onCursorContextChanged = { contextJson ->
+                                cursorContext = StudioCursorContext.fromJson(contextJson)
+                            },
+                        )
+                    }
+
+                    else -> {
+                        val scrollState = rememberScrollState()
+                        var textLayoutResult by remember { mutableStateOf<TextLayoutResult?>(null) }
+                        var didInitialScroll by remember(state.initialText, state.initialCursorOffset) {
+                            mutableStateOf(false)
                         }
-                    }
+                        val viewportMarginPx = with(LocalDensity.current) { 72.dp.toPx() }
 
-                    BasicTextField(
-                        value = textFieldValue,
-                        onValueChange = { textFieldValue = it },
-                        enabled = !state.isSaving,
-                        textStyle = MaterialTheme.typography.bodyLarge.copy(
-                            fontFamily = bodyFontFamily,
-                            fontSize = editorFontSize,
-                            lineHeight = editorLineHeight,
-                            color = pageTextColor,
-                        ),
-                        cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
-                        onTextLayout = { textLayoutResult = it },
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .verticalScroll(scrollState)
-                            .padding(horizontal = horizontalMarginDp, vertical = 14.dp),
-                    )
+                        LaunchedEffect(textLayoutResult, didInitialScroll) {
+                            val layout = textLayoutResult ?: return@LaunchedEffect
+                            if (!didInitialScroll && state.initialCursorOffset > 0 && !isMarkdown) {
+                                val safeOffset = state.initialCursorOffset.coerceIn(0, sourceFieldValue.text.length)
+                                val line = layout.getLineForOffset(safeOffset)
+                                val lineTop = layout.getLineTop(line)
+                                scrollState.scrollTo((lineTop - viewportMarginPx).toInt().coerceAtLeast(0))
+                                didInitialScroll = true
+                            }
+                        }
+
+                        BasicTextField(
+                            value = sourceFieldValue,
+                            onValueChange = { updated ->
+                                if (updated.text != sourceFieldValue.text) {
+                                    hasUnsavedChanges = true
+                                }
+                                sourceFieldValue = updated
+                            },
+                            enabled = !state.isSaving && !isExportingSave,
+                            textStyle = MaterialTheme.typography.bodyMedium.copy(
+                                fontFamily = FontFamily.Monospace,
+                                fontSize = (editorFontSizeSp - 1f).coerceIn(11f, 24f).sp,
+                                lineHeight = editorLineHeight,
+                                color = pageTextColor,
+                            ),
+                            cursorBrush = SolidColor(cs.primary),
+                            onTextLayout = { textLayoutResult = it },
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .verticalScroll(scrollState)
+                                .padding(horizontal = horizontalMarginDp, vertical = 14.dp),
+                        )
+                    }
                 }
             }
 
-            // M3 Expressive floating capsule toolbar + detached circular Save button above keyboard
-            Row(
+            // Bottom M3 Expressive Formatting Dock pinned smoothly above keyboard
+            Column(
                 modifier = Modifier
                     .fillMaxWidth()
                     .animateEnterExit(
@@ -436,101 +1009,291 @@ private fun AnimatedVisibilityScope.QuickEditContent(
                     .imePadding()
                     .windowInsetsPadding(
                         WindowInsets.navigationBarsIgnoringVisibility
-                            .only(WindowInsetsSides.Bottom + WindowInsetsSides.Horizontal)
+                            .only(WindowInsetsSides.Bottom + WindowInsetsSides.Horizontal),
                     )
-                    .padding(horizontal = 12.dp, vertical = 10.dp),
-                horizontalArrangement = Arrangement.spacedBy(10.dp, Alignment.CenterHorizontally),
-                verticalAlignment = Alignment.CenterVertically,
+                    .padding(horizontal = 10.dp, vertical = 8.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
             ) {
-                Surface(
-                    shape = CircleShape,
-                    color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                    tonalElevation = 0.dp,
-                    shadowElevation = 10.dp,
-                    border = BorderStroke(1.dp, borderColor),
+                // Contextual Table Tools Pill (smoothly animated when cursor is inside a table)
+                AnimatedVisibility(
+                    visible = editorMode == StudioEditorMode.VISUAL && cursorContext.inTable,
+                    enter = fadeIn(tween(160)) + expandVertically(
+                        animationSpec = spring(
+                            dampingRatio = Spring.DampingRatioNoBouncy,
+                            stiffness = Spring.StiffnessMedium,
+                        ),
+                        expandFrom = Alignment.Bottom,
+                    ),
+                    exit = fadeOut(tween(120)) + shrinkVertically(
+                        animationSpec = spring(
+                            dampingRatio = Spring.DampingRatioNoBouncy,
+                            stiffness = Spring.StiffnessMedium,
+                        ),
+                        shrinkTowards = Alignment.Bottom,
+                    ),
                 ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    Surface(
+                        shape = CircleShape,
+                        color = cs.primaryContainer,
+                        contentColor = cs.onPrimaryContainer,
+                        tonalElevation = 0.dp,
+                        shadowElevation = 6.dp,
+                        border = BorderStroke(1.dp, cs.primary.copy(alpha = 0.25f)),
                     ) {
-                        QuickEditFormatIconButton(
-                            icon = Icons.Rounded.Title,
-                            contentDescription = stringResource(R.string.quick_edit_chapter),
-                            enabled = editorActionsEnabled,
-                            onClick = { textFieldValue = insertHeading(textFieldValue) },
-                        )
-                        QuickEditFormatIconButton(
-                            icon = Icons.Rounded.FormatBold,
-                            contentDescription = stringResource(R.string.quick_edit_bold),
-                            enabled = editorActionsEnabled,
-                            onClick = { textFieldValue = wrapOrInsertMarkdown(textFieldValue, "**", "**") },
-                        )
-                        QuickEditFormatIconButton(
-                            icon = Icons.Rounded.FormatItalic,
-                            contentDescription = stringResource(R.string.quick_edit_italic),
-                            enabled = editorActionsEnabled,
-                            onClick = { textFieldValue = wrapOrInsertMarkdown(textFieldValue, "*", "*") },
-                        )
-                        QuickEditFormatIconButton(
-                            icon = Icons.Rounded.HorizontalRule,
-                            contentDescription = stringResource(R.string.quick_edit_scene_break),
-                            enabled = editorActionsEnabled,
-                            onClick = { textFieldValue = insertSceneBreak(textFieldValue) },
-                        )
-                    }
-                }
-
-                val saveEnabled = isVisible && hasUnsavedChanges && !state.isSaving
-                val saveActive = saveEnabled || state.isSaving
-                val saveContainerColor by animateColorAsState(
-                    targetValue = if (saveActive) {
-                        MaterialTheme.colorScheme.primary
-                    } else {
-                        MaterialTheme.colorScheme.surfaceContainerHighest
-                    },
-                    animationSpec = tween(durationMillis = 180),
-                    label = "quickEditSaveContainerColor",
-                )
-                val saveContentColor by animateColorAsState(
-                    targetValue = if (saveActive) {
-                        MaterialTheme.colorScheme.onPrimary
-                    } else {
-                        MaterialTheme.colorScheme.onSurfaceVariant
-                    },
-                    animationSpec = tween(durationMillis = 180),
-                    label = "quickEditSaveContentColor",
-                )
-                Surface(
-                    onClick = { onSave(textFieldValue.text) },
-                    enabled = saveEnabled,
-                    shape = CircleShape,
-                    color = saveContainerColor,
-                    contentColor = saveContentColor,
-                    tonalElevation = 0.dp,
-                    shadowElevation = if (saveActive) 10.dp else 4.dp,
-                    border = if (saveActive) null else BorderStroke(1.dp, saveBorderColor),
-                    modifier = Modifier.size(62.dp),
-                ) {
-                    Box(contentAlignment = Alignment.Center) {
-                        if (state.isSaving) {
-                            ExpressiveLoadingIndicator(
-                                modifier = Modifier.size(24.dp),
-                                strokeWidth = 2.5.dp,
-                                color = saveContentColor,
-                            )
-                        } else {
+                        Row(
+                            modifier = Modifier
+                                .horizontalScroll(rememberScrollState())
+                                .padding(horizontal = 8.dp, vertical = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
                             Icon(
-                                imageVector = Icons.Rounded.Check,
-                                contentDescription = stringResource(R.string.quick_edit_save),
-                                tint = saveContentColor,
-                                modifier = Modifier.size(24.dp),
+                                imageVector = Icons.Rounded.TableChart,
+                                contentDescription = null,
+                                tint = cs.onPrimaryContainer,
+                                modifier = Modifier
+                                    .padding(horizontal = 4.dp)
+                                    .size(16.dp),
+                            )
+                            StudioTableChip(
+                                label = "+ Row",
+                                enabled = editorActionsEnabled,
+                                onClick = {
+                                    hasUnsavedChanges = true
+                                    studioWebView?.evalStudioCall("tableAction", "addRow")
+                                },
+                            )
+                            StudioTableChip(
+                                label = "- Row",
+                                enabled = editorActionsEnabled,
+                                onClick = {
+                                    hasUnsavedChanges = true
+                                    studioWebView?.evalStudioCall("tableAction", "deleteRow")
+                                },
+                            )
+                            StudioTableChip(
+                                label = "+ Col",
+                                enabled = editorActionsEnabled,
+                                onClick = {
+                                    hasUnsavedChanges = true
+                                    studioWebView?.evalStudioCall("tableAction", "addCol")
+                                },
+                            )
+                            StudioTableChip(
+                                label = "- Col",
+                                enabled = editorActionsEnabled,
+                                onClick = {
+                                    hasUnsavedChanges = true
+                                    studioWebView?.evalStudioCall("tableAction", "deleteCol")
+                                },
                             )
                         }
                     }
                 }
+
+                // Scrollable main formatting dock
+                Surface(
+                    shape = RoundedCornerShape(26.dp),
+                    color = chromeContainerColor,
+                    tonalElevation = 0.dp,
+                    shadowElevation = 8.dp,
+                    border = BorderStroke(1.dp, chromeBorderColor),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    val isVisual = editorMode == StudioEditorMode.VISUAL
+                    Row(
+                        modifier = Modifier
+                            .horizontalScroll(rememberScrollState())
+                            .padding(horizontal = 8.dp, vertical = 5.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(2.dp),
+                    ) {
+                        if (isVisual) {
+                            StudioFormatIconButton(
+                                icon = Icons.Rounded.Undo,
+                                contentDescription = "Undo",
+                                enabled = editorActionsEnabled && cursorContext.canUndo,
+                                isActive = false,
+                                onClick = { studioWebView?.evalStudioCall("undo") },
+                            )
+                            StudioFormatIconButton(
+                                icon = Icons.Rounded.Redo,
+                                contentDescription = "Redo",
+                                enabled = editorActionsEnabled && cursorContext.canRedo,
+                                isActive = false,
+                                onClick = { studioWebView?.evalStudioCall("redo") },
+                            )
+                            StudioDockDivider(color = chromeBorderColor)
+                        }
+
+                        StudioFormatTextButton(
+                            label = "H1",
+                            contentDescription = "Heading 1",
+                            enabled = editorActionsEnabled,
+                            isActive = isVisual && cursorContext.heading == 1,
+                            onClick = {
+                                hasUnsavedChanges = true
+                                if (isVisual) {
+                                    val nextLevel = if (cursorContext.heading == 1) 0 else 1
+                                    studioWebView?.evalStudioRaw("window.StudioEditor && window.StudioEditor.setHeading($nextLevel);")
+                                } else {
+                                    sourceFieldValue = insertHeading(sourceFieldValue, level = 1)
+                                }
+                            },
+                        )
+                        StudioFormatTextButton(
+                            label = "H2",
+                            contentDescription = "Heading 2",
+                            enabled = editorActionsEnabled,
+                            isActive = isVisual && cursorContext.heading == 2,
+                            onClick = {
+                                hasUnsavedChanges = true
+                                if (isVisual) {
+                                    val nextLevel = if (cursorContext.heading == 2) 0 else 2
+                                    studioWebView?.evalStudioRaw("window.StudioEditor && window.StudioEditor.setHeading($nextLevel);")
+                                } else {
+                                    sourceFieldValue = insertHeading(sourceFieldValue, level = 2)
+                                }
+                            },
+                        )
+                        StudioFormatIconButton(
+                            icon = Icons.Rounded.FormatBold,
+                            contentDescription = stringResource(R.string.quick_edit_bold),
+                            enabled = editorActionsEnabled,
+                            isActive = isVisual && cursorContext.isBold,
+                            onClick = {
+                                hasUnsavedChanges = true
+                                if (isVisual) {
+                                    studioWebView?.evalStudioRaw("window.StudioEditor && window.StudioEditor.execCommand('bold', null);")
+                                } else {
+                                    sourceFieldValue = wrapOrInsertMarkdown(sourceFieldValue, "**", "**")
+                                }
+                            },
+                        )
+                        StudioFormatIconButton(
+                            icon = Icons.Rounded.FormatItalic,
+                            contentDescription = stringResource(R.string.quick_edit_italic),
+                            enabled = editorActionsEnabled,
+                            isActive = isVisual && cursorContext.isItalic,
+                            onClick = {
+                                hasUnsavedChanges = true
+                                if (isVisual) {
+                                    studioWebView?.evalStudioRaw("window.StudioEditor && window.StudioEditor.execCommand('italic', null);")
+                                } else {
+                                    sourceFieldValue = wrapOrInsertMarkdown(sourceFieldValue, "*", "*")
+                                }
+                            },
+                        )
+                        StudioFormatIconButton(
+                            icon = Icons.Rounded.FormatListBulleted,
+                            contentDescription = "Bullet list",
+                            enabled = editorActionsEnabled,
+                            isActive = false,
+                            onClick = {
+                                hasUnsavedChanges = true
+                                if (isVisual) {
+                                    studioWebView?.evalStudioRaw("window.StudioEditor && window.StudioEditor.execCommand('insertUnorderedList', null);")
+                                } else {
+                                    sourceFieldValue = insertLinePrefix(sourceFieldValue, "- ")
+                                }
+                            },
+                        )
+
+                        StudioDockDivider(color = chromeBorderColor)
+
+                        StudioFormatIconButton(
+                            icon = Icons.Rounded.FormatAlignLeft,
+                            contentDescription = "Align left",
+                            enabled = editorActionsEnabled && isVisual,
+                            isActive = isVisual && cursorContext.align == "left",
+                            onClick = {
+                                hasUnsavedChanges = true
+                                studioWebView?.evalStudioCall("align", "left")
+                            },
+                        )
+                        StudioFormatIconButton(
+                            icon = Icons.Rounded.FormatAlignCenter,
+                            contentDescription = "Align center",
+                            enabled = editorActionsEnabled && isVisual,
+                            isActive = isVisual && cursorContext.align == "center",
+                            onClick = {
+                                hasUnsavedChanges = true
+                                studioWebView?.evalStudioCall("align", "center")
+                            },
+                        )
+                        StudioFormatIconButton(
+                            icon = Icons.Rounded.FormatAlignRight,
+                            contentDescription = "Align right",
+                            enabled = editorActionsEnabled && isVisual,
+                            isActive = isVisual && cursorContext.align == "right",
+                            onClick = {
+                                hasUnsavedChanges = true
+                                studioWebView?.evalStudioCall("align", "right")
+                            },
+                        )
+
+                        StudioDockDivider(color = chromeBorderColor)
+
+                        if (!isVisual || !cursorContext.inTable) {
+                            StudioFormatIconButton(
+                                icon = Icons.Rounded.TableChart,
+                                contentDescription = "Insert table",
+                                enabled = editorActionsEnabled,
+                                isActive = false,
+                                onClick = {
+                                    hasUnsavedChanges = true
+                                    if (isVisual) {
+                                        studioWebView?.evalStudioCall("tableAction", "insertTable")
+                                    } else {
+                                        sourceFieldValue = insertTextAtCursor(
+                                            tfv = sourceFieldValue,
+                                            snippet = DEFAULT_GFM_TABLE,
+                                            ensureBlankLines = true,
+                                        )
+                                    }
+                                },
+                            )
+                        }
+
+                        if (!isVisual) {
+                            StudioFormatIconButton(
+                                icon = Icons.Rounded.HorizontalRule,
+                                contentDescription = stringResource(R.string.quick_edit_scene_break),
+                                enabled = editorActionsEnabled,
+                                isActive = false,
+                                onClick = {
+                                    hasUnsavedChanges = true
+                                    sourceFieldValue = insertSceneBreak(sourceFieldValue)
+                                },
+                            )
+                        }
+
+                        StudioFormatIconButton(
+                            icon = Icons.Rounded.Add,
+                            contentDescription = "Insert template",
+                            enabled = editorActionsEnabled,
+                            isActive = false,
+                            onClick = { showTemplatesSheet = true },
+                        )
+                    }
+                }
             }
         }
+    }
+
+    if (showTemplatesSheet) {
+        TemplatesBottomSheet(
+            onDismiss = { showTemplatesSheet = false },
+            onSelectTemplate = handleInsertTemplate,
+        )
+    }
+
+    if (showAppendDialog) {
+        AppendChapterDialog(
+            onDismiss = { showAppendDialog = false },
+            onAppendContent = handleAppendChapterContent,
+        )
     }
 
     if (showDiscardDialog) {
@@ -545,7 +1308,7 @@ private fun AnimatedVisibilityScope.QuickEditContent(
                         onDismiss()
                     },
                     colors = ButtonDefaults.textButtonColors(
-                        contentColor = MaterialTheme.colorScheme.error,
+                        contentColor = cs.error,
                     ),
                 ) {
                     Text(stringResource(R.string.quick_edit_discard))
@@ -560,42 +1323,500 @@ private fun AnimatedVisibilityScope.QuickEditContent(
     }
 }
 
+@SuppressLint("SetJavaScriptEnabled")
 @Composable
-private fun QuickEditFormatIconButton(
-    icon: ImageVector,
-    contentDescription: String,
+private fun StudioWebViewEditor(
+    pageBgArgb: Int,
+    onWebViewCreated: (WebView) -> Unit,
+    onWebViewDisposed: () -> Unit,
+    onPageReady: (WebView) -> Unit,
+    onContentChanged: (String) -> Unit,
+    onCursorContextChanged: (String) -> Unit,
+) {
+    val context = LocalContext.current
+    val latestOnPageReady by rememberUpdatedState(onPageReady)
+    val latestOnContentChanged by rememberUpdatedState(onContentChanged)
+    val latestOnCursorContextChanged by rememberUpdatedState(onCursorContextChanged)
+
+    val webView = remember(context) {
+        var didSignalReady = false
+        WebView(context).apply {
+            layoutParams = ViewGroup.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.MATCH_PARENT,
+            )
+            setBackgroundColor(pageBgArgb)
+            overScrollMode = View.OVER_SCROLL_NEVER
+            isVerticalScrollBarEnabled = true
+            isHorizontalScrollBarEnabled = false
+            isFocusable = true
+            isFocusableInTouchMode = true
+
+            settings.apply {
+                javaScriptEnabled = true
+                domStorageEnabled = false
+                databaseEnabled = false
+                allowFileAccess = true
+                allowContentAccess = false
+                @Suppress("DEPRECATION")
+                allowFileAccessFromFileURLs = false
+                @Suppress("DEPRECATION")
+                allowUniversalAccessFromFileURLs = false
+                blockNetworkLoads = true
+                blockNetworkImage = true
+                mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
+                cacheMode = WebSettings.LOAD_NO_CACHE
+                defaultTextEncodingName = "UTF-8"
+                useWideViewPort = true
+                loadWithOverviewMode = true
+                setSupportZoom(false)
+                builtInZoomControls = false
+                displayZoomControls = false
+            }
+
+            val bridge = StudioJsBridge(
+                onReadyCallback = {
+                    if (!didSignalReady) {
+                        didSignalReady = true
+                        latestOnPageReady(this)
+                    }
+                },
+                onContentChangedCallback = { html -> latestOnContentChanged(html) },
+                onCursorContextChangedCallback = { json -> latestOnCursorContextChanged(json) },
+            )
+            addJavascriptInterface(bridge, STUDIO_BRIDGE_NAME)
+
+            webViewClient = object : WebViewClient() {
+                override fun shouldOverrideUrlLoading(
+                    view: WebView?,
+                    request: WebResourceRequest?,
+                ): Boolean {
+                    val url = request?.url?.toString().orEmpty()
+                    return !isAllowedStudioAssetUrl(url)
+                }
+
+                override fun shouldInterceptRequest(
+                    view: WebView?,
+                    request: WebResourceRequest?,
+                ): WebResourceResponse? {
+                    val url = request?.url?.toString().orEmpty()
+                    return if (isAllowedStudioAssetUrl(url)) {
+                        super.shouldInterceptRequest(view, request)
+                    } else {
+                        WebResourceResponse(
+                            "text/plain",
+                            "UTF-8",
+                            403,
+                            "Blocked",
+                            emptyMap(),
+                            ByteArrayInputStream(ByteArray(0)),
+                        )
+                    }
+                }
+
+                override fun onPageFinished(view: WebView?, url: String?) {
+                    super.onPageFinished(view, url)
+                    if (view != null && !didSignalReady) {
+                        didSignalReady = true
+                        latestOnPageReady(view)
+                    }
+                }
+            }
+
+            loadUrl(STUDIO_ASSET_URL)
+        }
+    }
+
+    DisposableEffect(webView) {
+        onWebViewCreated(webView)
+        onDispose {
+            onWebViewDisposed()
+            runCatching {
+                webView.stopLoading()
+                webView.removeJavascriptInterface(STUDIO_BRIDGE_NAME)
+                webView.webViewClient = WebViewClient()
+                webView.destroy()
+            }
+        }
+    }
+
+    AndroidView(
+        factory = { webView },
+        modifier = Modifier.fillMaxSize(),
+        update = { wv ->
+            wv.setBackgroundColor(pageBgArgb)
+        },
+    )
+}
+
+@Composable
+private fun StudioModeTogglePill(
+    selectedMode: StudioEditorMode,
     enabled: Boolean,
-    onClick: () -> Unit,
+    containerColor: Color,
+    borderColor: Color,
+    onSelectMode: (StudioEditorMode) -> Unit,
 ) {
     Surface(
-        onClick = onClick,
-        enabled = enabled,
         shape = CircleShape,
-        color = Color.Transparent,
-        contentColor = if (enabled) {
-            MaterialTheme.colorScheme.onSurfaceVariant
-        } else {
-            MaterialTheme.colorScheme.onSurface.copy(alpha = 0.38f)
-        },
-        modifier = Modifier.size(48.dp),
+        color = containerColor,
+        border = BorderStroke(1.dp, borderColor),
     ) {
-        Box(contentAlignment = Alignment.Center) {
-            Icon(
-                imageVector = icon,
-                contentDescription = contentDescription,
-                modifier = Modifier.size(22.dp),
+        Row(
+            modifier = Modifier.padding(3.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(2.dp),
+        ) {
+            StudioModeSegment(
+                label = "Visual",
+                icon = Icons.Rounded.Edit,
+                selected = selectedMode == StudioEditorMode.VISUAL,
+                enabled = enabled,
+                onClick = { onSelectMode(StudioEditorMode.VISUAL) },
+            )
+            StudioModeSegment(
+                label = "Source",
+                icon = Icons.Rounded.Code,
+                selected = selectedMode == StudioEditorMode.SOURCE,
+                enabled = enabled,
+                onClick = { onSelectMode(StudioEditorMode.SOURCE) },
             )
         }
     }
 }
 
-private fun insertHeading(tfv: TextFieldValue): TextFieldValue {
+@Composable
+private fun StudioModeSegment(
+    label: String,
+    icon: ImageVector,
+    selected: Boolean,
+    enabled: Boolean,
+    onClick: () -> Unit,
+) {
+    val cs = MaterialTheme.colorScheme
+    val bg by animateColorAsState(
+        targetValue = if (selected) cs.primaryContainer else Color.Transparent,
+        animationSpec = tween(durationMillis = 160),
+        label = "studioSegmentBg",
+    )
+    val fg by animateColorAsState(
+        targetValue = if (selected) cs.onPrimaryContainer else cs.onSurfaceVariant,
+        animationSpec = tween(durationMillis = 160),
+        label = "studioSegmentFg",
+    )
+    Surface(
+        onClick = onClick,
+        enabled = enabled,
+        shape = CircleShape,
+        color = bg,
+        contentColor = fg,
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+            Icon(
+                imageVector = icon,
+                contentDescription = null,
+                modifier = Modifier.size(14.dp),
+            )
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelMedium,
+                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                maxLines = 1,
+            )
+        }
+    }
+}
+
+@Composable
+private fun StudioFormatIconButton(
+    icon: ImageVector,
+    contentDescription: String,
+    enabled: Boolean,
+    isActive: Boolean,
+    onClick: () -> Unit,
+) {
+    val cs = MaterialTheme.colorScheme
+    val bg by animateColorAsState(
+        targetValue = if (isActive) cs.primaryContainer else Color.Transparent,
+        animationSpec = tween(durationMillis = 140),
+        label = "studioBtnBg",
+    )
+    val fg = when {
+        !enabled -> cs.onSurface.copy(alpha = 0.34f)
+        isActive -> cs.onPrimaryContainer
+        else -> cs.onSurfaceVariant
+    }
+    Surface(
+        onClick = onClick,
+        enabled = enabled,
+        shape = CircleShape,
+        color = bg,
+        contentColor = fg,
+        modifier = Modifier.size(40.dp),
+    ) {
+        Box(contentAlignment = Alignment.Center) {
+            Icon(
+                imageVector = icon,
+                contentDescription = contentDescription,
+                modifier = Modifier.size(20.dp),
+            )
+        }
+    }
+}
+
+@Composable
+private fun StudioFormatTextButton(
+    label: String,
+    contentDescription: String,
+    enabled: Boolean,
+    isActive: Boolean,
+    onClick: () -> Unit,
+) {
+    val cs = MaterialTheme.colorScheme
+    val bg by animateColorAsState(
+        targetValue = if (isActive) cs.primaryContainer else Color.Transparent,
+        animationSpec = tween(durationMillis = 140),
+        label = "studioTextBtnBg",
+    )
+    val fg = when {
+        !enabled -> cs.onSurface.copy(alpha = 0.34f)
+        isActive -> cs.onPrimaryContainer
+        else -> cs.onSurfaceVariant
+    }
+    Surface(
+        onClick = onClick,
+        enabled = enabled,
+        shape = CircleShape,
+        color = bg,
+        contentColor = fg,
+        modifier = Modifier.size(40.dp),
+    ) {
+        Box(contentAlignment = Alignment.Center) {
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelLarge,
+                fontWeight = FontWeight.Bold,
+                maxLines = 1,
+            )
+        }
+    }
+}
+
+@Composable
+private fun StudioTableChip(
+    label: String,
+    enabled: Boolean,
+    onClick: () -> Unit,
+) {
+    val cs = MaterialTheme.colorScheme
+    Surface(
+        onClick = onClick,
+        enabled = enabled,
+        shape = CircleShape,
+        color = cs.surface.copy(alpha = 0.72f),
+        contentColor = cs.onSurface,
+    ) {
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelMedium,
+            fontWeight = FontWeight.SemiBold,
+            maxLines = 1,
+            modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+        )
+    }
+}
+
+@Composable
+private fun StudioDockDivider(color: Color) {
+    Box(
+        modifier = Modifier
+            .padding(horizontal = 4.dp)
+            .width(1.dp)
+            .height(20.dp),
+    ) {
+        Surface(
+            color = color,
+            modifier = Modifier.fillMaxSize(),
+        ) {}
+    }
+}
+
+@Composable
+private fun AppendChapterDialog(
+    onDismiss: () -> Unit,
+    onAppendContent: (String) -> Unit,
+) {
+    val context = LocalContext.current
+    val coroutineScope = rememberCoroutineScope()
+    var chapterTitle by remember { mutableStateOf("") }
+    var chapterBody by remember { mutableStateOf("") }
+    var isReadingFile by remember { mutableStateOf(false) }
+
+    val filePickerLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument(),
+    ) { uri: Uri? ->
+        if (uri == null) return@rememberLauncherForActivityResult
+        isReadingFile = true
+        coroutineScope.launch {
+            val fileText = withContext(Dispatchers.IO) {
+                runCatching {
+                    context.contentResolver.openInputStream(uri)?.use { input ->
+                        input.bufferedReader(Charsets.UTF_8).readText()
+                    }
+                }.getOrNull()
+            }
+            isReadingFile = false
+            if (fileText.isNullOrBlank()) {
+                Toast.makeText(
+                    context,
+                    "Could not read selected file",
+                    Toast.LENGTH_SHORT,
+                ).show()
+            } else {
+                onAppendContent(fileText)
+            }
+        }
+    }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Append or merge chapter") },
+        text = {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                OutlinedButton(
+                    onClick = {
+                        filePickerLauncher.launch(
+                            arrayOf("text/markdown", "text/plain", "text/*"),
+                        )
+                    },
+                    enabled = !isReadingFile,
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(14.dp),
+                ) {
+                    if (isReadingFile) {
+                        ExpressiveLoadingIndicator(
+                            modifier = Modifier.size(16.dp),
+                            strokeWidth = 2.dp,
+                        )
+                    } else {
+                        Icon(
+                            imageVector = Icons.Rounded.FileOpen,
+                            contentDescription = null,
+                            modifier = Modifier.size(18.dp),
+                        )
+                    }
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text("Pick .md / .txt file")
+                }
+
+                HorizontalDivider()
+
+                Text(
+                    text = "Or add a new # Chapter section",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+
+                OutlinedTextField(
+                    value = chapterTitle,
+                    onValueChange = { chapterTitle = it },
+                    label = { Text("Chapter title") },
+                    placeholder = { Text("Chapter 2: Balance Sheet") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+
+                OutlinedTextField(
+                    value = chapterBody,
+                    onValueChange = { chapterBody = it },
+                    label = { Text("Quick content (optional)") },
+                    placeholder = { Text("Start writing here…") },
+                    minLines = 3,
+                    maxLines = 6,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = {
+                    val trimmedTitle = chapterTitle.trim()
+                    val trimmedBody = chapterBody.trim()
+                    val headingLine = if (trimmedTitle.startsWith("#")) {
+                        trimmedTitle
+                    } else {
+                        "# $trimmedTitle"
+                    }
+                    val composed = if (trimmedBody.isEmpty()) {
+                        headingLine
+                    } else {
+                        "$headingLine\n\n$trimmedBody"
+                    }
+                    onAppendContent(composed)
+                },
+                enabled = !isReadingFile && chapterTitle.isNotBlank(),
+            ) {
+                Text("Append")
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text("Cancel")
+            }
+        },
+    )
+}
+
+private fun isAllowedStudioAssetUrl(url: String): Boolean {
+    if (!url.startsWith(STUDIO_ASSET_PREFIX)) return false
+    val decodedPath = runCatching { Uri.decode(url) }.getOrDefault(url)
+    return !decodedPath.contains("..")
+}
+
+private fun Color.toCssHex(): String {
+    val argb = toArgb()
+    return String.format(Locale.US, "#%06X", 0xFFFFFF and argb)
+}
+
+private fun WebView.evalStudioRaw(js: String) {
+    evaluateJavascript(js, null)
+}
+
+private fun WebView.evalStudioCall(method: String, arg: String? = null) {
+    val script = if (arg == null) {
+        "window.StudioEditor && window.StudioEditor.$method();"
+    } else {
+        val quoted = JSONObject.quote(arg)
+        "window.StudioEditor && window.StudioEditor.$method($quoted);"
+    }
+    evaluateJavascript(script, null)
+}
+
+private fun decodeJsEvaluatedString(raw: String?): String? {
+    if (raw == null || raw == "null") return null
+    return runCatching {
+        val value = JSONTokener(raw).nextValue()
+        value as? String
+    }.getOrNull()
+}
+
+private fun insertHeading(tfv: TextFieldValue, level: Int): TextFieldValue {
+    val prefix = "#".repeat(level.coerceIn(1, 6)) + " "
     val text = tfv.text
     val start = tfv.selection.min.coerceIn(0, text.length)
     val end = tfv.selection.max.coerceIn(start, text.length)
     return if (start == end) {
         val atLineStart = start == 0 || text[start - 1] == '\n'
-        val insert = if (atLineStart) "# " else "\n# "
+        val insert = if (atLineStart) prefix else "\n$prefix"
         val updated = text.substring(0, start) + insert + text.substring(end)
         TextFieldValue(
             text = updated,
@@ -603,17 +1824,28 @@ private fun insertHeading(tfv: TextFieldValue): TextFieldValue {
         )
     } else {
         val lineStart = if (start == 0) 0 else text.lastIndexOf('\n', start - 1) + 1
-        val alreadyHeading = text.startsWith("# ", startIndex = lineStart)
-        if (alreadyHeading) {
+        if (text.startsWith(prefix, startIndex = lineStart)) {
             tfv
         } else {
-            val updated = text.substring(0, lineStart) + "# " + text.substring(lineStart)
+            val updated = text.substring(0, lineStart) + prefix + text.substring(lineStart)
             TextFieldValue(
                 text = updated,
-                selection = TextRange(start + 2, end + 2),
+                selection = TextRange(start + prefix.length, end + prefix.length),
             )
         }
     }
+}
+
+private fun insertLinePrefix(tfv: TextFieldValue, prefix: String): TextFieldValue {
+    val text = tfv.text
+    val start = tfv.selection.min.coerceIn(0, text.length)
+    val lineStart = if (start == 0) 0 else text.lastIndexOf('\n', start - 1) + 1
+    if (text.startsWith(prefix, startIndex = lineStart)) return tfv
+    val updated = text.substring(0, lineStart) + prefix + text.substring(lineStart)
+    return TextFieldValue(
+        text = updated,
+        selection = TextRange(start + prefix.length, tfv.selection.max.coerceIn(start, text.length) + prefix.length),
+    )
 }
 
 private fun wrapOrInsertMarkdown(
@@ -642,24 +1874,40 @@ private fun wrapOrInsertMarkdown(
     }
 }
 
-private fun insertSceneBreak(tfv: TextFieldValue): TextFieldValue {
+private fun insertTextAtCursor(
+    tfv: TextFieldValue,
+    snippet: String,
+    ensureBlankLines: Boolean,
+): TextFieldValue {
     val text = tfv.text
     val start = tfv.selection.min.coerceIn(0, text.length)
     val end = tfv.selection.max.coerceIn(start, text.length)
-    val leading = when {
-        start == 0 -> ""
-        text[start - 1] == '\n' -> if (start >= 2 && text[start - 2] == '\n') "" else "\n"
-        else -> "\n\n"
+    val leading = if (!ensureBlankLines) {
+        ""
+    } else {
+        when {
+            start == 0 -> ""
+            text[start - 1] == '\n' -> if (start >= 2 && text[start - 2] == '\n') "" else "\n"
+            else -> "\n\n"
+        }
     }
-    val trailing = when {
-        end == text.length -> "\n"
-        text[end] == '\n' -> "\n"
-        else -> "\n\n"
+    val trailing = if (!ensureBlankLines) {
+        ""
+    } else {
+        when {
+            end == text.length -> "\n"
+            text[end] == '\n' -> "\n"
+            else -> "\n\n"
+        }
     }
-    val insert = "$leading---$trailing"
+    val insert = "$leading$snippet$trailing"
     val updated = text.substring(0, start) + insert + text.substring(end)
     return TextFieldValue(
         text = updated,
         selection = TextRange(start + insert.length),
     )
+}
+
+private fun insertSceneBreak(tfv: TextFieldValue): TextFieldValue {
+    return insertTextAtCursor(tfv = tfv, snippet = "---", ensureBlankLines = true)
 }

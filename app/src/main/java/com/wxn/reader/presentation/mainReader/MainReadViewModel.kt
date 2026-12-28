@@ -142,6 +142,7 @@ import com.wxn.reader.util.LanguageInfo
 import com.wxn.reader.util.LanguageUtil
 import com.wxn.reader.util.DictionaryHelper
 import com.wxn.reader.util.EditorialCoverGenerator
+import com.wxn.reader.util.MarkdownStudioConverter
 import com.wxn.reader.util.TranslatorHelper
 import com.wxn.reader.util.tts.BookVoiceMemory
 import com.wxn.reader.util.tts.EdgeTtsClient
@@ -151,6 +152,7 @@ import com.wxn.reader.util.tts.GeminiModelCapacity
 import com.wxn.reader.util.tts.GeminiTtsClient
 import com.wxn.reader.util.tts.GeminiTtsCredentialStore
 import com.wxn.reader.util.tts.GeminiVoiceOption
+import com.wxn.reader.util.tts.ParagraphHashCacheGuard
 import com.wxn.reader.util.tts.PerBookVoiceStore
 import com.wxn.reader.util.tts.TtsChunkCache
 import com.wxn.reader.util.tts.TtsNavigator
@@ -7510,6 +7512,10 @@ class MainReadViewModel @Inject constructor(
                 val uri = resolveBookUri(currentBook.filePath)
                 val preferredCharset = runCatching { java.nio.charset.Charset.forName(state.charsetName) }
                     .getOrDefault(Charsets.UTF_8)
+                val oldContent = runCatching {
+                    String(readBytesFromUri(uri), preferredCharset)
+                }.getOrElse { state.initialText }
+
                 val canEncodePreferred = runCatching {
                     preferredCharset.newEncoder().canEncode(updatedText)
                 }.getOrDefault(false)
@@ -7537,19 +7543,34 @@ class MainReadViewModel @Inject constructor(
                     BookHelper.getChapters(context, currentBook.id, currentBook.filePath, textParser)
                 }.getOrNull().orEmpty()
 
-                if (reparsed.isNotEmpty()) {
-                    allChapters.clear()
-                    allChapters.addAll(reparsed)
-                    _showOutChapters.value = reparsed.filter { !it.chapterName.isEmpty() }
-                    runCatching { replaceChaptersByBookIdUseCase(currentBook.id, reparsed) }
+                val resolvedChapters = guardParagraphAudioCacheAndRefreshMarkdownToc(
+                    currentBook = currentBook,
+                    fileExtension = state.fileExtension,
+                    oldContent = oldContent,
+                    newContent = updatedText,
+                    reparsed = reparsed,
+                )
+
+                if (resolvedChapters.isNotEmpty()) {
+                    runCatching { replaceChaptersByBookIdUseCase(currentBook.id, resolvedChapters) }
+                    if (currentBook.filePath.isNotBlank()) {
+                        BookMemoryCache.putChapters(currentBook.id, currentBook.filePath, resolvedChapters)
+                    }
                     if (state.fileExtension == "txt") {
                         textParser.lastScanCharsetName(currentBook.id)?.let { detectedCharset ->
                             runCatching { txtBookMetaStore.updateCharset(currentBook.id, detectedCharset) }
                         }
                     }
+                    withContext(Dispatchers.Main) {
+                        allChapters.clear()
+                        allChapters.addAll(resolvedChapters)
+                        _showOutChapters.value = resolvedChapters.filter { it.chapterName.isNotEmpty() }
+                    }
                 }
 
-                val maxChapterIdx = (allChapters.size - 1).coerceAtLeast(0)
+                val maxChapterIdx = (resolvedChapters.size.takeIf { it > 0 } ?: allChapters.size)
+                    .minus(1)
+                    .coerceAtLeast(0)
                 val restoredChapterIndex = savedScrollIndex.coerceIn(0, maxChapterIdx)
                 val restoredPageIndex = if (restoredChapterIndex == savedScrollIndex) savedScrollOffset else 0
 
@@ -7566,11 +7587,14 @@ class MainReadViewModel @Inject constructor(
                     scrollOffset = restoredPageIndex,
                     progress = savedProgress,
                 )
-                _book.value = updatedBook
 
                 pageProvider.clear()
                 if (_readerPreferences.value.scroll == 6) {
                     pageProvider.setPendingJump(restoredChapterIndex, restoredPageIndex)
+                }
+
+                withContext(Dispatchers.Main) {
+                    _book.value = updatedBook
                 }
 
                 pageControllerOwnerToken = pageController.resetBook(updatedBook) { success ->
@@ -7588,24 +7612,340 @@ class MainReadViewModel @Inject constructor(
                     }
                 }
 
-                _quickEditState.value = QuickEditUiState()
                 withContext(Dispatchers.Main) {
+                    _quickEditState.value = QuickEditUiState()
                     ToastUtil.show(R.string.quick_edit_saved)
                 }
             } catch (se: SecurityException) {
                 Logger.e("MainReadViewModel::saveQuickEditAndReload permission denied: ${se.message}", se)
-                _quickEditState.value = _quickEditState.value.copy(isSaving = false)
                 withContext(Dispatchers.Main) {
+                    _quickEditState.value = _quickEditState.value.copy(isSaving = false)
                     ToastUtil.show(R.string.quick_edit_save_permission_denied)
                 }
             } catch (e: Exception) {
                 Logger.e("MainReadViewModel::saveQuickEditAndReload failed: ${e.message}", e)
-                _quickEditState.value = _quickEditState.value.copy(isSaving = false)
                 withContext(Dispatchers.Main) {
+                    _quickEditState.value = _quickEditState.value.copy(isSaving = false)
                     ToastUtil.show(R.string.quick_edit_save_failed)
                 }
             }
         }
+    }
+
+    /**
+     * Appends another `.md` / `.txt` chapter or new `# Chapter` section cleanly to the end of
+     * the currently open Markdown/TXT file via [MarkdownStudioConverter.appendChapterMarkdown],
+     * keeps untouched TTS audio chunks valid via [ParagraphHashCacheGuard], and immediately
+     * re-indexes the Chapters drawer and Download list without losing reading position.
+     */
+    fun appendOrMergeMarkdownChapter(
+        appendedContent: String,
+        chapterTitle: String? = null,
+        onComplete: ((Boolean) -> Unit)? = null,
+    ) {
+        val currentBook = _book.value ?: run {
+            onComplete?.invoke(false)
+            return
+        }
+        val fileType = FileType.stringToFileType(currentBook.fileType)
+        val ext = when (fileType) {
+            FileType.MD -> "md"
+            FileType.TXT -> "txt"
+            else -> currentBook.filePath.substringAfterLast('.', "").substringBefore('?').lowercase()
+        }
+        if ((ext != "md" && ext != "txt") || (appendedContent.isBlank() && chapterTitle.isNullOrBlank())) {
+            onComplete?.invoke(false)
+            return
+        }
+
+        viewModelScope.launchIO {
+            try {
+                val uri = resolveBookUri(currentBook.filePath)
+                val existingBytes = readBytesFromUri(uri)
+                val resolvedCharsetName = resolveQuickEditCharset(currentBook.id, ext, existingBytes)
+                val preferredCharset = runCatching { java.nio.charset.Charset.forName(resolvedCharsetName) }
+                    .getOrDefault(Charsets.UTF_8)
+                val existingText = String(existingBytes, preferredCharset)
+
+                val trimmedBody = appendedContent.trim()
+                val chapterBlock = if (!chapterTitle.isNullOrBlank() && !trimmedBody.startsWith("#")) {
+                    "# ${chapterTitle.trim()}\n\n$trimmedBody".trimEnd()
+                } else {
+                    trimmedBody
+                }
+                val mergedText = MarkdownStudioConverter.appendChapterMarkdown(existingText, chapterBlock)
+
+                val canEncodePreferred = runCatching {
+                    preferredCharset.newEncoder().canEncode(mergedText)
+                }.getOrDefault(false)
+                val targetCharset = if (canEncodePreferred) preferredCharset else Charsets.UTF_8
+                writeBytesToUri(uri, mergedText.toByteArray(targetCharset))
+
+                val savedScrollIndex = pageController.durChapterIndex.coerceAtLeast(0)
+                val savedScrollOffset = pageController.durPageIndex.coerceAtLeast(0)
+                val savedProgress = (_readProgression.value * 100.0).toFloat().coerceIn(0f, 100f)
+
+                if (ext == "txt" && targetCharset.name() != resolvedCharsetName) {
+                    runCatching { txtBookMetaStore.updateCharset(currentBook.id, targetCharset.name()) }
+                }
+
+                runCatching { BookHelper.closeBook(context, currentBook, textParser) }
+                BookCacheManager.getInstance()?.invalidateByUri(currentBook.filePath)
+                BookMemoryCache.invalidate(currentBook.id)
+                BookOpenMemoryCache.invalidate(currentBook.id)
+
+                val reparsed = runCatching {
+                    BookHelper.getChapters(context, currentBook.id, currentBook.filePath, textParser)
+                }.getOrNull().orEmpty()
+
+                val resolvedChapters = guardParagraphAudioCacheAndRefreshMarkdownToc(
+                    currentBook = currentBook,
+                    fileExtension = ext,
+                    oldContent = existingText,
+                    newContent = mergedText,
+                    reparsed = reparsed,
+                )
+
+                if (resolvedChapters.isNotEmpty()) {
+                    runCatching { replaceChaptersByBookIdUseCase(currentBook.id, resolvedChapters) }
+                    if (currentBook.filePath.isNotBlank()) {
+                        BookMemoryCache.putChapters(currentBook.id, currentBook.filePath, resolvedChapters)
+                    }
+                    withContext(Dispatchers.Main) {
+                        allChapters.clear()
+                        allChapters.addAll(resolvedChapters)
+                        _showOutChapters.value = resolvedChapters.filter { it.chapterName.isNotEmpty() }
+                    }
+                }
+                offlineTtsRepository.notifyPoolChanged()
+
+                val maxChapterIdx = (resolvedChapters.size.takeIf { it > 0 } ?: allChapters.size)
+                    .minus(1)
+                    .coerceAtLeast(0)
+                val restoredChapterIndex = savedScrollIndex.coerceIn(0, maxChapterIdx)
+                val restoredPageIndex = if (restoredChapterIndex == savedScrollIndex) savedScrollOffset else 0
+
+                val freshBook = getBookByIdUseCase(currentBook.id) ?: currentBook
+                val updatedBook = freshBook.copy(
+                    scrollIndex = restoredChapterIndex,
+                    scrollOffset = restoredPageIndex,
+                    progress = savedProgress,
+                )
+                pageController.updateProgressFieldsUseCase(
+                    bookId = updatedBook.id,
+                    lastOpened = System.currentTimeMillis(),
+                    scrollIndex = restoredChapterIndex,
+                    scrollOffset = restoredPageIndex,
+                    progress = savedProgress,
+                )
+
+                pageProvider.clear()
+                if (_readerPreferences.value.scroll == 6) {
+                    pageProvider.setPendingJump(restoredChapterIndex, restoredPageIndex)
+                }
+
+                withContext(Dispatchers.Main) {
+                    _book.value = updatedBook
+                }
+
+                pageControllerOwnerToken = pageController.resetBook(updatedBook) { success ->
+                    if (success) {
+                        _uiState.value = BookReaderUiState.LOAD_SUCCESS
+                        _readProgression.value = (savedProgress / 100.0).coerceIn(0.0, 1.0)
+                        _enableTts.value = !pageController.currentPage()?.text.isNullOrEmpty()
+                        if (isMarkdownOrTextBook(updatedBook)) {
+                            _showProgressBar.value = true
+                        } else {
+                            loadChapterWords()
+                        }
+                    } else {
+                        Logger.e("MainReadViewModel::appendOrMergeMarkdownChapter: reload failed")
+                    }
+                }
+
+                withContext(Dispatchers.Main) {
+                    ToastUtil.show(R.string.quick_edit_saved)
+                    onComplete?.invoke(true)
+                }
+            } catch (se: SecurityException) {
+                Logger.e("MainReadViewModel::appendOrMergeMarkdownChapter permission denied: ${se.message}", se)
+                withContext(Dispatchers.Main) {
+                    ToastUtil.show(R.string.quick_edit_save_permission_denied)
+                    onComplete?.invoke(false)
+                }
+            } catch (e: Exception) {
+                Logger.e("MainReadViewModel::appendOrMergeMarkdownChapter failed: ${e.message}", e)
+                withContext(Dispatchers.Main) {
+                    ToastUtil.show(R.string.quick_edit_save_failed)
+                    onComplete?.invoke(false)
+                }
+            }
+        }
+    }
+
+    private fun guardParagraphAudioCacheAndRefreshMarkdownToc(
+        currentBook: Book,
+        fileExtension: String,
+        oldContent: String,
+        newContent: String,
+        reparsed: List<BookChapter>,
+    ): List<BookChapter> {
+        val chunkCache = TtsChunkCache(context)
+        var totalInvalidated = 0
+
+        if (fileExtension == "md") {
+            val oldSections = splitMarkdownSectionsForCache(oldContent)
+            val newSections = splitMarkdownSectionsForCache(newContent)
+            val sectionCount = maxOf(oldSections.size, newSections.size)
+            for (chIdx in 0 until sectionCount) {
+                val oldSec = oldSections.getOrNull(chIdx).orEmpty()
+                val newSec = newSections.getOrNull(chIdx).orEmpty()
+                val diff = ParagraphHashCacheGuard.diffParagraphs(
+                    oldParagraphs = ParagraphHashCacheGuard.splitMarkdownParagraphs(oldSec),
+                    newParagraphs = ParagraphHashCacheGuard.splitMarkdownParagraphs(newSec),
+                )
+                ParagraphHashCacheGuard.persistChapterHashes(
+                    cacheDir = context.cacheDir,
+                    bookId = currentBook.id,
+                    chapterIndex = chIdx,
+                    hashes = diff.newHashes,
+                )
+                if (oldSec.isNotEmpty() && oldSec != newSec) {
+                    val dirtyHashes = ParagraphHashCacheGuard.findDirtyParagraphHashes(oldSec, newSec)
+                    val dirtyOldIndices = ParagraphHashCacheGuard.findDirtyOldParagraphIndices(oldSec, newSec)
+                    if (dirtyHashes.isNotEmpty() || dirtyOldIndices.isNotEmpty()) {
+                        totalInvalidated += chunkCache.invalidateModifiedParagraphs(
+                            bookId = currentBook.id,
+                            chapterIndex = chIdx,
+                            dirtyParagraphHashes = dirtyHashes,
+                            dirtyParagraphIndices = dirtyOldIndices,
+                        )
+                    }
+                }
+            }
+        } else {
+            val diff = ParagraphHashCacheGuard.diffParagraphs(
+                oldParagraphs = ParagraphHashCacheGuard.splitMarkdownParagraphs(oldContent),
+                newParagraphs = ParagraphHashCacheGuard.splitMarkdownParagraphs(newContent),
+            )
+            ParagraphHashCacheGuard.persistChapterHashes(
+                cacheDir = context.cacheDir,
+                bookId = currentBook.id,
+                chapterIndex = 0,
+                hashes = diff.newHashes,
+            )
+            if (oldContent.isNotEmpty() && oldContent != newContent) {
+                val dirtyHashes = ParagraphHashCacheGuard.findDirtyParagraphHashes(oldContent, newContent)
+                val dirtyOldIndices = if (reparsed.size <= 1) {
+                    ParagraphHashCacheGuard.findDirtyOldParagraphIndices(oldContent, newContent)
+                } else {
+                    emptySet()
+                }
+                if (dirtyHashes.isNotEmpty() || dirtyOldIndices.isNotEmpty()) {
+                    val targetChapterIndices = if (reparsed.isEmpty()) listOf(0) else reparsed.map { it.chapterIndex }
+                    for (chIdx in targetChapterIndices) {
+                        totalInvalidated += chunkCache.invalidateModifiedParagraphs(
+                            bookId = currentBook.id,
+                            chapterIndex = chIdx,
+                            dirtyParagraphHashes = dirtyHashes,
+                            dirtyParagraphIndices = dirtyOldIndices,
+                        )
+                    }
+                }
+            }
+        }
+
+        if (totalInvalidated > 0) {
+            Logger.d("MainReadViewModel: ParagraphHashCacheGuard invalidated $totalInvalidated modified chunk(s) for book=${currentBook.id}")
+            offlineTtsRepository.notifyPoolChanged()
+        }
+
+        if (fileExtension != "md") return reparsed
+
+        val headings = runCatching { MarkdownStudioConverter.extractHeadings(newContent) }
+            .getOrDefault(emptyList())
+        if (reparsed.isNotEmpty()) {
+            val tocHeadings = headings.filter { it.level in 1..3 }
+            if (tocHeadings.size == reparsed.size) {
+                return reparsed.mapIndexed { idx, chapter ->
+                    val headingTitle = tocHeadings[idx].title.trim()
+                    if (headingTitle.isNotEmpty() && chapter.chapterName != headingTitle) {
+                        chapter.copy(chapterName = headingTitle)
+                    } else {
+                        chapter
+                    }
+                }
+            }
+            return reparsed
+        }
+
+        val fallbackHeadings = headings.filter { it.level in 1..3 }.ifEmpty { headings }
+        if (fallbackHeadings.isEmpty()) return reparsed
+        return fallbackHeadings.mapIndexed { index, heading ->
+            BookChapter(
+                id = 0,
+                chapterId = "md_$index",
+                bookId = currentBook.id,
+                chapterIndex = index,
+                chapterName = heading.title,
+                chaptersSize = fallbackHeadings.size,
+            )
+        }
+    }
+
+    /**
+     * Splits Markdown content into chapter sections aligned with `HtmlTextParser.splitMarkdownChapters`
+     * (`#`..`###` outside fenced code blocks) so paragraph-hash cache invalidation stays scoped to
+     * each chapter index.
+     */
+    private fun splitMarkdownSectionsForCache(content: String): List<String> {
+        if (content.isBlank()) return emptyList()
+        val headingRegex = Regex("""^\s{0,3}#{1,3}\s+(.+?)\s*#*$""")
+        val fenceRegex = Regex("""^\s{0,3}(`{3,}|~{3,})(.*)$""")
+        val sections = mutableListOf<String>()
+        val currentLines = mutableListOf<String>()
+        var hasHeading = false
+        var fenceChar: Char? = null
+        var fenceLength = 0
+
+        for (line in content.replace("\r\n", "\n").replace('\r', '\n').split('\n')) {
+            val fenceMatch = fenceRegex.matchEntire(line)
+            if (fenceChar == null) {
+                if (fenceMatch != null) {
+                    val marker = fenceMatch.groupValues[1]
+                    val info = fenceMatch.groupValues[2]
+                    if (marker[0] != '`' || !info.contains('`')) {
+                        fenceChar = marker[0]
+                        fenceLength = marker.length
+                    }
+                }
+            } else {
+                if (fenceMatch != null) {
+                    val marker = fenceMatch.groupValues[1]
+                    val trailing = fenceMatch.groupValues[2]
+                    if (marker[0] == fenceChar && marker.length >= fenceLength && trailing.isBlank()) {
+                        fenceChar = null
+                        fenceLength = 0
+                    }
+                }
+                currentLines.add(line)
+                continue
+            }
+
+            if (headingRegex.matches(line)) {
+                if (hasHeading || currentLines.any { it.isNotBlank() }) {
+                    sections.add(currentLines.joinToString("\n"))
+                }
+                currentLines.clear()
+                hasHeading = true
+            }
+            currentLines.add(line)
+        }
+
+        if (hasHeading || currentLines.any { it.isNotBlank() } || sections.isEmpty()) {
+            sections.add(currentLines.joinToString("\n"))
+        }
+        return sections
     }
 
     private fun resolveBookUri(filePath: String): Uri {

@@ -1,0 +1,1161 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+<title>Markdown Studio</title>
+<style>
+  :root {
+    --studio-bg: #FFFFFF;
+    --studio-on-bg: #1C1B1F;
+    --studio-surface: #F7F2FA;
+    --studio-surface-high: #ECE6F0;
+    --studio-primary: #6750A4;
+    --studio-on-primary: #FFFFFF;
+    --studio-outline: #CAC4D0;
+    --studio-error: #B3261E;
+    --studio-font-size: 16px;
+    --studio-font-family: "Noto Sans Gujarati", "Noto Serif Devanagari", "Noto Sans", system-ui, -apple-system, sans-serif;
+    --studio-border-color: rgba(28, 27, 31, 0.24);
+    --studio-border-strong: rgba(28, 27, 31, 0.78);
+    --studio-cell-active-bg: rgba(103, 80, 164, 0.12);
+    --studio-table-header-bg: rgba(103, 80, 164, 0.09);
+    --studio-subheading-bg: rgba(103, 80, 164, 0.05);
+    --studio-total-bg: rgba(103, 80, 164, 0.07);
+    --studio-callout-bg: rgba(103, 80, 164, 0.08);
+    --studio-muted: rgba(28, 27, 31, 0.62);
+  }
+
+  * {
+    box-sizing: border-box;
+    -webkit-tap-highlight-color: transparent;
+  }
+
+  html, body {
+    margin: 0;
+    padding: 0;
+    width: 100%;
+    min-height: 100%;
+    background-color: var(--studio-bg);
+    color: var(--studio-on-bg);
+    font-family: var(--studio-font-family);
+    font-size: var(--studio-font-size);
+    line-height: 1.65;
+    overflow-x: hidden;
+    -webkit-font-smoothing: antialiased;
+  }
+
+  #editor {
+    width: 100%;
+    min-height: 100vh;
+    padding: 20px 18px 160px 18px;
+    outline: none;
+    word-wrap: break-word;
+    overflow-wrap: anywhere;
+    caret-color: var(--studio-primary);
+    background-color: var(--studio-bg);
+    color: var(--studio-on-bg);
+    font-family: var(--studio-font-family);
+    font-size: var(--studio-font-size);
+  }
+
+  #editor:empty::before {
+    content: attr(data-placeholder);
+    color: var(--studio-muted);
+    pointer-events: none;
+    display: block;
+  }
+
+  #editor h1 {
+    font-size: 1.65em;
+    line-height: 1.28;
+    font-weight: 700;
+    margin: 0.9em 0 0.45em 0;
+    letter-spacing: -0.01em;
+    color: var(--studio-on-bg);
+  }
+
+  #editor h2 {
+    font-size: 1.35em;
+    line-height: 1.32;
+    font-weight: 700;
+    margin: 0.85em 0 0.4em 0;
+    color: var(--studio-on-bg);
+  }
+
+  #editor h3 {
+    font-size: 1.15em;
+    line-height: 1.38;
+    font-weight: 600;
+    margin: 0.75em 0 0.35em 0;
+    color: var(--studio-on-bg);
+  }
+
+  #editor h4, #editor h5, #editor h6 {
+    font-size: 1.02em;
+    line-height: 1.4;
+    font-weight: 600;
+    margin: 0.65em 0 0.3em 0;
+  }
+
+  #editor > h1:first-child,
+  #editor > h2:first-child,
+  #editor > h3:first-child,
+  #editor > p:first-child {
+    margin-top: 0;
+  }
+
+  #editor p {
+    margin: 0 0 0.75em 0;
+  }
+
+  #editor ul, #editor ol {
+    margin: 0.4em 0 0.8em 0;
+    padding-left: 1.5em;
+  }
+
+  #editor li {
+    margin: 0.25em 0;
+  }
+
+  #editor blockquote,
+  #editor .studio-callout,
+  #editor .author-note,
+  #editor .formula-box {
+    margin: 0.9em 0;
+    padding: 12px 14px;
+    border-left: 4px solid var(--studio-primary);
+    background-color: var(--studio-callout-bg);
+    border-radius: 0 12px 12px 0;
+  }
+
+  #editor .author-note {
+    font-style: italic;
+    border-left-color: var(--studio-outline);
+    color: var(--studio-muted);
+  }
+
+  #editor .formula-box {
+    background-color: var(--studio-callout-bg);
+    border: 1px solid var(--studio-outline);
+    border-left: 4px solid var(--studio-primary);
+    border-radius: 10px;
+  }
+
+  #editor hr,
+  #editor hr.scene-break {
+    border: 0;
+    border-top: 1.5px solid var(--studio-outline);
+    margin: 1.4em auto;
+    width: 68%;
+  }
+
+  #editor code {
+    font-family: ui-monospace, "Noto Sans Mono", monospace;
+    font-size: 0.9em;
+    padding: 1px 5px;
+    border-radius: 5px;
+    background-color: var(--studio-surface-high);
+  }
+
+  #editor pre {
+    font-family: ui-monospace, "Noto Sans Mono", monospace;
+    font-size: 0.88em;
+    padding: 12px 14px;
+    border-radius: 10px;
+    background-color: var(--studio-surface-high);
+    overflow-x: auto;
+    white-space: pre-wrap;
+    margin: 0.8em 0;
+  }
+
+  /* Tables — general & B.Com accounting styles */
+  #editor .table-scroll {
+    width: 100%;
+    overflow-x: auto;
+    margin: 0.9em 0;
+  }
+
+  #editor table {
+    width: 100%;
+    border-collapse: collapse;
+    margin: 0.9em 0;
+    font-size: 0.9em;
+    line-height: 1.45;
+    border: 1.5px solid var(--studio-border-strong);
+    background-color: transparent;
+    table-layout: auto;
+    border-radius: 4px;
+  }
+
+  #editor table.studio-active-table {
+    box-shadow: 0 0 0 2px var(--studio-primary);
+  }
+
+  #editor th,
+  #editor td {
+    border: 1px solid var(--studio-border-color);
+    padding: 8px 9px;
+    vertical-align: top;
+    text-align: left;
+    min-width: 44px;
+    word-break: break-word;
+    overflow-wrap: break-word;
+    transition: background-color 120ms ease;
+  }
+
+  #editor thead th,
+  #editor th {
+    font-weight: 700;
+    background-color: var(--studio-table-header-bg);
+    color: var(--studio-on-bg);
+    border-bottom: 1.5px solid var(--studio-border-strong);
+  }
+
+  #editor td.studio-active-cell,
+  #editor th.studio-active-cell {
+    background-color: var(--studio-cell-active-bg);
+    outline: 2px solid var(--studio-primary);
+    outline-offset: -2px;
+  }
+
+  #editor .num,
+  #editor .amt,
+  #editor td[style*="text-align: right"],
+  #editor td[style*="text-align:right"],
+  #editor th[style*="text-align: right"],
+  #editor th[style*="text-align:right"] {
+    text-align: right;
+    font-variant-numeric: tabular-nums;
+    white-space: nowrap;
+  }
+
+  #editor .center-divider {
+    border-right: 3px double var(--studio-border-strong) !important;
+  }
+
+  #editor tr.subheading-row td,
+  #editor tr.subheading-row th {
+    background-color: var(--studio-subheading-bg);
+    font-weight: 700;
+    font-size: 0.94em;
+  }
+
+  #editor tr.total-row td,
+  #editor tr.total-row th,
+  #editor .total-row {
+    font-weight: 700;
+    background-color: var(--studio-total-bg);
+    border-top: 1.5px solid var(--studio-border-strong) !important;
+    border-bottom: 3px double var(--studio-border-strong) !important;
+  }
+
+  #editor .double-underline {
+    border-bottom: 3px double var(--studio-border-strong) !important;
+  }
+
+  #editor tr.narration-row td {
+    font-style: italic;
+    color: var(--studio-muted);
+    font-size: 0.88em;
+    background-color: transparent;
+  }
+
+  #editor .table-caption {
+    text-align: center;
+    font-weight: 700;
+    margin: 0.9em 0 0.2em 0;
+    font-size: 0.98em;
+  }
+
+  #editor .table-subcaption {
+    text-align: center;
+    font-size: 0.86em;
+    color: var(--studio-muted);
+    margin: 0 0 0.35em 0;
+  }
+</style>
+</head>
+<body>
+<div id="editor" contenteditable="true" spellcheck="true" autocorrect="on" autocapitalize="sentences" data-placeholder="Start writing, or tap + to insert a B.Com table or template…"></div>
+
+<script>
+(function () {
+  'use strict';
+
+  var editor = document.getElementById('editor');
+  var MAX_HISTORY = 80;
+  var historyStack = [''];
+  var historyIndex = 0;
+  var isApplyingHistory = false;
+  var contentDebounceTimer = null;
+  var snapshotDebounceTimer = null;
+  var cursorDebounceTimer = null;
+  var lastActiveCell = null;
+  var lastActiveTable = null;
+  var lastContextJson = '';
+  var lastIsDark = false;
+  var lastIsAmoled = false;
+
+  var ALLOWED_TAGS = {
+    'h1': 1, 'h2': 1, 'h3': 1, 'h4': 1, 'h5': 1, 'h6': 1,
+    'p': 1, 'br': 1, 'div': 1, 'span': 1,
+    'strong': 1, 'b': 1, 'em': 1, 'i': 1, 'u': 1, 's': 1, 'del': 1, 'ins': 1,
+    'sub': 1, 'sup': 1, 'code': 1, 'pre': 1, 'blockquote': 1,
+    'ul': 1, 'ol': 1, 'li': 1, 'hr': 1,
+    'table': 1, 'thead': 1, 'tbody': 1, 'tfoot': 1,
+    'tr': 1, 'th': 1, 'td': 1, 'caption': 1, 'colgroup': 1, 'col': 1,
+    'a': 1
+  };
+
+  var STRIP_CONTENT_TAGS = {
+    'script': 1, 'style': 1, 'iframe': 1, 'object': 1, 'embed': 1,
+    'link': 1, 'meta': 1, 'base': 1, 'form': 1, 'svg': 1, 'math': 1,
+    'audio': 1, 'video': 1, 'source': 1, 'noscript': 1, 'template': 1,
+    'img': 1, 'canvas': 1, 'input': 1, 'button': 1, 'select': 1, 'textarea': 1
+  };
+
+  var ALLOWED_ATTRS = {
+    'class': 1, 'colspan': 1, 'rowspan': 1, 'align': 1, 'scope': 1,
+    'style': 1, 'href': 1, 'valign': 1, 'width': 1
+  };
+
+  var SAFE_STYLE_PROPS = {
+    'text-align': 1, 'vertical-align': 1, 'font-weight': 1, 'font-style': 1,
+    'text-decoration': 1, 'border': 1, 'border-top': 1, 'border-bottom': 1,
+    'border-left': 1, 'border-right': 1, 'border-collapse': 1,
+    'width': 1, 'min-width': 1, 'padding': 1, 'white-space': 1,
+    'font-variant-numeric': 1, 'background-color': 1, 'color': 1
+  };
+
+  function bridgeCall(method, arg) {
+    try {
+      var bridge = window.StudioJsBridge;
+      if (bridge && typeof bridge[method] === 'function') {
+        if (arguments.length >= 2) {
+          bridge[method](arg);
+        } else {
+          bridge[method]();
+        }
+      }
+    } catch (err) {
+      // Ignore bridge errors when previewed outside Android WebView.
+    }
+  }
+
+  function hexToRgba(hex, alpha) {
+    if (!hex || typeof hex !== 'string') return 'rgba(103,80,164,' + alpha + ')';
+    var clean = hex.trim().replace(/^#/, '');
+    if (clean.length === 3) {
+      clean = clean[0] + clean[0] + clean[1] + clean[1] + clean[2] + clean[2];
+    }
+    if (clean.length === 8) {
+      clean = clean.slice(2);
+    }
+    if (!/^[0-9a-fA-F]{6}$/.test(clean)) {
+      return 'rgba(103,80,164,' + alpha + ')';
+    }
+    var r = parseInt(clean.slice(0, 2), 16);
+    var g = parseInt(clean.slice(2, 4), 16);
+    var b = parseInt(clean.slice(4, 6), 16);
+    return 'rgba(' + r + ',' + g + ',' + b + ',' + alpha + ')';
+  }
+
+  function sanitizeStyle(rawStyle) {
+    if (!rawStyle || typeof rawStyle !== 'string') return '';
+    var parts = rawStyle.split(';');
+    var kept = [];
+    for (var i = 0; i < parts.length; i++) {
+      var decl = parts[i].trim();
+      if (!decl) continue;
+      var colon = decl.indexOf(':');
+      if (colon <= 0) continue;
+      var prop = decl.slice(0, colon).trim().toLowerCase();
+      var val = decl.slice(colon + 1).trim();
+      if (!SAFE_STYLE_PROPS[prop]) continue;
+      if (prop.indexOf('mso-') === 0) continue;
+      var lowerVal = val.toLowerCase();
+      if (
+        lowerVal.indexOf('url(') !== -1 ||
+        lowerVal.indexOf('expression(') !== -1 ||
+        lowerVal.indexOf('javascript:') !== -1 ||
+        lowerVal.indexOf('behavior:') !== -1
+      ) {
+        continue;
+      }
+      kept.push(prop + ': ' + val);
+    }
+    return kept.join('; ');
+  }
+
+  function sanitizeClass(rawClass) {
+    if (!rawClass || typeof rawClass !== 'string') return '';
+    var tokens = rawClass.split(/\s+/);
+    var out = [];
+    for (var i = 0; i < tokens.length; i++) {
+      var t = tokens[i].trim();
+      if (!t) continue;
+      if (t === 'studio-active-cell' || t === 'studio-active-table') continue;
+      if (/^Mso/i.test(t) || /^Word/i.test(t)) continue;
+      if (/^[a-zA-Z0-9_-]+$/.test(t)) {
+        out.push(t);
+      }
+    }
+    return out.join(' ');
+  }
+
+  function sanitizeNode(node, doc) {
+    if (node.nodeType === 3) {
+      return doc.createTextNode(node.nodeValue || '');
+    }
+    if (node.nodeType !== 1) {
+      return null;
+    }
+    var tag = node.tagName.toLowerCase();
+    // Strip namespaced MS Office tags like o:p while preserving text children.
+    if (tag.indexOf(':') !== -1) {
+      var nsFrag = doc.createDocumentFragment();
+      for (var c = 0; c < node.childNodes.length; c++) {
+        var nsChild = sanitizeNode(node.childNodes[c], doc);
+        if (nsChild) nsFrag.appendChild(nsChild);
+      }
+      return nsFrag;
+    }
+    if (STRIP_CONTENT_TAGS[tag]) {
+      return null;
+    }
+    if (!ALLOWED_TAGS[tag]) {
+      var frag = doc.createDocumentFragment();
+      for (var i = 0; i < node.childNodes.length; i++) {
+        var child = sanitizeNode(node.childNodes[i], doc);
+        if (child) frag.appendChild(child);
+      }
+      return frag;
+    }
+    var el = doc.createElement(tag);
+    var attrs = node.attributes;
+    for (var j = 0; j < attrs.length; j++) {
+      var attrName = attrs[j].name.toLowerCase();
+      var attrVal = attrs[j].value;
+      if (attrName.indexOf('on') === 0) continue;
+      if (attrName === 'srcdoc') continue;
+      if (attrName.indexOf('data-') === 0) {
+        if (/^data-[a-z0-9_-]+$/.test(attrName)) {
+          el.setAttribute(attrName, attrVal);
+        }
+        continue;
+      }
+      if (!ALLOWED_ATTRS[attrName]) continue;
+      if (attrName === 'style') {
+        var cleanStyle = sanitizeStyle(attrVal);
+        if (cleanStyle) el.setAttribute('style', cleanStyle);
+      } else if (attrName === 'class') {
+        var cleanCls = sanitizeClass(attrVal);
+        if (cleanCls) el.setAttribute('class', cleanCls);
+      } else if (attrName === 'href') {
+        var trimmed = (attrVal || '').trim();
+        if (trimmed.indexOf('#') === 0) {
+          el.setAttribute('href', trimmed);
+        }
+      } else if (attrName === 'colspan' || attrName === 'rowspan') {
+        var num = parseInt(attrVal, 10);
+        if (!isNaN(num) && num >= 1 && num <= 20) {
+          el.setAttribute(attrName, String(num));
+        }
+      } else if (attrName === 'align') {
+        var al = attrVal.toLowerCase();
+        if (al === 'left' || al === 'center' || al === 'right' || al === 'justify') {
+          el.setAttribute('align', al);
+        }
+      } else {
+        el.setAttribute(attrName, attrVal);
+      }
+    }
+    for (var k = 0; k < node.childNodes.length; k++) {
+      var cleanChild = sanitizeNode(node.childNodes[k], doc);
+      if (cleanChild) el.appendChild(cleanChild);
+    }
+    return el;
+  }
+
+  function sanitizeHtml(rawHtml) {
+    if (!rawHtml || typeof rawHtml !== 'string') return '';
+    try {
+      var parser = new DOMParser();
+      var parsed = parser.parseFromString(rawHtml, 'text/html');
+      var temp = document.createElement('div');
+      var body = parsed.body;
+      if (!body) return '';
+      for (var i = 0; i < body.childNodes.length; i++) {
+        var clean = sanitizeNode(body.childNodes[i], document);
+        if (clean) temp.appendChild(clean);
+      }
+      return temp.innerHTML;
+    } catch (e) {
+      return '';
+    }
+  }
+
+  function getCleanEditorHtml() {
+    var clone = editor.cloneNode(true);
+    var activeCells = clone.querySelectorAll('.studio-active-cell');
+    for (var i = 0; i < activeCells.length; i++) {
+      activeCells[i].classList.remove('studio-active-cell');
+      if (!activeCells[i].getAttribute('class')) activeCells[i].removeAttribute('class');
+    }
+    var activeTables = clone.querySelectorAll('.studio-active-table');
+    for (var j = 0; j < activeTables.length; j++) {
+      activeTables[j].classList.remove('studio-active-table');
+      if (!activeTables[j].getAttribute('class')) activeTables[j].removeAttribute('class');
+    }
+    return clone.innerHTML;
+  }
+
+  function resetHistory(initialHtml) {
+    historyStack = [initialHtml];
+    historyIndex = 0;
+  }
+
+  function pushHistory(html) {
+    if (isApplyingHistory) return;
+    if (historyIndex < historyStack.length - 1) {
+      historyStack = historyStack.slice(0, historyIndex + 1);
+    }
+    if (historyStack[historyIndex] === html) return;
+    historyStack.push(html);
+    if (historyStack.length > MAX_HISTORY) {
+      historyStack.shift();
+    } else {
+      historyIndex++;
+    }
+  }
+
+  function scheduleSnapshot() {
+    if (snapshotDebounceTimer) clearTimeout(snapshotDebounceTimer);
+    snapshotDebounceTimer = setTimeout(function () {
+      pushHistory(getCleanEditorHtml());
+      emitCursorContext();
+    }, 300);
+  }
+
+  function emitContentChanged(immediate) {
+    if (contentDebounceTimer) {
+      clearTimeout(contentDebounceTimer);
+      contentDebounceTimer = null;
+    }
+    var send = function () {
+      bridgeCall('onContentChanged', getCleanEditorHtml());
+    };
+    if (immediate) {
+      send();
+    } else {
+      contentDebounceTimer = setTimeout(send, 150);
+    }
+  }
+
+  function closestTag(node, tagNames) {
+    var cur = node;
+    while (cur && cur !== editor) {
+      if (cur.nodeType === 1) {
+        var name = cur.tagName.toLowerCase();
+        if (tagNames.indexOf(name) !== -1) return cur;
+      }
+      cur = cur.parentNode;
+    }
+    return null;
+  }
+
+  function getSelectionNode() {
+    var sel = window.getSelection();
+    if (!sel || sel.rangeCount === 0) return null;
+    var node = sel.anchorNode;
+    if (!node || !editor.contains(node)) return null;
+    return node;
+  }
+
+  function getActiveCell() {
+    var node = getSelectionNode();
+    if (!node) return null;
+    return closestTag(node, ['td', 'th']);
+  }
+
+  function getActiveBlock() {
+    var node = getSelectionNode();
+    if (!node) return null;
+    return closestTag(node, ['td', 'th', 'h1', 'h2', 'h3', 'h4', 'h5', 'h6', 'p', 'li', 'blockquote', 'div']);
+  }
+
+  function updateTableHighlights() {
+    var cell = getActiveCell();
+    var table = cell ? closestTag(cell, ['table']) : null;
+    if (lastActiveCell && lastActiveCell !== cell) {
+      lastActiveCell.classList.remove('studio-active-cell');
+    }
+    if (lastActiveTable && lastActiveTable !== table) {
+      lastActiveTable.classList.remove('studio-active-table');
+    }
+    if (cell) cell.classList.add('studio-active-cell');
+    if (table) table.classList.add('studio-active-table');
+    lastActiveCell = cell;
+    lastActiveTable = table;
+  }
+
+  function getHeadingLevel() {
+    var node = getSelectionNode();
+    if (!node) return 0;
+    var h = closestTag(node, ['h1', 'h2', 'h3', 'h4', 'h5', 'h6']);
+    if (!h) return 0;
+    return parseInt(h.tagName.charAt(1), 10) || 0;
+  }
+
+  function getBlockAlignment() {
+    var block = getActiveBlock();
+    if (!block) return 'left';
+    var inlineAlign = (block.style && block.style.textAlign) || block.getAttribute('align') || '';
+    if (inlineAlign) {
+      var low = inlineAlign.toLowerCase();
+      if (low === 'center' || low === 'right' || low === 'left') return low;
+    }
+    try {
+      var comp = window.getComputedStyle(block).textAlign;
+      if (comp === 'center' || comp === 'right' || comp === 'end') {
+        return comp === 'end' ? 'right' : comp;
+      }
+    } catch (e) {}
+    return 'left';
+  }
+
+  function queryCmdStateSafe(cmd) {
+    try {
+      return !!document.queryCommandState(cmd);
+    } catch (e) {
+      return false;
+    }
+  }
+
+  function emitCursorContext() {
+    updateTableHighlights();
+    var cell = lastActiveCell;
+    var ctx = {
+      inTable: !!cell,
+      canUndo: historyIndex > 0,
+      canRedo: historyIndex < historyStack.length - 1,
+      isBold: queryCmdStateSafe('bold'),
+      isItalic: queryCmdStateSafe('italic'),
+      heading: getHeadingLevel(),
+      align: getBlockAlignment()
+    };
+    var json = JSON.stringify(ctx);
+    if (json !== lastContextJson) {
+      lastContextJson = json;
+      bridgeCall('onCursorContextChanged', json);
+    }
+  }
+
+  function scheduleCursorContext() {
+    if (cursorDebounceTimer) clearTimeout(cursorDebounceTimer);
+    cursorDebounceTimer = setTimeout(emitCursorContext, 40);
+  }
+
+  function scrollCursorIntoView() {
+    try {
+      var sel = window.getSelection();
+      if (!sel || sel.rangeCount === 0) return;
+      var range = sel.getRangeAt(0);
+      if (!editor.contains(range.startContainer)) return;
+      var targetEl = range.startContainer.nodeType === 1
+        ? range.startContainer
+        : range.startContainer.parentElement;
+      if (!targetEl) return;
+      var rects = range.getClientRects();
+      var rect = (rects && rects.length > 0) ? rects[0] : targetEl.getBoundingClientRect();
+      var vh = window.innerHeight || document.documentElement.clientHeight;
+      var bottomLimit = vh - 24;
+      var topLimit = 16;
+      if (rect && (rect.bottom > bottomLimit || rect.top < topLimit)) {
+        targetEl.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+      }
+    } catch (e) {}
+  }
+
+  function placeCaretAtStart(el) {
+    if (!el) return;
+    try {
+      var range = document.createRange();
+      range.selectNodeContents(el);
+      range.collapse(true);
+      var sel = window.getSelection();
+      sel.removeAllRanges();
+      sel.addRange(range);
+      scrollCursorIntoView();
+    } catch (e) {}
+  }
+
+  function placeCaretAtEnd(el) {
+    if (!el) return;
+    try {
+      var range = document.createRange();
+      range.selectNodeContents(el);
+      range.collapse(false);
+      var sel = window.getSelection();
+      sel.removeAllRanges();
+      sel.addRange(range);
+      scrollCursorIntoView();
+    } catch (e) {}
+  }
+
+  function insertFragmentAtCursor(cleanHtml) {
+    editor.focus();
+    var wrapper = document.createElement('div');
+    wrapper.innerHTML = cleanHtml;
+    var hasBlock = !!wrapper.querySelector('table, h1, h2, h3, h4, h5, h6, p, blockquote, ul, ol, hr, div');
+    var sel = window.getSelection();
+
+    if (hasBlock && sel && sel.rangeCount > 0 && editor.contains(sel.anchorNode)) {
+      var activeTable = closestTag(sel.anchorNode, ['table']);
+      if (activeTable && activeTable.parentNode) {
+        var fragAfter = document.createDocumentFragment();
+        while (wrapper.firstChild) fragAfter.appendChild(wrapper.firstChild);
+        var spacer = document.createElement('p');
+        spacer.innerHTML = '<br>';
+        activeTable.parentNode.insertBefore(fragAfter, activeTable.nextSibling);
+        activeTable.parentNode.insertBefore(spacer, activeTable.nextSibling);
+        placeCaretAtStart(spacer);
+        return;
+      }
+    }
+
+    if (sel && sel.rangeCount > 0 && editor.contains(sel.anchorNode)) {
+      var range = sel.getRangeAt(0);
+      range.deleteContents();
+      var frag = document.createDocumentFragment();
+      var lastNode = null;
+      while (wrapper.firstChild) {
+        lastNode = wrapper.firstChild;
+        frag.appendChild(lastNode);
+      }
+      if (hasBlock) {
+        var afterP = document.createElement('p');
+        afterP.innerHTML = '<br>';
+        frag.appendChild(afterP);
+        lastNode = afterP;
+      }
+      range.insertNode(frag);
+      if (lastNode) {
+        var newRange = document.createRange();
+        newRange.setStartAfter(lastNode);
+        newRange.collapse(true);
+        sel.removeAllRanges();
+        sel.addRange(newRange);
+      }
+    } else {
+      var endFrag = document.createDocumentFragment();
+      while (wrapper.firstChild) endFrag.appendChild(wrapper.firstChild);
+      editor.appendChild(endFrag);
+      if (hasBlock) {
+        var trailingP = document.createElement('p');
+        trailingP.innerHTML = '<br>';
+        editor.appendChild(trailingP);
+        placeCaretAtStart(trailingP);
+      } else {
+        placeCaretAtEnd(editor);
+      }
+    }
+    scrollCursorIntoView();
+  }
+
+  function getRowTotalCols(row) {
+    var total = 0;
+    for (var i = 0; i < row.cells.length; i++) {
+      total += parseInt(row.cells[i].getAttribute('colspan') || '1', 10) || 1;
+    }
+    return total;
+  }
+
+  function getCellColumnStart(cell) {
+    var row = cell.parentNode;
+    var col = 0;
+    for (var i = 0; i < row.cells.length; i++) {
+      if (row.cells[i] === cell) return col;
+      col += parseInt(row.cells[i].getAttribute('colspan') || '1', 10) || 1;
+    }
+    return col;
+  }
+
+  function applyThemeObject(theme) {
+    if (!theme || typeof theme !== 'object') return;
+    var root = document.documentElement.style;
+    var isDark = !!theme.isDark;
+    var isAmoled = !!theme.isAmoled;
+    lastIsDark = isDark;
+    lastIsAmoled = isAmoled;
+
+    var bg = isAmoled ? '#000000' : (theme.background || (isDark ? '#141218' : '#FFFFFF'));
+    var onBg = theme.onBackground || (isDark ? '#E6E1E5' : '#1C1B1F');
+    var surface = isAmoled ? '#0B0B0E' : (theme.surface || bg);
+    var surfaceHigh = isAmoled ? '#16161B' : (theme.surfaceContainerHigh || (isDark ? '#2B2930' : '#ECE6F0'));
+    var primary = theme.primary || (isDark ? '#D0BCFF' : '#6750A4');
+    var onPrimary = theme.onPrimary || (isDark ? '#381E72' : '#FFFFFF');
+    var outline = theme.outlineVariant || (isDark ? '#49454F' : '#CAC4D0');
+    var error = theme.error || (isDark ? '#F2B8B5' : '#B3261E');
+
+    root.setProperty('--studio-bg', bg);
+    root.setProperty('--studio-on-bg', onBg);
+    root.setProperty('--studio-surface', surface);
+    root.setProperty('--studio-surface-high', surfaceHigh);
+    root.setProperty('--studio-primary', primary);
+    root.setProperty('--studio-on-primary', onPrimary);
+    root.setProperty('--studio-outline', outline);
+    root.setProperty('--studio-error', error);
+
+    root.setProperty('--studio-border-color', isDark ? 'rgba(255,255,255,0.22)' : 'rgba(28,27,31,0.24)');
+    root.setProperty('--studio-border-strong', isDark ? 'rgba(255,255,255,0.72)' : 'rgba(28,27,31,0.78)');
+    root.setProperty('--studio-muted', hexToRgba(onBg, isDark ? 0.68 : 0.62));
+    root.setProperty('--studio-cell-active-bg', hexToRgba(primary, isDark ? 0.20 : 0.12));
+    root.setProperty('--studio-table-header-bg', hexToRgba(primary, isDark ? 0.16 : 0.09));
+    root.setProperty('--studio-subheading-bg', hexToRgba(primary, isDark ? 0.10 : 0.05));
+    root.setProperty('--studio-total-bg', hexToRgba(primary, isDark ? 0.14 : 0.07));
+    root.setProperty('--studio-callout-bg', hexToRgba(primary, isDark ? 0.12 : 0.08));
+
+    if (theme.fontSizeSp && !isNaN(Number(theme.fontSizeSp))) {
+      var clamped = Math.max(11, Math.min(32, Number(theme.fontSizeSp)));
+      root.setProperty('--studio-font-size', clamped + 'px');
+    }
+
+    var fallbackFonts = '"Noto Sans Gujarati", "Noto Serif Devanagari", "Noto Sans", system-ui, -apple-system, sans-serif';
+    if (theme.fontFamily && typeof theme.fontFamily === 'string' && theme.fontFamily.trim()) {
+      var fam = theme.fontFamily.trim().replace(/['"]/g, '');
+      root.setProperty('--studio-font-family', '"' + fam + '", ' + fallbackFonts);
+    } else {
+      root.setProperty('--studio-font-family', fallbackFonts);
+    }
+  }
+
+  window.StudioEditor = {
+    loadHtml: function (html) {
+      var clean = sanitizeHtml(html || '');
+      isApplyingHistory = true;
+      editor.innerHTML = clean;
+      isApplyingHistory = false;
+      lastActiveCell = null;
+      lastActiveTable = null;
+      resetHistory(getCleanEditorHtml());
+      lastContextJson = '';
+      emitCursorContext();
+    },
+
+    insertHtml: function (html) {
+      var clean = sanitizeHtml(html || '');
+      if (!clean) return;
+      pushHistory(getCleanEditorHtml());
+      insertFragmentAtCursor(clean);
+      pushHistory(getCleanEditorHtml());
+      emitCursorContext();
+      emitContentChanged(true);
+    },
+
+    setTheme: function (themeJsonOrObj) {
+      var obj = themeJsonOrObj;
+      if (typeof themeJsonOrObj === 'string') {
+        try {
+          obj = JSON.parse(themeJsonOrObj);
+        } catch (e) {
+          return;
+        }
+      }
+      applyThemeObject(obj);
+    },
+
+    execCommand: function (cmd, value) {
+      if (!cmd) return;
+      editor.focus();
+      pushHistory(getCleanEditorHtml());
+      try {
+        document.execCommand(cmd, false, value !== undefined ? value : null);
+      } catch (e) {}
+      pushHistory(getCleanEditorHtml());
+      scrollCursorIntoView();
+      emitCursorContext();
+      emitContentChanged(true);
+    },
+
+    setHeading: function (level) {
+      var lvl = parseInt(level, 10);
+      if (isNaN(lvl) || lvl < 0 || lvl > 6) lvl = 0;
+      editor.focus();
+      pushHistory(getCleanEditorHtml());
+      var tag = lvl === 0 ? 'P' : ('H' + lvl);
+      try {
+        document.execCommand('formatBlock', false, '<' + tag + '>');
+      } catch (e) {
+        try {
+          document.execCommand('formatBlock', false, tag);
+        } catch (e2) {}
+      }
+      pushHistory(getCleanEditorHtml());
+      scrollCursorIntoView();
+      emitCursorContext();
+      emitContentChanged(true);
+    },
+
+    align: function (alignment) {
+      var al = (alignment || 'left').toLowerCase();
+      if (al !== 'left' && al !== 'center' && al !== 'right') al = 'left';
+      editor.focus();
+      pushHistory(getCleanEditorHtml());
+      var cell = getActiveCell();
+      if (cell) {
+        cell.style.textAlign = al;
+      } else {
+        var block = getActiveBlock();
+        if (block && block !== editor) {
+          block.style.textAlign = al;
+        } else {
+          var cmd = al === 'center' ? 'justifyCenter' : (al === 'right' ? 'justifyRight' : 'justifyLeft');
+          try {
+            document.execCommand(cmd, false, null);
+          } catch (e) {}
+        }
+      }
+      pushHistory(getCleanEditorHtml());
+      emitCursorContext();
+      emitContentChanged(true);
+    },
+
+    tableAction: function (action) {
+      editor.focus();
+      if (action === 'insertTable') {
+        var tpl = '<table class="studio-table"><thead><tr><th>Column 1</th><th>Column 2</th><th>Column 3</th></tr></thead><tbody><tr><td></td><td></td><td></td></tr><tr><td></td><td></td><td></td></tr></tbody></table>';
+        window.StudioEditor.insertHtml(tpl);
+        return;
+      }
+
+      var cell = getActiveCell() || lastActiveCell;
+      if (!cell || !editor.contains(cell)) return;
+      var table = closestTag(cell, ['table']);
+      var row = closestTag(cell, ['tr']);
+      if (!table || !row) return;
+
+      pushHistory(getCleanEditorHtml());
+
+      if (action === 'addRow') {
+        var newRow = document.createElement('tr');
+        for (var i = 0; i < row.cells.length; i++) {
+          var refCell = row.cells[i];
+          var newCell = document.createElement('td');
+          var cls = sanitizeClass(refCell.getAttribute('class') || '');
+          if (cls) newCell.setAttribute('class', cls);
+          var cs = refCell.getAttribute('colspan');
+          if (cs) newCell.setAttribute('colspan', cs);
+          if (refCell.style && refCell.style.textAlign) {
+            newCell.style.textAlign = refCell.style.textAlign;
+          }
+          newCell.innerHTML = '';
+          newRow.appendChild(newCell);
+        }
+        var targetParent = row.parentNode;
+        if (targetParent && targetParent.tagName.toLowerCase() === 'thead') {
+          var tbody = table.querySelector('tbody');
+          if (!tbody) {
+            tbody = document.createElement('tbody');
+            table.appendChild(tbody);
+          }
+          tbody.insertBefore(newRow, tbody.firstChild);
+        } else if (targetParent) {
+          targetParent.insertBefore(newRow, row.nextSibling);
+        }
+        if (newRow.cells.length > 0) placeCaretAtStart(newRow.cells[0]);
+      } else if (action === 'deleteRow') {
+        var allRows = table.rows;
+        if (allRows.length <= 1) {
+          table.parentNode.removeChild(table);
+          lastActiveCell = null;
+          lastActiveTable = null;
+        } else {
+          var focusRow = row.nextElementSibling || row.previousElementSibling;
+          row.parentNode.removeChild(row);
+          if (!focusRow && table.rows.length > 0) focusRow = table.rows[table.rows.length - 1];
+          if (focusRow && focusRow.cells.length > 0) {
+            placeCaretAtStart(focusRow.cells[0]);
+          } else {
+            lastActiveCell = null;
+            lastActiveTable = null;
+          }
+        }
+      } else if (action === 'addCol') {
+        var colIdx = getCellColumnStart(cell);
+        var rows = table.rows;
+        for (var r = 0; r < rows.length; r++) {
+          var curRow = rows[r];
+          var acc = 0;
+          var inserted = false;
+          for (var c = 0; c < curRow.cells.length; c++) {
+            var existing = curRow.cells[c];
+            var span = parseInt(existing.getAttribute('colspan') || '1', 10) || 1;
+            if (colIdx >= acc && colIdx < acc + span) {
+              if (span > 1) {
+                existing.setAttribute('colspan', String(span + 1));
+              } else {
+                var fresh = document.createElement(existing.tagName.toLowerCase());
+                fresh.innerHTML = '';
+                curRow.insertBefore(fresh, existing.nextSibling);
+              }
+              inserted = true;
+              break;
+            }
+            acc += span;
+          }
+          if (!inserted) {
+            var endTag = (curRow.parentNode && curRow.parentNode.tagName.toLowerCase() === 'thead') ? 'th' : 'td';
+            curRow.appendChild(document.createElement(endTag));
+          }
+        }
+      } else if (action === 'deleteCol') {
+        if (getRowTotalCols(row) <= 1) return;
+        var targetCol = getCellColumnStart(cell);
+        var tRows = table.rows;
+        var focusTarget = null;
+        for (var rr = 0; rr < tRows.length; rr++) {
+          var tr = tRows[rr];
+          if (getRowTotalCols(tr) <= 1) continue;
+          var cAcc = 0;
+          for (var cc = 0; cc < tr.cells.length; cc++) {
+            var td = tr.cells[cc];
+            var sp = parseInt(td.getAttribute('colspan') || '1', 10) || 1;
+            if (targetCol >= cAcc && targetCol < cAcc + sp) {
+              if (sp > 1) {
+                td.setAttribute('colspan', String(sp - 1));
+                if (tr === row) focusTarget = td;
+              } else {
+                if (tr === row) {
+                  focusTarget = td.nextElementSibling || td.previousElementSibling;
+                }
+                tr.removeChild(td);
+              }
+              break;
+            }
+            cAcc += sp;
+          }
+        }
+        if (focusTarget) placeCaretAtStart(focusTarget);
+      }
+
+      pushHistory(getCleanEditorHtml());
+      emitCursorContext();
+      emitContentChanged(true);
+    },
+
+    getHtml: function () {
+      return getCleanEditorHtml();
+    },
+
+    undo: function () {
+      if (snapshotDebounceTimer) {
+        clearTimeout(snapshotDebounceTimer);
+        snapshotDebounceTimer = null;
+      }
+      var currentHtml = getCleanEditorHtml();
+      if (currentHtml !== historyStack[historyIndex]) {
+        pushHistory(currentHtml);
+      }
+      if (historyIndex <= 0) {
+        try { document.execCommand('undo', false, null); } catch (e) {}
+        emitCursorContext();
+        return;
+      }
+      historyIndex--;
+      isApplyingHistory = true;
+      editor.innerHTML = historyStack[historyIndex];
+      isApplyingHistory = false;
+      lastActiveCell = null;
+      lastActiveTable = null;
+      emitCursorContext();
+      emitContentChanged(true);
+    },
+
+    redo: function () {
+      if (historyIndex >= historyStack.length - 1) {
+        try { document.execCommand('redo', false, null); } catch (e) {}
+        emitCursorContext();
+        return;
+      }
+      historyIndex++;
+      isApplyingHistory = true;
+      editor.innerHTML = historyStack[historyIndex];
+      isApplyingHistory = false;
+      lastActiveCell = null;
+      lastActiveTable = null;
+      emitCursorContext();
+      emitContentChanged(true);
+    },
+
+    focusEditor: function () {
+      editor.focus();
+      scrollCursorIntoView();
+      emitCursorContext();
+    }
+  };
+
+  editor.addEventListener('input', function () {
+    scheduleSnapshot();
+    scrollCursorIntoView();
+    emitContentChanged(false);
+    scheduleCursorContext();
+  });
+
+  editor.addEventListener('paste', function (event) {
+    event.preventDefault();
+    var clipboard = event.clipboardData || window.clipboardData;
+    if (!clipboard) return;
+    var htmlData = clipboard.getData('text/html');
+    var textData = clipboard.getData('text/plain') || '';
+    pushHistory(getCleanEditorHtml());
+    if (htmlData && htmlData.trim()) {
+      var clean = sanitizeHtml(htmlData);
+      if (clean) {
+        insertFragmentAtCursor(clean);
+      } else if (textData) {
+        document.execCommand('insertText', false, textData);
+      }
+    } else if (textData) {
+      document.execCommand('insertText', false, textData);
+    }
+    pushHistory(getCleanEditorHtml());
+    emitCursorContext();
+    emitContentChanged(true);
+  });
+
+  editor.addEventListener('click', function () {
+    scheduleCursorContext();
+    setTimeout(scrollCursorIntoView, 80);
+  });
+
+  editor.addEventListener('keyup', function () {
+    scheduleCursorContext();
+    scrollCursorIntoView();
+  });
+
+  editor.addEventListener('focus', function () {
+    scheduleCursorContext();
+    setTimeout(scrollCursorIntoView, 120);
+  });
+
+  document.addEventListener('selectionchange', function () {
+    var sel = window.getSelection();
+    if (sel && sel.rangeCount > 0 && editor.contains(sel.anchorNode)) {
+      scheduleCursorContext();
+    }
+  });
+
+  window.addEventListener('resize', function () {
+    setTimeout(scrollCursorIntoView, 100);
+  });
+
+  // Notify host once DOM and script are ready.
+  resetHistory(getCleanEditorHtml());
+  bridgeCall('onReady');
+  emitCursorContext();
+})();
+</script>
+</body>
+</html>
