@@ -1397,12 +1397,31 @@ class MainReadViewModel @Inject constructor(
         @Volatile
         private var pendingAutoListenBookId: Long = -1L
 
+        @Volatile
+        private var pendingAutoEditBookId: Long = -1L
+
         fun requestAutoListen(bookId: Long) {
             if (bookId > 0L) pendingAutoListenBookId = bookId
         }
 
         fun clearAutoListen() {
             pendingAutoListenBookId = -1L
+        }
+
+        fun requestAutoEdit(bookId: Long) {
+            if (bookId > 0L) pendingAutoEditBookId = bookId
+        }
+
+        fun clearAutoEdit() {
+            pendingAutoEditBookId = -1L
+        }
+    }
+
+    private fun consumePendingAutoEdit(bookId: Long) {
+        if (bookId <= 0L || pendingAutoEditBookId != bookId) return
+        pendingAutoEditBookId = -1L
+        viewModelScope.launchMain {
+            openQuickEdit()
         }
     }
 
@@ -1860,6 +1879,7 @@ class MainReadViewModel @Inject constructor(
             _enableTts.value = !pageController.currentPage()?.text.isNullOrEmpty()
             _showProgressBar.value = isMdOrTxt || warmBook.wordCount > 0L
             consumePendingAutoListen(warmBook.id)
+            consumePendingAutoEdit(warmBook.id)
 
             val needsLayoutRefresh = warmEntry.styleVersion != ChapterProvider.styleVersion.get() ||
                 (ChapterProvider.viewWidth > 0 && ChapterProvider.viewHeight > 0 &&
@@ -2101,6 +2121,7 @@ class MainReadViewModel @Inject constructor(
                     _enableTts.value = !pageController.currentPage()?.text.isNullOrEmpty()
                     _showProgressBar.value = isMdOrTxt || loadedBook.wordCount > 0L
                     consumePendingAutoListen(loadedBook.id)
+                    consumePendingAutoEdit(loadedBook.id)
 
                     pageController.curTextChapter?.let { loadedChapter ->
                         BookOpenMemoryCache.put(
@@ -7553,6 +7574,67 @@ class MainReadViewModel @Inject constructor(
     fun closeQuickEdit() {
         if (_quickEditState.value.isSaving) return
         _quickEditState.value = QuickEditUiState()
+    }
+
+    fun openCurrentBookInExternalEditor(activityContext: Context) {
+        val currentBook = _book.value ?: return
+        val fileType = FileType.stringToFileType(currentBook.fileType)
+        val ext = when (fileType) {
+            FileType.MD -> "md"
+            FileType.TXT -> "txt"
+            else -> currentBook.filePath.substringAfterLast('.', "").substringBefore('?').lowercase()
+        }
+        val mimeType = when (ext) {
+            "md", "markdown" -> "text/markdown"
+            else -> "text/plain"
+        }
+
+        try {
+            val rawUri = resolveBookUri(currentBook.filePath)
+            val shareUri: Uri = if (rawUri.scheme == "file") {
+                val sourceFile = java.io.File(rawUri.path ?: "")
+                if (!sourceFile.exists()) {
+                    ToastUtil.show(R.string.book_file_not_found)
+                    return
+                }
+                val authority = "${activityContext.packageName}.fileprovider"
+                try {
+                    androidx.core.content.FileProvider.getUriForFile(activityContext, authority, sourceFile)
+                } catch (_: IllegalArgumentException) {
+                    // share_file_paths.xml only exposes cacheDir/shared_cards/ in this build.
+                    val shareDir = java.io.File(activityContext.cacheDir, "shared_cards").apply { mkdirs() }
+                    val safeName = sourceFile.name.ifBlank { "note.$ext" }
+                    val copyFile = java.io.File(shareDir, safeName)
+                    sourceFile.copyTo(copyFile, overwrite = true)
+                    ToastUtil.show("Opening a copy — save inside HandyReader to update your library")
+                    androidx.core.content.FileProvider.getUriForFile(activityContext, authority, copyFile)
+                }
+            } else {
+                rawUri
+            }
+
+            val editIntent = android.content.Intent(android.content.Intent.ACTION_EDIT).apply {
+                setDataAndType(shareUri, mimeType)
+                addFlags(
+                    android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION or
+                        android.content.Intent.FLAG_GRANT_WRITE_URI_PERMISSION,
+                )
+                if (activityContext !is android.app.Activity) {
+                    addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
+                }
+            }
+            val chooser = android.content.Intent.createChooser(editIntent, "Open in external editor").apply {
+                if (activityContext !is android.app.Activity) {
+                    addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
+                }
+            }
+            activityContext.startActivity(chooser)
+        } catch (_: android.content.ActivityNotFoundException) {
+            ToastUtil.show("No external editor app installed")
+        } catch (e: Exception) {
+            Logger.e("MainReadViewModel::openCurrentBookInExternalEditor failed: ${e.message}", e)
+            ToastUtil.show("Could not open in external editor")
+        }
     }
 
     fun saveQuickEditAndReload(updatedText: String) {

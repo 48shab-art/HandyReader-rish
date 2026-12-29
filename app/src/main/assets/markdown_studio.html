@@ -15,6 +15,12 @@
     --studio-outline: #CAC4D0;
     --studio-error: #B3261E;
     --studio-font-size: 16px;
+    --studio-line-height: 1.65;
+    --studio-letter-spacing: 0em;
+    --studio-paragraph-spacing: 0.75em;
+    --studio-paragraph-indent: 0em;
+    --studio-padding-x: 18px;
+    --studio-text-align: left;
     --studio-font-family: "Noto Sans Gujarati", "Noto Serif Devanagari", "Noto Sans", system-ui, -apple-system, sans-serif;
     --studio-border-color: rgba(28, 27, 31, 0.24);
     --studio-border-strong: rgba(28, 27, 31, 0.78);
@@ -24,6 +30,9 @@
     --studio-total-bg: rgba(103, 80, 164, 0.07);
     --studio-callout-bg: rgba(103, 80, 164, 0.08);
     --studio-muted: rgba(28, 27, 31, 0.62);
+    --studio-find-bg: rgba(255, 213, 79, 0.38);
+    --studio-find-current-bg: rgba(103, 80, 164, 0.42);
+    --studio-find-current-fg: #FFFFFF;
   }
 
   * {
@@ -40,7 +49,8 @@
     color: var(--studio-on-bg);
     font-family: var(--studio-font-family);
     font-size: var(--studio-font-size);
-    line-height: 1.65;
+    line-height: var(--studio-line-height);
+    letter-spacing: var(--studio-letter-spacing);
     overflow-x: hidden;
     -webkit-font-smoothing: antialiased;
   }
@@ -48,7 +58,7 @@
   #editor {
     width: 100%;
     min-height: 100vh;
-    padding: 20px 18px 160px 18px;
+    padding: 20px var(--studio-padding-x) 160px var(--studio-padding-x);
     outline: none;
     word-wrap: break-word;
     overflow-wrap: anywhere;
@@ -57,6 +67,9 @@
     color: var(--studio-on-bg);
     font-family: var(--studio-font-family);
     font-size: var(--studio-font-size);
+    line-height: var(--studio-line-height);
+    letter-spacing: var(--studio-letter-spacing);
+    text-align: var(--studio-text-align);
   }
 
   #editor:empty::before {
@@ -64,6 +77,7 @@
     color: var(--studio-muted);
     pointer-events: none;
     display: block;
+    text-indent: 0;
   }
 
   #editor h1 {
@@ -71,7 +85,8 @@
     line-height: 1.28;
     font-weight: 700;
     margin: 0.9em 0 0.45em 0;
-    letter-spacing: -0.01em;
+    letter-spacing: var(--studio-letter-spacing);
+    text-indent: 0;
     color: var(--studio-on-bg);
   }
 
@@ -80,6 +95,8 @@
     line-height: 1.32;
     font-weight: 700;
     margin: 0.85em 0 0.4em 0;
+    letter-spacing: var(--studio-letter-spacing);
+    text-indent: 0;
     color: var(--studio-on-bg);
   }
 
@@ -88,6 +105,8 @@
     line-height: 1.38;
     font-weight: 600;
     margin: 0.75em 0 0.35em 0;
+    letter-spacing: var(--studio-letter-spacing);
+    text-indent: 0;
     color: var(--studio-on-bg);
   }
 
@@ -96,6 +115,8 @@
     line-height: 1.4;
     font-weight: 600;
     margin: 0.65em 0 0.3em 0;
+    letter-spacing: var(--studio-letter-spacing);
+    text-indent: 0;
   }
 
   #editor > h1:first-child,
@@ -106,7 +127,9 @@
   }
 
   #editor p {
-    margin: 0 0 0.75em 0;
+    margin: 0 0 var(--studio-paragraph-spacing) 0;
+    text-indent: var(--studio-paragraph-indent);
+    text-align: var(--studio-text-align);
   }
 
   #editor ul, #editor ol {
@@ -274,6 +297,20 @@
     color: var(--studio-muted);
     margin: 0 0 0.35em 0;
   }
+
+  #editor mark.studio-find-match {
+    background-color: var(--studio-find-bg);
+    color: inherit;
+    border-radius: 3px;
+    padding: 0 1px;
+  }
+
+  #editor mark.studio-find-match.studio-find-current {
+    background-color: var(--studio-find-current-bg);
+    color: var(--studio-find-current-fg);
+    border-radius: 3px;
+    box-shadow: 0 0 0 2px var(--studio-primary);
+  }
 </style>
 </head>
 <body>
@@ -291,11 +328,16 @@
   var contentDebounceTimer = null;
   var snapshotDebounceTimer = null;
   var cursorDebounceTimer = null;
+  var scrollThrottleTimer = null;
+  var lastReportedScrollFrac = -1;
   var lastActiveCell = null;
   var lastActiveTable = null;
   var lastContextJson = '';
   var lastIsDark = false;
   var lastIsAmoled = false;
+  var savedRange = null;
+  var findMatchesList = [];
+  var findCurrentIndex = -1;
 
   var ALLOWED_TAGS = {
     'h1': 1, 'h2': 1, 'h3': 1, 'h4': 1, 'h5': 1, 'h6': 1,
@@ -395,7 +437,7 @@
     for (var i = 0; i < tokens.length; i++) {
       var t = tokens[i].trim();
       if (!t) continue;
-      if (t === 'studio-active-cell' || t === 'studio-active-table') continue;
+      if (t === 'studio-active-cell' || t === 'studio-active-table' || t === 'studio-find-match' || t === 'studio-find-current') continue;
       if (/^Mso/i.test(t) || /^Word/i.test(t)) continue;
       if (/^[a-zA-Z0-9_-]+$/.test(t)) {
         out.push(t);
@@ -496,8 +538,26 @@
     }
   }
 
+  function unwrapFindMarks(root) {
+    if (!root) return;
+    var marks = root.querySelectorAll('mark.studio-find-match');
+    for (var i = 0; i < marks.length; i++) {
+      var mark = marks[i];
+      var parent = mark.parentNode;
+      if (!parent) continue;
+      while (mark.firstChild) {
+        parent.insertBefore(mark.firstChild, mark);
+      }
+      parent.removeChild(mark);
+    }
+    if (typeof root.normalize === 'function') {
+      root.normalize();
+    }
+  }
+
   function getCleanEditorHtml() {
     var clone = editor.cloneNode(true);
+    unwrapFindMarks(clone);
     var activeCells = clone.querySelectorAll('.studio-active-cell');
     for (var i = 0; i < activeCells.length; i++) {
       activeCells[i].classList.remove('studio-active-cell');
@@ -563,6 +623,32 @@
       cur = cur.parentNode;
     }
     return null;
+  }
+
+  function saveCurrentSelection() {
+    try {
+      var sel = window.getSelection();
+      if (sel && sel.rangeCount > 0 && editor.contains(sel.anchorNode)) {
+        savedRange = sel.getRangeAt(0).cloneRange();
+      }
+    } catch (e) {}
+  }
+
+  function restoreSavedSelection() {
+    try {
+      editor.focus({ preventScroll: true });
+    } catch (e) {
+      try { editor.focus(); } catch (e2) {}
+    }
+    if (savedRange && editor.contains(savedRange.commonAncestorContainer)) {
+      try {
+        var sel = window.getSelection();
+        if (sel) {
+          sel.removeAllRanges();
+          sel.addRange(savedRange.cloneRange());
+        }
+      } catch (e) {}
+    }
   }
 
   function getSelectionNode() {
@@ -633,7 +719,15 @@
     }
   }
 
-  function emitCursorContext() {
+  function isInBulletList() {
+    if (queryCmdStateSafe('insertUnorderedList')) return true;
+    var node = getSelectionNode();
+    if (!node) return false;
+    var list = closestTag(node, ['ul', 'ol']);
+    return !!(list && list.tagName.toLowerCase() === 'ul');
+  }
+
+  function emitCursorContext(force) {
     updateTableHighlights();
     var cell = lastActiveCell;
     var ctx = {
@@ -642,11 +736,12 @@
       canRedo: historyIndex < historyStack.length - 1,
       isBold: queryCmdStateSafe('bold'),
       isItalic: queryCmdStateSafe('italic'),
+      isBulletList: isInBulletList(),
       heading: getHeadingLevel(),
       align: getBlockAlignment()
     };
     var json = JSON.stringify(ctx);
-    if (json !== lastContextJson) {
+    if (force || json !== lastContextJson) {
       lastContextJson = json;
       bridgeCall('onCursorContextChanged', json);
     }
@@ -687,6 +782,7 @@
       var sel = window.getSelection();
       sel.removeAllRanges();
       sel.addRange(range);
+      savedRange = range.cloneRange();
       scrollCursorIntoView();
     } catch (e) {}
   }
@@ -700,12 +796,13 @@
       var sel = window.getSelection();
       sel.removeAllRanges();
       sel.addRange(range);
+      savedRange = range.cloneRange();
       scrollCursorIntoView();
     } catch (e) {}
   }
 
   function insertFragmentAtCursor(cleanHtml) {
-    editor.focus();
+    try { editor.focus({ preventScroll: true }); } catch (e) { editor.focus(); }
     var wrapper = document.createElement('div');
     wrapper.innerHTML = cleanHtml;
     var hasBlock = !!wrapper.querySelector('table, h1, h2, h3, h4, h5, h6, p, blockquote, ul, ol, hr, div');
@@ -816,41 +913,138 @@
     root.setProperty('--studio-subheading-bg', hexToRgba(primary, isDark ? 0.10 : 0.05));
     root.setProperty('--studio-total-bg', hexToRgba(primary, isDark ? 0.14 : 0.07));
     root.setProperty('--studio-callout-bg', hexToRgba(primary, isDark ? 0.12 : 0.08));
+    root.setProperty('--studio-find-bg', isDark ? 'rgba(255,213,79,0.28)' : 'rgba(255,213,79,0.42)');
+    root.setProperty('--studio-find-current-bg', hexToRgba(primary, isDark ? 0.85 : 0.90));
+    root.setProperty('--studio-find-current-fg', onPrimary);
 
-    if (theme.fontSizeSp && !isNaN(Number(theme.fontSizeSp))) {
-      var clamped = Math.max(11, Math.min(32, Number(theme.fontSizeSp)));
-      root.setProperty('--studio-font-size', clamped + 'px');
+    if (theme.fontSizeSp !== undefined && !isNaN(Number(theme.fontSizeSp))) {
+      var clampedFs = Math.max(11, Math.min(32, Number(theme.fontSizeSp)));
+      root.setProperty('--studio-font-size', clampedFs + 'px');
     }
 
-    var fallbackFonts = '"Noto Sans Gujarati", "Noto Serif Devanagari", "Noto Sans", system-ui, -apple-system, sans-serif';
+    if (theme.lineHeight !== undefined && !isNaN(Number(theme.lineHeight))) {
+      var clampedLh = Math.max(1.1, Math.min(2.8, Number(theme.lineHeight)));
+      root.setProperty('--studio-line-height', String(clampedLh));
+    }
+
+    if (theme.letterSpacingEm !== undefined && !isNaN(Number(theme.letterSpacingEm))) {
+      var clampedLs = Math.max(-0.1, Math.min(0.5, Number(theme.letterSpacingEm)));
+      root.setProperty('--studio-letter-spacing', clampedLs + 'em');
+    }
+
+    if (theme.paragraphSpacingEm !== undefined && !isNaN(Number(theme.paragraphSpacingEm))) {
+      var clampedPs = Math.max(0, Math.min(6, Number(theme.paragraphSpacingEm)));
+      root.setProperty('--studio-paragraph-spacing', clampedPs + 'em');
+    }
+
+    if (theme.paragraphIndentEm !== undefined && !isNaN(Number(theme.paragraphIndentEm))) {
+      var clampedPi = Math.max(0, Math.min(6, Number(theme.paragraphIndentEm)));
+      root.setProperty('--studio-paragraph-indent', clampedPi + 'em');
+    }
+
+    if (theme.horizontalPaddingPx !== undefined && !isNaN(Number(theme.horizontalPaddingPx))) {
+      var clampedPad = Math.max(8, Math.min(96, Number(theme.horizontalPaddingPx)));
+      root.setProperty('--studio-padding-x', clampedPad + 'px');
+    }
+
+    if (theme.textAlign && typeof theme.textAlign === 'string') {
+      var alignVal = theme.textAlign.trim().toLowerCase();
+      if (alignVal === 'left' || alignVal === 'right' || alignVal === 'center' || alignVal === 'justify') {
+        root.setProperty('--studio-text-align', alignVal);
+      }
+    }
+
+    var sansFallback = '"Noto Sans Gujarati", "Noto Serif Devanagari", "Noto Sans", system-ui, -apple-system, sans-serif';
+    var serifFallback = '"Noto Serif Devanagari", "Noto Serif", Georgia, "Times New Roman", serif';
+    var monoFallback = '"Noto Sans Mono", ui-monospace, "Courier New", monospace';
     if (theme.fontFamily && typeof theme.fontFamily === 'string' && theme.fontFamily.trim()) {
-      var fam = theme.fontFamily.trim().replace(/['"]/g, '');
-      root.setProperty('--studio-font-family', '"' + fam + '", ' + fallbackFonts);
+      var rawFam = theme.fontFamily.trim().replace(/['"]/g, '');
+      var lowerFam = rawFam.toLowerCase();
+      if (lowerFam === 'serif') {
+        root.setProperty('--studio-font-family', serifFallback);
+      } else if (lowerFam === 'monospace' || lowerFam === 'mono') {
+        root.setProperty('--studio-font-family', monoFallback);
+      } else if (lowerFam === 'sans-serif' || lowerFam === 'sans_serif' || lowerFam === 'sans') {
+        root.setProperty('--studio-font-family', sansFallback);
+      } else {
+        root.setProperty('--studio-font-family', '"' + rawFam + '", ' + sansFallback);
+      }
     } else {
-      root.setProperty('--studio-font-family', fallbackFonts);
+      root.setProperty('--studio-font-family', sansFallback);
     }
+  }
+
+  function getDocMaxScroll() {
+    var docEl = document.documentElement;
+    var scrollH = Math.max(docEl ? docEl.scrollHeight : 0, document.body ? document.body.scrollHeight : 0);
+    var viewH = window.innerHeight || (docEl ? docEl.clientHeight : 0) || 0;
+    return Math.max(0, scrollH - viewH);
+  }
+
+  function reportScrollFraction() {
+    var docEl = document.documentElement;
+    var scrollTop = window.pageYOffset || (docEl ? docEl.scrollTop : 0) || (document.body ? document.body.scrollTop : 0) || 0;
+    var maxScroll = getDocMaxScroll();
+    var frac = maxScroll > 0 ? Math.max(0, Math.min(1, scrollTop / maxScroll)) : 0;
+    if (Math.abs(frac - lastReportedScrollFrac) > 0.001 || (frac === 0 && lastReportedScrollFrac !== 0) || (frac === 1 && lastReportedScrollFrac !== 1)) {
+      lastReportedScrollFrac = frac;
+      bridgeCall('onScrollFractionChanged', frac);
+    }
+  }
+
+  function clearFindHighlights() {
+    unwrapFindMarks(editor);
+    findMatchesList = [];
+    findCurrentIndex = -1;
+  }
+
+  function activateFindMatch(idx) {
+    var len = findMatchesList.length;
+    if (len === 0) {
+      findCurrentIndex = -1;
+      return { count: 0, index: -1 };
+    }
+    if (findCurrentIndex >= 0 && findCurrentIndex < len && findMatchesList[findCurrentIndex]) {
+      findMatchesList[findCurrentIndex].classList.remove('studio-find-current');
+    }
+    findCurrentIndex = ((idx % len) + len) % len;
+    var active = findMatchesList[findCurrentIndex];
+    if (active && active.parentNode) {
+      active.classList.add('studio-find-current');
+      try {
+        active.scrollIntoView({ block: 'center', behavior: 'smooth' });
+      } catch (e) {
+        active.scrollIntoView(true);
+      }
+    }
+    return { count: len, index: findCurrentIndex };
   }
 
   window.StudioEditor = {
     loadHtml: function (html) {
+      clearFindHighlights();
+      savedRange = null;
       var clean = sanitizeHtml(html || '');
       isApplyingHistory = true;
       editor.innerHTML = clean;
       isApplyingHistory = false;
       lastActiveCell = null;
       lastActiveTable = null;
+      lastReportedScrollFrac = -1;
       resetHistory(getCleanEditorHtml());
       lastContextJson = '';
-      emitCursorContext();
+      emitCursorContext(true);
     },
 
     insertHtml: function (html) {
       var clean = sanitizeHtml(html || '');
       if (!clean) return;
+      restoreSavedSelection();
       pushHistory(getCleanEditorHtml());
       insertFragmentAtCursor(clean);
+      saveCurrentSelection();
       pushHistory(getCleanEditorHtml());
-      emitCursorContext();
+      emitCursorContext(true);
       emitContentChanged(true);
     },
 
@@ -868,21 +1062,22 @@
 
     execCommand: function (cmd, value) {
       if (!cmd) return;
-      editor.focus();
+      restoreSavedSelection();
       pushHistory(getCleanEditorHtml());
       try {
         document.execCommand(cmd, false, value !== undefined ? value : null);
       } catch (e) {}
+      saveCurrentSelection();
       pushHistory(getCleanEditorHtml());
       scrollCursorIntoView();
-      emitCursorContext();
+      emitCursorContext(true);
       emitContentChanged(true);
     },
 
     setHeading: function (level) {
       var lvl = parseInt(level, 10);
       if (isNaN(lvl) || lvl < 0 || lvl > 6) lvl = 0;
-      editor.focus();
+      restoreSavedSelection();
       pushHistory(getCleanEditorHtml());
       var tag = lvl === 0 ? 'P' : ('H' + lvl);
       try {
@@ -892,16 +1087,17 @@
           document.execCommand('formatBlock', false, tag);
         } catch (e2) {}
       }
+      saveCurrentSelection();
       pushHistory(getCleanEditorHtml());
       scrollCursorIntoView();
-      emitCursorContext();
+      emitCursorContext(true);
       emitContentChanged(true);
     },
 
     align: function (alignment) {
       var al = (alignment || 'left').toLowerCase();
       if (al !== 'left' && al !== 'center' && al !== 'right') al = 'left';
-      editor.focus();
+      restoreSavedSelection();
       pushHistory(getCleanEditorHtml());
       var cell = getActiveCell();
       if (cell) {
@@ -917,13 +1113,14 @@
           } catch (e) {}
         }
       }
+      saveCurrentSelection();
       pushHistory(getCleanEditorHtml());
-      emitCursorContext();
+      emitCursorContext(true);
       emitContentChanged(true);
     },
 
     tableAction: function (action) {
-      editor.focus();
+      restoreSavedSelection();
       if (action === 'insertTable') {
         var tpl = '<table class="studio-table"><thead><tr><th>Column 1</th><th>Column 2</th><th>Column 3</th></tr></thead><tbody><tr><td></td><td></td><td></td></tr><tr><td></td><td></td><td></td></tr></tbody></table>';
         window.StudioEditor.insertHtml(tpl);
@@ -1040,9 +1237,149 @@
         if (focusTarget) placeCaretAtStart(focusTarget);
       }
 
+      saveCurrentSelection();
       pushHistory(getCleanEditorHtml());
-      emitCursorContext();
+      emitCursorContext(true);
       emitContentChanged(true);
+    },
+
+    scrollToFraction: function (fraction) {
+      var f = Number(fraction);
+      if (isNaN(f)) f = 0;
+      f = Math.max(0, Math.min(1, f));
+      var apply = function () {
+        var maxScroll = getDocMaxScroll();
+        window.scrollTo(0, Math.round(f * maxScroll));
+      };
+      apply();
+      if (typeof requestAnimationFrame === 'function') {
+        requestAnimationFrame(apply);
+      }
+    },
+
+    scrollToHeading: function (index) {
+      var headings = editor.querySelectorAll('h1, h2, h3, h4, h5, h6');
+      var idx = parseInt(index, 10);
+      if (isNaN(idx) || idx < 0 || idx >= headings.length) return;
+      var target = headings[idx];
+      if (target) {
+        try {
+          target.scrollIntoView({ block: 'start', behavior: 'smooth' });
+        } catch (e) {
+          target.scrollIntoView(true);
+        }
+      }
+    },
+
+    findMatches: function (query) {
+      clearFindHighlights();
+      if (!query || typeof query !== 'string') {
+        return JSON.stringify({ count: 0, index: -1 });
+      }
+      var needle = query.toLowerCase();
+      var needleLen = needle.length;
+      if (needleLen === 0) {
+        return JSON.stringify({ count: 0, index: -1 });
+      }
+
+      var textNodes = [];
+      try {
+        var walker = document.createTreeWalker(editor, NodeFilter.SHOW_TEXT, null, false);
+        var current;
+        while ((current = walker.nextNode())) {
+          if (current.nodeValue && current.nodeValue.toLowerCase().indexOf(needle) !== -1) {
+            textNodes.push(current);
+          }
+        }
+      } catch (e) {}
+
+      for (var i = 0; i < textNodes.length; i++) {
+        var node = textNodes[i];
+        var parent = node.parentNode;
+        if (!parent) continue;
+        var text = node.nodeValue || '';
+        var lower = text.toLowerCase();
+        var frag = document.createDocumentFragment();
+        var pos = 0;
+        var found = lower.indexOf(needle, pos);
+        while (found !== -1) {
+          if (found > pos) {
+            frag.appendChild(document.createTextNode(text.slice(pos, found)));
+          }
+          var mark = document.createElement('mark');
+          mark.className = 'studio-find-match';
+          mark.textContent = text.slice(found, found + needleLen);
+          frag.appendChild(mark);
+          findMatchesList.push(mark);
+          pos = found + needleLen;
+          found = lower.indexOf(needle, pos);
+        }
+        if (pos < text.length) {
+          frag.appendChild(document.createTextNode(text.slice(pos)));
+        }
+        parent.replaceChild(frag, node);
+      }
+
+      return JSON.stringify(activateFindMatch(0));
+    },
+
+    jumpToMatch: function (idx) {
+      var target = parseInt(idx, 10);
+      if (isNaN(target)) target = 0;
+      return JSON.stringify(activateFindMatch(target));
+    },
+
+    replaceCurrent: function (replacement) {
+      var len = findMatchesList.length;
+      if (findCurrentIndex < 0 || findCurrentIndex >= len) {
+        return JSON.stringify({ count: 0, index: -1 });
+      }
+      var rep = replacement !== undefined && replacement !== null ? String(replacement) : '';
+      var active = findMatchesList[findCurrentIndex];
+      if (!active || !active.parentNode) {
+        findMatchesList.splice(findCurrentIndex, 1);
+        return JSON.stringify(activateFindMatch(findCurrentIndex));
+      }
+      var parent = active.parentNode;
+      parent.replaceChild(document.createTextNode(rep), active);
+      if (typeof parent.normalize === 'function') parent.normalize();
+      findMatchesList.splice(findCurrentIndex, 1);
+      pushHistory(getCleanEditorHtml());
+      emitContentChanged(true);
+      emitCursorContext(true);
+      if (findMatchesList.length === 0) {
+        findCurrentIndex = -1;
+        return JSON.stringify({ count: 0, index: -1 });
+      }
+      return JSON.stringify(activateFindMatch(Math.min(findCurrentIndex, findMatchesList.length - 1)));
+    },
+
+    replaceAll: function (query, replacement) {
+      var rep = replacement !== undefined && replacement !== null ? String(replacement) : '';
+      if (query && typeof query === 'string' && findMatchesList.length === 0) {
+        window.StudioEditor.findMatches(query);
+      }
+      var replacedCount = findMatchesList.length;
+      if (replacedCount === 0) {
+        return JSON.stringify({ count: 0, index: -1, replaced: 0 });
+      }
+      for (var i = 0; i < findMatchesList.length; i++) {
+        var mark = findMatchesList[i];
+        if (mark && mark.parentNode) {
+          mark.parentNode.replaceChild(document.createTextNode(rep), mark);
+        }
+      }
+      findMatchesList = [];
+      findCurrentIndex = -1;
+      if (typeof editor.normalize === 'function') editor.normalize();
+      pushHistory(getCleanEditorHtml());
+      emitContentChanged(true);
+      emitCursorContext(true);
+      return JSON.stringify({ count: 0, index: -1, replaced: replacedCount });
+    },
+
+    clearFind: function () {
+      clearFindHighlights();
     },
 
     getHtml: function () {
@@ -1050,6 +1387,7 @@
     },
 
     undo: function () {
+      clearFindHighlights();
       if (snapshotDebounceTimer) {
         clearTimeout(snapshotDebounceTimer);
         snapshotDebounceTimer = null;
@@ -1060,7 +1398,7 @@
       }
       if (historyIndex <= 0) {
         try { document.execCommand('undo', false, null); } catch (e) {}
-        emitCursorContext();
+        emitCursorContext(true);
         return;
       }
       historyIndex--;
@@ -1069,14 +1407,15 @@
       isApplyingHistory = false;
       lastActiveCell = null;
       lastActiveTable = null;
-      emitCursorContext();
+      emitCursorContext(true);
       emitContentChanged(true);
     },
 
     redo: function () {
+      clearFindHighlights();
       if (historyIndex >= historyStack.length - 1) {
         try { document.execCommand('redo', false, null); } catch (e) {}
-        emitCursorContext();
+        emitCursorContext(true);
         return;
       }
       historyIndex++;
@@ -1085,18 +1424,19 @@
       isApplyingHistory = false;
       lastActiveCell = null;
       lastActiveTable = null;
-      emitCursorContext();
+      emitCursorContext(true);
       emitContentChanged(true);
     },
 
     focusEditor: function () {
-      editor.focus();
+      restoreSavedSelection();
       scrollCursorIntoView();
-      emitCursorContext();
+      emitCursorContext(true);
     }
   };
 
   editor.addEventListener('input', function () {
+    saveCurrentSelection();
     scheduleSnapshot();
     scrollCursorIntoView();
     emitContentChanged(false);
@@ -1120,17 +1460,20 @@
     } else if (textData) {
       document.execCommand('insertText', false, textData);
     }
+    saveCurrentSelection();
     pushHistory(getCleanEditorHtml());
-    emitCursorContext();
+    emitCursorContext(true);
     emitContentChanged(true);
   });
 
   editor.addEventListener('click', function () {
+    saveCurrentSelection();
     scheduleCursorContext();
     setTimeout(scrollCursorIntoView, 80);
   });
 
   editor.addEventListener('keyup', function () {
+    saveCurrentSelection();
     scheduleCursorContext();
     scrollCursorIntoView();
   });
@@ -1143,18 +1486,30 @@
   document.addEventListener('selectionchange', function () {
     var sel = window.getSelection();
     if (sel && sel.rangeCount > 0 && editor.contains(sel.anchorNode)) {
+      try {
+        savedRange = sel.getRangeAt(0).cloneRange();
+      } catch (e) {}
       scheduleCursorContext();
     }
   });
 
+  window.addEventListener('scroll', function () {
+    if (scrollThrottleTimer) return;
+    scrollThrottleTimer = setTimeout(function () {
+      scrollThrottleTimer = null;
+      reportScrollFraction();
+    }, 50);
+  }, { passive: true });
+
   window.addEventListener('resize', function () {
     setTimeout(scrollCursorIntoView, 100);
+    setTimeout(reportScrollFraction, 120);
   });
 
   // Notify host once DOM and script are ready.
   resetHistory(getCleanEditorHtml());
   bridgeCall('onReady');
-  emitCursorContext();
+  emitCursorContext(true);
 })();
 </script>
 </body>

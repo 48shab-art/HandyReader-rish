@@ -1647,6 +1647,128 @@ class HomeViewModel
         }
     }
 
+    fun createNewBookFile(
+        rawTitle: String,
+        extension: String,
+        onRouteReady: (String) -> Unit,
+        onError: () -> Unit = {},
+    ) {
+        val ext = if (extension.equals("txt", ignoreCase = true)) "txt" else "md"
+        val cleanTitle = rawTitle.trim().ifEmpty { "Untitled Note" }
+
+        viewModelScope.launch(Dispatchers.IO) {
+            var createdFile: java.io.File? = null
+            try {
+                val importedDir = java.io.File(
+                    context.filesDir,
+                    com.wxn.base.util.PathUtil.PATH_IMPORTED_BOOKS,
+                ).apply {
+                    if (!exists()) mkdirs()
+                }
+
+                val sanitizedBase = cleanTitle
+                    .replace(Regex("[^a-zA-Z0-9._ -]"), "_")
+                    .trim()
+                    .replace(Regex("\\s+"), "_")
+                    .take(64)
+                    .ifEmpty { "untitled_note" }
+
+                var targetFile = java.io.File(importedDir, "$sanitizedBase.$ext")
+                if (targetFile.exists()) {
+                    targetFile = java.io.File(
+                        importedDir,
+                        "${sanitizedBase}_${java.util.UUID.randomUUID().toString().take(8)}.$ext",
+                    )
+                }
+
+                val initialContent = if (ext == "md") "# $cleanTitle\n\n" else ""
+                targetFile.writeText(initialContent, Charsets.UTF_8)
+                createdFile = targetFile
+
+                val filePath = "file://${targetFile.absolutePath}"
+                val now = System.currentTimeMillis()
+                val initialWordCount = initialContent
+                    .split(Regex("\\s+"))
+                    .count { it.isNotBlank() }
+                    .toLong()
+
+                val baseBook = Book(
+                    title = cleanTitle,
+                    author = "",
+                    description = null,
+                    filePath = filePath,
+                    coverImage = null,
+                    scrollIndex = 0,
+                    scrollOffset = 0,
+                    progress = 0f,
+                    lastOpened = now,
+                    category = null,
+                    fileType = ext,
+                    wordCount = initialWordCount,
+                    importStatus = 0,
+                    source = SOURCE_EXTERNAL_IMPORT,
+                )
+
+                val autoEditorial = ttsPreferencesUtil.ttsPreferencesFlow.firstOrNull()?.autoGenerateEditorialCovers ?: true
+                val generatedCover = if (autoEditorial) {
+                    runCatching { EditorialCoverGenerator.ensureCoverForBook(context, baseBook) }.getOrNull()
+                } else {
+                    null
+                }
+                val bookToInsert = baseBook.copy(coverImage = generatedCover)
+                val newBookId = insertBookUseCase(bookToInsert)
+
+                if (newBookId > 0L) {
+                    val insertedBook = bookToInsert.copy(id = newBookId)
+                    com.wxn.reader.presentation.mainReader.MainReadViewModel.requestAutoEdit(newBookId)
+                    runCatching {
+                        com.wxn.reader.data.source.local.HomeSummaryCache.recordBookOpenedImmediate(
+                            context,
+                            insertedBook,
+                        )
+                    }
+                    runCatching {
+                        val pref = appPreferencesUtil.appPrefsFlow.firstOrNull()
+                        if (pref != null && pref.lastBookId != newBookId) {
+                            appPreferencesUtil.updateAppPreferences(pref.copy(lastBookId = newBookId))
+                        }
+                    }
+                    val route = buildReaderRoute(
+                        bookId = newBookId,
+                        fileType = ext,
+                        filePath = filePath,
+                        coverImage = insertedBook.coverImage,
+                        title = insertedBook.title,
+                        author = insertedBook.author,
+                    )
+                    if (route.isNotEmpty()) {
+                        withContext(Dispatchers.Main) {
+                            onRouteReady(route)
+                        }
+                    } else {
+                        withContext(Dispatchers.Main) {
+                            com.wxn.base.util.ToastUtil.show("Could not open new file")
+                            onError()
+                        }
+                    }
+                } else {
+                    runCatching { targetFile.delete() }
+                    withContext(Dispatchers.Main) {
+                        com.wxn.base.util.ToastUtil.show("Could not create new file")
+                        onError()
+                    }
+                }
+            } catch (e: Exception) {
+                runCatching { createdFile?.delete() }
+                Logger.e("HomeViewModel::createNewBookFile failed: ${e.message}", e)
+                withContext(Dispatchers.Main) {
+                    com.wxn.base.util.ToastUtil.show("Could not create new file")
+                    onError()
+                }
+            }
+        }
+    }
+
     fun updateHomeBgImage(path:String?) {
         viewModelScope.launch {
             themePreferencesUtil.updateBgImage(path ?: "")

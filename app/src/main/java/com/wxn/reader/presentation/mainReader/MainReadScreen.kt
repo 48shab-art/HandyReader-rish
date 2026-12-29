@@ -301,6 +301,7 @@ fun MainReadScreen(viewModel: MainReadViewModel = hiltViewModel()) {
             readerPreferences = readerPreferences,
             onSave = { updatedText -> viewModel.saveQuickEditAndReload(updatedText) },
             onDismiss = { viewModel.closeQuickEdit() },
+            onOpenExternal = { viewModel.openCurrentBookInExternalEditor(context) },
         )
 
         val latestLoading by androidx.compose.runtime.rememberUpdatedState(isLoading)

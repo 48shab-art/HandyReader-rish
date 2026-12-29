@@ -33,9 +33,14 @@ import androidx.compose.animation.shrinkVertically
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.Row
@@ -43,11 +48,13 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.displayCutout
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsIgnoringVisibility
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -55,13 +62,19 @@ import androidx.compose.foundation.layout.statusBarsIgnoringVisibility
 import androidx.compose.foundation.layout.union
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.automirrored.rounded.List
+import androidx.compose.material.icons.automirrored.rounded.OpenInNew
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Close
@@ -75,8 +88,11 @@ import androidx.compose.material.icons.rounded.FormatBold
 import androidx.compose.material.icons.rounded.FormatItalic
 import androidx.compose.material.icons.rounded.FormatListBulleted
 import androidx.compose.material.icons.rounded.HorizontalRule
+import androidx.compose.material.icons.rounded.KeyboardArrowDown
+import androidx.compose.material.icons.rounded.KeyboardArrowUp
 import androidx.compose.material.icons.rounded.PostAdd
 import androidx.compose.material.icons.rounded.Redo
+import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.TableChart
 import androidx.compose.material.icons.rounded.Undo
 import androidx.compose.material3.AlertDialog
@@ -95,6 +111,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -108,6 +125,7 @@ import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
@@ -117,8 +135,10 @@ import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
@@ -142,6 +162,7 @@ import org.json.JSONObject
 import org.json.JSONTokener
 import java.io.ByteArrayInputStream
 import java.util.Locale
+import kotlin.math.roundToInt
 
 private const val STUDIO_ASSET_PREFIX = "file:///android_asset/"
 private const val STUDIO_ASSET_URL = "file:///android_asset/markdown_studio.html"
@@ -160,6 +181,7 @@ private data class StudioCursorContext(
     val canRedo: Boolean = false,
     val isBold: Boolean = false,
     val isItalic: Boolean = false,
+    val isBulletList: Boolean = false,
     val heading: Int = 0,
     val align: String = "left",
 ) {
@@ -173,6 +195,7 @@ private data class StudioCursorContext(
                     canRedo = obj.optBoolean("canRedo", false),
                     isBold = obj.optBoolean("isBold", false),
                     isItalic = obj.optBoolean("isItalic", false),
+                    isBulletList = obj.optBoolean("isBulletList", false),
                     heading = obj.optInt("heading", 0).coerceIn(0, 6),
                     align = when (obj.optString("align", "left").lowercase(Locale.US)) {
                         "center" -> "center"
@@ -194,6 +217,7 @@ class StudioJsBridge(
     private val onReadyCallback: () -> Unit,
     private val onContentChangedCallback: (String) -> Unit,
     private val onCursorContextChangedCallback: (String) -> Unit,
+    private val onScrollFractionChangedCallback: (Double) -> Unit = {},
 ) {
     private val mainHandler = Handler(Looper.getMainLooper())
 
@@ -214,6 +238,12 @@ class StudioJsBridge(
     fun onCursorContextChanged(contextJson: String) {
         mainHandler.post { onCursorContextChangedCallback(contextJson) }
     }
+
+    @Keep
+    @JavascriptInterface
+    fun onScrollFractionChanged(fraction: Double) {
+        mainHandler.post { onScrollFractionChangedCallback(fraction) }
+    }
 }
 
 @Composable
@@ -224,6 +254,7 @@ fun QuickEditScreen(
     onDismiss: () -> Unit,
     isMarkdown: Boolean = !state.fileExtension.equals("txt", ignoreCase = true),
     onAppendChapter: ((String) -> Unit)? = null,
+    onOpenExternal: (() -> Unit)? = null,
 ) {
     var cachedState by remember { mutableStateOf(state) }
     if (state.isVisible) {
@@ -260,6 +291,7 @@ fun QuickEditScreen(
             onSave = onSave,
             onDismiss = onDismiss,
             onAppendChapter = onAppendChapter,
+            onOpenExternal = onOpenExternal,
         )
     }
 }
@@ -274,6 +306,7 @@ private fun AnimatedVisibilityScope.QuickEditContent(
     onSave: (String) -> Unit,
     onDismiss: () -> Unit,
     onAppendChapter: ((String) -> Unit)?,
+    onOpenExternal: (() -> Unit)?,
 ) {
     val context = LocalContext.current
     val view = LocalView.current
@@ -318,22 +351,48 @@ private fun AnimatedVisibilityScope.QuickEditContent(
     )
 
     val editorFontSizeSp = remember(readerPreferences.fontSize) {
-        (16f * readerPreferences.fontSize.toFloat()).coerceIn(11f, 32f)
+        (16f * readerPreferences.fontSize.toFloat().coerceIn(0.5f, 2.2f)).coerceIn(11f, 32f)
     }
     val editorFontSize = editorFontSizeSp.sp
-    val editorLineHeight = remember(editorFontSizeSp, readerPreferences.lineHeight) {
-        (editorFontSizeSp * readerPreferences.lineHeight.toFloat().coerceIn(1.1f, 2.8f)).sp
+    val lineHeightFactor = remember(readerPreferences.lineHeight) {
+        readerPreferences.lineHeight.toFloat().coerceIn(1.1f, 2.8f)
+    }
+    val editorLineHeight = remember(editorFontSizeSp, lineHeightFactor) {
+        (editorFontSizeSp * lineHeightFactor).sp
+    }
+    val letterSpacingEm = remember(readerPreferences.letterSpacing) {
+        readerPreferences.letterSpacing.toFloat().coerceIn(-0.1f, 0.5f)
+    }
+    val paragraphSpacingEm = remember(readerPreferences.paragraphSpacing, lineHeightFactor) {
+        val factor = readerPreferences.paragraphSpacing.toFloat().coerceIn(0f, 3f)
+        if (factor > 0f) lineHeightFactor * factor else 0.55f
+    }
+    val paragraphIndentEm = remember(readerPreferences.paragraphIndent) {
+        readerPreferences.paragraphIndent.toFloat().coerceIn(0f, 6f)
+    }
+    val readerTextAlign = remember(readerPreferences.userTextAlign) {
+        when (readerPreferences.userTextAlign) {
+            2 -> "right"
+            3 -> "center"
+            4 -> "justify"
+            else -> "left"
+        }
     }
     val cssFontFamily = remember(readerPreferences.font) {
-        when (readerPreferences.font) {
-            "serif" -> "Noto Serif"
-            "monospace" -> "Roboto Mono"
-            else -> ""
+        when (readerPreferences.font.trim().lowercase(Locale.US)) {
+            "serif" -> "serif"
+            "monospace" -> "monospace"
+            "sans_serif", "sans-serif", "" -> "sans-serif"
+            else -> {
+                val base = readerPreferences.font.substringAfterLast('/').substringBeforeLast('.').trim()
+                if (base.isNotEmpty()) base else "sans-serif"
+            }
         }
     }
     val horizontalMarginDp = remember(configuration.screenWidthDp, readerPreferences.pageHorizontalMargins) {
-        val marginRatio = (readerPreferences.pageHorizontalMargins.toFloat().coerceIn(0f, 5f) * 0.1f) / 2f
-        (configuration.screenWidthDp * marginRatio).dp.coerceIn(16.dp, 48.dp)
+        (configuration.screenWidthDp * readerPreferences.pageHorizontalMargins.coerceIn(0.2, 5.0) * 0.05)
+            .dp
+            .coerceIn(12.dp, 64.dp)
     }
 
     val themeJson = remember(
@@ -348,6 +407,12 @@ private fun AnimatedVisibilityScope.QuickEditContent(
         isAmoled,
         isDarkTheme,
         editorFontSizeSp,
+        lineHeightFactor,
+        letterSpacingEm,
+        paragraphSpacingEm,
+        paragraphIndentEm,
+        horizontalMarginDp,
+        readerTextAlign,
         cssFontFamily,
     ) {
         JSONObject().apply {
@@ -362,6 +427,12 @@ private fun AnimatedVisibilityScope.QuickEditContent(
             put("isAmoled", isAmoled)
             put("isDark", isDarkTheme || pageBgColor.luminance() <= 0.5f)
             put("fontSizeSp", editorFontSizeSp.toDouble())
+            put("lineHeight", lineHeightFactor.toDouble())
+            put("letterSpacingEm", letterSpacingEm.toDouble())
+            put("paragraphSpacingEm", paragraphSpacingEm.toDouble())
+            put("paragraphIndentEm", paragraphIndentEm.toDouble())
+            put("horizontalPaddingPx", horizontalMarginDp.value.toDouble())
+            put("textAlign", readerTextAlign)
             put("fontFamily", cssFontFamily)
         }.toString()
     }
@@ -409,12 +480,62 @@ private fun AnimatedVisibilityScope.QuickEditContent(
     var showDiscardDialog by remember { mutableStateOf(false) }
     var showTemplatesSheet by remember { mutableStateOf(false) }
     var showAppendDialog by remember { mutableStateOf(false) }
+    var showOutlineDialog by remember { mutableStateOf(false) }
+    var outlineHeadings by remember { mutableStateOf<List<MarkdownStudioConverter.MarkdownHeading>>(emptyList()) }
+
+    // Find & Replace state
+    var showFindBar by remember { mutableStateOf(false) }
+    var findQuery by remember { mutableStateOf("") }
+    var replaceQuery by remember { mutableStateOf("") }
+    var visualFindCount by remember { mutableIntStateOf(0) }
+    var visualFindIndex by remember { mutableIntStateOf(-1) }
+    var sourceFindIndex by remember { mutableIntStateOf(0) }
+
+    // Fast scrollbar & Source scrolling state
+    val sourceScrollState = rememberScrollState()
+    var sourceTextLayoutResult by remember { mutableStateOf<TextLayoutResult?>(null) }
+    var pendingSourceJumpOffset by remember { mutableStateOf<Int?>(null) }
+    var visualScrollFraction by remember { mutableFloatStateOf(0f) }
+    var isDraggingScrollbar by remember { mutableStateOf(false) }
+    var didInitialVisualScroll by remember(state.initialText, state.isLoading) { mutableStateOf(false) }
 
     // WebView reference & readiness
     var studioWebView by remember { mutableStateOf<WebView?>(null) }
     var isWebViewReady by remember { mutableStateOf(false) }
     var loadRevision by remember(state.initialText, state.isLoading) { mutableIntStateOf(0) }
     var lastLoadedKey by remember(studioWebView) { mutableStateOf("") }
+
+    val latestState by rememberUpdatedState(state)
+    val latestIsVisible by rememberUpdatedState(isVisible)
+    val latestIsSwitchingMode by rememberUpdatedState(isSwitchingMode)
+    val latestIsExportingSave by rememberUpdatedState(isExportingSave)
+    val latestBaselineHtml by rememberUpdatedState(baselineHtml)
+    val latestHasUnsaved by rememberUpdatedState(hasUnsavedChanges)
+    val latestSourceFieldValue by rememberUpdatedState(sourceFieldValue)
+    val latestEditorMode by rememberUpdatedState(editorMode)
+    val latestLiveHtml by rememberUpdatedState(liveHtml)
+    val latestWebView by rememberUpdatedState(studioWebView)
+    val latestOnSave by rememberUpdatedState(onSave)
+    val latestOnDismiss by rememberUpdatedState(onDismiss)
+    val latestOnAppendChapter by rememberUpdatedState(onAppendChapter)
+    val latestOnOpenExternal by rememberUpdatedState(onOpenExternal)
+    val latestIsDraggingScrollbar by rememberUpdatedState(isDraggingScrollbar)
+
+    val sourceMatchRanges = remember(sourceFieldValue.text, findQuery, showFindBar, editorMode) {
+        if (!showFindBar || editorMode != StudioEditorMode.SOURCE || findQuery.isEmpty()) {
+            emptyList()
+        } else {
+            findRangesInSource(sourceFieldValue.text, findQuery)
+        }
+    }
+
+    LaunchedEffect(sourceMatchRanges) {
+        sourceFindIndex = if (sourceMatchRanges.isEmpty()) {
+            0
+        } else {
+            sourceFindIndex.coerceIn(0, sourceMatchRanges.lastIndex)
+        }
+    }
 
     // Convert initial markdown -> safe HTML once loaded for Visual mode
     LaunchedEffect(state.initialText, state.isLoading, isMarkdown) {
@@ -433,7 +554,7 @@ private fun AnimatedVisibilityScope.QuickEditContent(
         }
     }
 
-    // Push theme updates live whenever active MaterialTheme / AMOLED changes
+    // Push theme updates live whenever active MaterialTheme / AMOLED / ReaderPreferences change
     LaunchedEffect(studioWebView, isWebViewReady, themeJson) {
         val wv = studioWebView ?: return@LaunchedEffect
         wv.setBackgroundColor(pageBgColor.toArgb())
@@ -452,16 +573,39 @@ private fun AnimatedVisibilityScope.QuickEditContent(
         lastLoadedKey = key
         wv.evalStudioCall("setTheme", themeJson)
         wv.evalStudioCall("loadHtml", pendingHtmlToLoad)
+        if (!didInitialVisualScroll) {
+            didInitialVisualScroll = true
+            val initLen = latestState.initialText.length
+            val initOffset = latestState.initialCursorOffset
+            if (initLen > 0 && initOffset > 0) {
+                val frac = (initOffset.toDouble() / initLen.toDouble()).coerceIn(0.0, 1.0)
+                visualScrollFraction = frac.toFloat()
+                delay(80)
+                wv.evalStudioRaw("window.StudioEditor && window.StudioEditor.scrollToFraction($frac);")
+            }
+        }
     }
 
-    val latestBaselineHtml by rememberUpdatedState(baselineHtml)
-    val latestHasUnsaved by rememberUpdatedState(hasUnsavedChanges)
-    val latestSourceFieldValue by rememberUpdatedState(sourceFieldValue)
-    val latestEditorMode by rememberUpdatedState(editorMode)
-    val latestLiveHtml by rememberUpdatedState(liveHtml)
-    val latestWebView by rememberUpdatedState(studioWebView)
-    val latestOnSave by rememberUpdatedState(onSave)
-    val latestOnAppendChapter by rememberUpdatedState(onAppendChapter)
+    // Keep Visual find highlights synced when query or mode changes
+    LaunchedEffect(showFindBar, findQuery, editorMode, studioWebView, isWebViewReady) {
+        if (editorMode != StudioEditorMode.VISUAL) return@LaunchedEffect
+        val wv = studioWebView ?: return@LaunchedEffect
+        if (!isWebViewReady) return@LaunchedEffect
+        if (!showFindBar || findQuery.isEmpty()) {
+            visualFindCount = 0
+            visualFindIndex = -1
+            wv.evalStudioCall("clearFind")
+        } else {
+            val quoted = JSONObject.quote(findQuery)
+            wv.evaluateJavascript(
+                "(function(){ return window.StudioEditor ? window.StudioEditor.findMatches($quoted) : '{\"count\":0,\"index\":-1}'; })();",
+            ) { raw ->
+                val (count, index) = parseFindResultJson(decodeJsEvaluatedString(raw))
+                visualFindCount = count
+                visualFindIndex = index
+            }
+        }
+    }
 
     val fetchCurrentHtml: ((String) -> Unit) -> Unit = remember {
         { callback ->
@@ -469,16 +613,21 @@ private fun AnimatedVisibilityScope.QuickEditContent(
             if (wv == null) {
                 callback(latestLiveHtml)
             } else {
-                wv.evaluateJavascript(
-                    "(function(){ return window.StudioEditor ? window.StudioEditor.getHtml() : ''; })();",
-                ) { raw ->
-                    val decoded = decodeJsEvaluatedString(raw)
-                    val resolved = if (decoded != null && (decoded.isNotEmpty() || latestLiveHtml.isEmpty())) {
-                        decoded
-                    } else {
-                        latestLiveHtml
+                val dispatched = runCatching {
+                    wv.evaluateJavascript(
+                        "(function(){ return window.StudioEditor ? window.StudioEditor.getHtml() : ''; })();",
+                    ) { raw ->
+                        val decoded = decodeJsEvaluatedString(raw)
+                        val resolved = if (decoded != null && (decoded.isNotEmpty() || latestLiveHtml.isEmpty())) {
+                            decoded
+                        } else {
+                            latestLiveHtml
+                        }
+                        callback(resolved)
                     }
-                    callback(resolved)
+                }.isSuccess
+                if (!dispatched) {
+                    callback(latestLiveHtml)
                 }
             }
         }
@@ -505,8 +654,18 @@ private fun AnimatedVisibilityScope.QuickEditContent(
 
     val switchMode: (StudioEditorMode) -> Unit = remember(coroutineScope) {
         { targetMode ->
-            if (targetMode != latestEditorMode && !isSwitchingMode && !state.isLoading && !state.isSaving && !isExportingSave) {
+            if (
+                targetMode != latestEditorMode &&
+                !latestIsSwitchingMode &&
+                !latestState.isLoading &&
+                !latestState.isSaving &&
+                !latestIsExportingSave
+            ) {
                 if (targetMode == StudioEditorMode.SOURCE) {
+                    // Fetch HTML BEFORE flipping isSwitchingMode so WebView isn't disposed mid-eval.
+                    latestWebView?.evalStudioCall("clearFind")
+                    visualFindCount = 0
+                    visualFindIndex = -1
                     isSwitchingMode = true
                     fetchCurrentHtml { freshHtml ->
                         coroutineScope.launch {
@@ -549,7 +708,13 @@ private fun AnimatedVisibilityScope.QuickEditContent(
 
     val handleSaveClick: () -> Unit = remember(coroutineScope) {
         {
-            if (isVisible && !state.isLoading && !state.isSaving && !isExportingSave && !isSwitchingMode) {
+            if (
+                latestIsVisible &&
+                !latestState.isLoading &&
+                !latestState.isSaving &&
+                !latestIsExportingSave &&
+                !latestIsSwitchingMode
+            ) {
                 isExportingSave = true
                 fetchCurrentMarkdown { markdown ->
                     isExportingSave = false
@@ -561,17 +726,25 @@ private fun AnimatedVisibilityScope.QuickEditContent(
 
     val handleInsertTemplate: (StudioTemplate) -> Unit = remember(coroutineScope) {
         { template ->
-            showTemplatesSheet = false
-            hasUnsavedChanges = true
-            if (latestEditorMode == StudioEditorMode.VISUAL) {
-                val safeTemplateHtml = HtmlTableCleaner.sanitizeStudioHtml(template.html)
-                latestWebView?.evalStudioCall("insertHtml", safeTemplateHtml)
-            } else {
-                sourceFieldValue = insertTextAtCursor(
-                    tfv = latestSourceFieldValue,
-                    snippet = template.markdownFallback,
-                    ensureBlankLines = true,
-                )
+            if (
+                latestIsVisible &&
+                !latestState.isLoading &&
+                !latestState.isSaving &&
+                !latestIsExportingSave &&
+                !latestIsSwitchingMode
+            ) {
+                showTemplatesSheet = false
+                hasUnsavedChanges = true
+                if (latestEditorMode == StudioEditorMode.VISUAL) {
+                    val safeTemplateHtml = HtmlTableCleaner.sanitizeStudioHtml(template.html)
+                    latestWebView?.evalStudioCall("insertHtml", safeTemplateHtml)
+                } else {
+                    sourceFieldValue = insertTextAtCursor(
+                        tfv = latestSourceFieldValue,
+                        snippet = template.markdownFallback,
+                        ensureBlankLines = true,
+                    )
+                }
             }
         }
     }
@@ -581,7 +754,13 @@ private fun AnimatedVisibilityScope.QuickEditContent(
             val cleanedChapter = rawChapterContent.trim()
             if (cleanedChapter.isEmpty()) {
                 Toast.makeText(context, "Nothing to append", Toast.LENGTH_SHORT).show()
-            } else {
+            } else if (
+                latestIsVisible &&
+                !latestState.isLoading &&
+                !latestState.isSaving &&
+                !latestIsExportingSave &&
+                !latestIsSwitchingMode
+            ) {
                 val externalAppender = latestOnAppendChapter
                 if (externalAppender != null && !latestHasUnsaved) {
                     showAppendDialog = false
@@ -620,23 +799,59 @@ private fun AnimatedVisibilityScope.QuickEditContent(
         }
     }
 
+    val handleOpenOutline: () -> Unit = remember(coroutineScope) {
+        {
+            if (latestIsVisible && !latestState.isLoading && !latestIsSwitchingMode) {
+                fetchCurrentMarkdown { currentMd ->
+                    coroutineScope.launch {
+                        val extracted = withContext(Dispatchers.Default) {
+                            runCatching { MarkdownStudioConverter.extractHeadings(currentMd) }
+                                .getOrDefault(emptyList())
+                        }
+                        outlineHeadings = extracted
+                        showOutlineDialog = true
+                    }
+                }
+            }
+        }
+    }
+
+    val jumpSourceToOffset: (Int) -> Unit = { offset ->
+        val safeOffset = offset.coerceIn(0, sourceFieldValue.text.length)
+        sourceFieldValue = sourceFieldValue.copy(selection = TextRange(safeOffset))
+        pendingSourceJumpOffset = safeOffset
+    }
+
+    val jumpSourceToRange: (IntRange) -> Unit = { range ->
+        val maxLen = sourceFieldValue.text.length
+        val start = range.first.coerceIn(0, maxLen)
+        val end = (range.last + 1).coerceIn(start, maxLen)
+        sourceFieldValue = sourceFieldValue.copy(selection = TextRange(start, end))
+        pendingSourceJumpOffset = start
+    }
+
     val isBusy = state.isLoading || state.isSaving || isExportingSave || isSwitchingMode || isConvertingHtml
     val editorActionsEnabled = isVisible && !isBusy
 
     val requestClose = {
-        if (isVisible && !state.isSaving && !isExportingSave) {
-            if (hasUnsavedChanges) {
+        if (latestIsVisible && !latestState.isSaving && !latestIsExportingSave) {
+            if (latestHasUnsaved) {
                 showDiscardDialog = true
             } else {
-                onDismiss()
+                latestOnDismiss()
             }
         }
     }
 
     BackHandler(enabled = isVisible) {
         when {
+            showOutlineDialog -> showOutlineDialog = false
             showTemplatesSheet -> showTemplatesSheet = false
             showAppendDialog -> showAppendDialog = false
+            showFindBar -> {
+                showFindBar = false
+                studioWebView?.evalStudioCall("clearFind")
+            }
             else -> requestClose()
         }
     }
@@ -792,13 +1007,14 @@ private fun AnimatedVisibilityScope.QuickEditContent(
                         }
                     }
 
-                    // Row 2: Visual | Source pill toggle + Templates (+) + Append Chapter
+                    // Row 2: Visual | Source pill toggle + Template + Search + Outline + Append + External
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState())
                             .padding(start = 12.dp, end = 12.dp, bottom = 8.dp),
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
                     ) {
                         StudioModeTogglePill(
                             selectedMode = editorMode,
@@ -808,7 +1024,7 @@ private fun AnimatedVisibilityScope.QuickEditContent(
                             onSelectMode = switchMode,
                         )
 
-                        Spacer(modifier = Modifier.weight(1f))
+                        Spacer(modifier = Modifier.width(4.dp))
 
                         // Templates (+) button
                         Surface(
@@ -819,20 +1035,66 @@ private fun AnimatedVisibilityScope.QuickEditContent(
                             contentColor = cs.onSecondaryContainer,
                         ) {
                             Row(
-                                modifier = Modifier.padding(horizontal = 11.dp, vertical = 7.dp),
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
                                 verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                horizontalArrangement = Arrangement.spacedBy(3.dp),
                             ) {
                                 Icon(
                                     imageVector = Icons.Rounded.Add,
                                     contentDescription = "Insert template",
-                                    modifier = Modifier.size(17.dp),
+                                    modifier = Modifier.size(16.dp),
                                 )
                                 Text(
                                     text = "Template",
                                     style = MaterialTheme.typography.labelMedium,
                                     fontWeight = FontWeight.SemiBold,
                                     maxLines = 1,
+                                )
+                            }
+                        }
+
+                        // Find & Replace button
+                        Surface(
+                            onClick = {
+                                val next = !showFindBar
+                                showFindBar = next
+                                if (!next) {
+                                    studioWebView?.evalStudioCall("clearFind")
+                                    visualFindCount = 0
+                                    visualFindIndex = -1
+                                }
+                            },
+                            enabled = editorActionsEnabled,
+                            shape = CircleShape,
+                            color = if (showFindBar) cs.primaryContainer else chromeContainerColor,
+                            contentColor = if (showFindBar) cs.onPrimaryContainer else cs.onSurface,
+                            border = BorderStroke(1.dp, chromeBorderColor),
+                            modifier = Modifier.size(34.dp),
+                        ) {
+                            Box(contentAlignment = Alignment.Center) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Search,
+                                    contentDescription = "Find and replace",
+                                    modifier = Modifier.size(18.dp),
+                                )
+                            }
+                        }
+
+                        // Chapter Outline Jump button
+                        Surface(
+                            onClick = handleOpenOutline,
+                            enabled = editorActionsEnabled,
+                            shape = CircleShape,
+                            color = chromeContainerColor,
+                            contentColor = cs.onSurface,
+                            border = BorderStroke(1.dp, chromeBorderColor),
+                            modifier = Modifier.size(34.dp),
+                        ) {
+                            Box(contentAlignment = Alignment.Center) {
+                                Icon(
+                                    imageVector = Icons.AutoMirrored.Rounded.List,
+                                    contentDescription = "Chapter outline",
+                                    modifier = Modifier.size(18.dp),
                                 )
                             }
                         }
@@ -855,6 +1117,148 @@ private fun AnimatedVisibilityScope.QuickEditContent(
                                 )
                             }
                         }
+
+                        // Quiet Open in External App safety hatch
+                        if (onOpenExternal != null) {
+                            Surface(
+                                onClick = { latestOnOpenExternal?.invoke() },
+                                enabled = isVisible && !state.isLoading && !state.isSaving && !isExportingSave,
+                                shape = CircleShape,
+                                color = chromeContainerColor,
+                                contentColor = cs.onSurfaceVariant,
+                                border = BorderStroke(1.dp, chromeBorderColor),
+                                modifier = Modifier.size(34.dp),
+                            ) {
+                                Box(contentAlignment = Alignment.Center) {
+                                    Icon(
+                                        imageVector = Icons.AutoMirrored.Rounded.OpenInNew,
+                                        contentDescription = "Open in external editor",
+                                        modifier = Modifier.size(17.dp),
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    // Collapsible Find & Replace Bar
+                    AnimatedVisibility(
+                        visible = showFindBar,
+                        enter = expandVertically(expandFrom = Alignment.Top) + fadeIn(tween(150)),
+                        exit = shrinkVertically(shrinkTowards = Alignment.Top) + fadeOut(tween(120)),
+                    ) {
+                        val isVisualFind = editorMode == StudioEditorMode.VISUAL
+                        val matchCount = if (isVisualFind) visualFindCount else sourceMatchRanges.size
+                        val activeDisplayIndex = when {
+                            matchCount == 0 -> 0
+                            isVisualFind -> (visualFindIndex + 1).coerceIn(1, matchCount)
+                            else -> (sourceFindIndex + 1).coerceIn(1, matchCount)
+                        }
+                        val jumpFind: (Int) -> Unit = { delta ->
+                            if (matchCount > 0) {
+                                if (isVisualFind) {
+                                    val nextIdx = (visualFindIndex + delta).let { ((it % matchCount) + matchCount) % matchCount }
+                                    studioWebView?.evaluateJavascript(
+                                        "(function(){ return window.StudioEditor ? window.StudioEditor.jumpToMatch($nextIdx) : '{\"count\":0,\"index\":-1}'; })();",
+                                    ) { raw ->
+                                        val (count, index) = parseFindResultJson(decodeJsEvaluatedString(raw))
+                                        visualFindCount = count
+                                        visualFindIndex = index
+                                    }
+                                } else {
+                                    val nextIdx = (sourceFindIndex + delta).let { ((it % matchCount) + matchCount) % matchCount }
+                                    sourceFindIndex = nextIdx
+                                    jumpSourceToRange(sourceMatchRanges[nextIdx])
+                                }
+                            }
+                        }
+                        val doReplaceOne: () -> Unit = {
+                            if (matchCount > 0) {
+                                hasUnsavedChanges = true
+                                if (isVisualFind) {
+                                    val quotedRep = JSONObject.quote(replaceQuery)
+                                    studioWebView?.evaluateJavascript(
+                                        "(function(){ return window.StudioEditor ? window.StudioEditor.replaceCurrent($quotedRep) : '{\"count\":0,\"index\":-1}'; })();",
+                                    ) { raw ->
+                                        val (count, index) = parseFindResultJson(decodeJsEvaluatedString(raw))
+                                        visualFindCount = count
+                                        visualFindIndex = index
+                                    }
+                                } else {
+                                    val range = sourceMatchRanges[sourceFindIndex.coerceIn(0, sourceMatchRanges.lastIndex)]
+                                    val text = sourceFieldValue.text
+                                    val start = range.first.coerceIn(0, text.length)
+                                    val end = (range.last + 1).coerceIn(start, text.length)
+                                    val updated = text.substring(0, start) + replaceQuery + text.substring(end)
+                                    sourceFieldValue = TextFieldValue(
+                                        text = updated,
+                                        selection = TextRange(start + replaceQuery.length),
+                                    )
+                                }
+                            }
+                        }
+                        val doReplaceAll: () -> Unit = {
+                            if (findQuery.isNotEmpty()) {
+                                if (isVisualFind) {
+                                    val quotedQ = JSONObject.quote(findQuery)
+                                    val quotedRep = JSONObject.quote(replaceQuery)
+                                    studioWebView?.evaluateJavascript(
+                                        "(function(){ return window.StudioEditor ? window.StudioEditor.replaceAll($quotedQ, $quotedRep) : '{\"count\":0,\"index\":-1,\"replaced\":0}'; })();",
+                                    ) { raw ->
+                                        val decoded = decodeJsEvaluatedString(raw)
+                                        val replaced = runCatching { JSONObject(decoded ?: "{}").optInt("replaced", 0) }.getOrDefault(0)
+                                        visualFindCount = 0
+                                        visualFindIndex = -1
+                                        if (replaced > 0) {
+                                            hasUnsavedChanges = true
+                                            Toast.makeText(context, "Replaced $replaced match${if (replaced == 1) "" else "es"}", Toast.LENGTH_SHORT).show()
+                                        }
+                                    }
+                                } else {
+                                    val ranges = sourceMatchRanges
+                                    if (ranges.isNotEmpty()) {
+                                        val sb = StringBuilder()
+                                        val text = sourceFieldValue.text
+                                        var cursor = 0
+                                        for (r in ranges) {
+                                            if (r.first >= cursor && r.last < text.length) {
+                                                sb.append(text, cursor, r.first)
+                                                sb.append(replaceQuery)
+                                                cursor = r.last + 1
+                                            }
+                                        }
+                                        if (cursor < text.length) sb.append(text, cursor, text.length)
+                                        sourceFieldValue = TextFieldValue(
+                                            text = sb.toString(),
+                                            selection = TextRange(0),
+                                        )
+                                        sourceFindIndex = 0
+                                        hasUnsavedChanges = true
+                                        Toast.makeText(context, "Replaced ${ranges.size} match${if (ranges.size == 1) "" else "es"}", Toast.LENGTH_SHORT).show()
+                                    }
+                                }
+                            }
+                        }
+
+                        StudioFindReplaceBar(
+                            findQuery = findQuery,
+                            replaceQuery = replaceQuery,
+                            matchLabel = if (findQuery.isEmpty()) "" else "$activeDisplayIndex / $matchCount",
+                            hasMatches = matchCount > 0,
+                            containerColor = chromeContainerColor,
+                            borderColor = chromeBorderColor,
+                            onFindQueryChange = { findQuery = it },
+                            onReplaceQueryChange = { replaceQuery = it },
+                            onPrev = { jumpFind(-1) },
+                            onNext = { jumpFind(1) },
+                            onReplaceOne = doReplaceOne,
+                            onReplaceAll = doReplaceAll,
+                            onClose = {
+                                showFindBar = false
+                                studioWebView?.evalStudioCall("clearFind")
+                                visualFindCount = 0
+                                visualFindIndex = -1
+                            },
+                        )
                     }
 
                     HorizontalDivider(
@@ -897,7 +1301,7 @@ private fun AnimatedVisibilityScope.QuickEditContent(
                     ),
             ) {
                 when {
-                    state.isLoading || isConvertingHtml || isSwitchingMode -> {
+                    state.isLoading || isConvertingHtml -> {
                         ExpressiveLoadingIndicator(
                             modifier = Modifier.align(Alignment.Center),
                         )
@@ -928,32 +1332,59 @@ private fun AnimatedVisibilityScope.QuickEditContent(
                             onCursorContextChanged = { contextJson ->
                                 cursorContext = StudioCursorContext.fromJson(contextJson)
                             },
+                            onScrollFractionChanged = { frac ->
+                                if (!latestIsDraggingScrollbar) {
+                                    visualScrollFraction = frac.toFloat().coerceIn(0f, 1f)
+                                }
+                            },
                         )
+
+                        if (!isSwitchingMode) {
+                            StudioFastScrollbar(
+                                fraction = visualScrollFraction,
+                                onFractionChange = { next ->
+                                    visualScrollFraction = next
+                                    studioWebView?.evalStudioRaw("window.StudioEditor && window.StudioEditor.scrollToFraction($next);")
+                                },
+                                onDragStateChanged = { dragging -> isDraggingScrollbar = dragging },
+                                modifier = Modifier.align(Alignment.CenterEnd),
+                            )
+                        }
                     }
 
                     else -> {
-                        val scrollState = rememberScrollState()
-                        var textLayoutResult by remember { mutableStateOf<TextLayoutResult?>(null) }
-                        var didInitialScroll by remember(state.initialText, state.initialCursorOffset) {
+                        var didInitialSourceScroll by remember(state.initialText, state.initialCursorOffset) {
                             mutableStateOf(false)
                         }
                         val viewportMarginPx = with(LocalDensity.current) { 72.dp.toPx() }
 
-                        LaunchedEffect(textLayoutResult, didInitialScroll) {
-                            val layout = textLayoutResult ?: return@LaunchedEffect
-                            if (!didInitialScroll && state.initialCursorOffset > 0 && !isMarkdown) {
+                        LaunchedEffect(sourceTextLayoutResult, didInitialSourceScroll) {
+                            val layout = sourceTextLayoutResult ?: return@LaunchedEffect
+                            if (!didInitialSourceScroll && state.initialCursorOffset > 0 && !isMarkdown) {
                                 val safeOffset = state.initialCursorOffset.coerceIn(0, sourceFieldValue.text.length)
                                 val line = layout.getLineForOffset(safeOffset)
                                 val lineTop = layout.getLineTop(line)
-                                scrollState.scrollTo((lineTop - viewportMarginPx).toInt().coerceAtLeast(0))
-                                didInitialScroll = true
+                                sourceScrollState.scrollTo((lineTop - viewportMarginPx).toInt().coerceAtLeast(0))
+                                didInitialSourceScroll = true
                             }
+                        }
+
+                        LaunchedEffect(pendingSourceJumpOffset, sourceTextLayoutResult) {
+                            val targetOffset = pendingSourceJumpOffset ?: return@LaunchedEffect
+                            val layout = sourceTextLayoutResult ?: return@LaunchedEffect
+                            val safeOffset = targetOffset.coerceIn(0, sourceFieldValue.text.length)
+                            val line = layout.getLineForOffset(safeOffset)
+                            val lineTop = layout.getLineTop(line)
+                            sourceScrollState.animateScrollTo(
+                                (lineTop - viewportMarginPx).toInt().coerceAtLeast(0),
+                            )
+                            pendingSourceJumpOffset = null
                         }
 
                         BasicTextField(
                             value = sourceFieldValue,
                             onValueChange = { updated ->
-                                if (updated.text != sourceFieldValue.text) {
+                                if (updated.text != latestSourceFieldValue.text) {
                                     hasUnsavedChanges = true
                                 }
                                 sourceFieldValue = updated
@@ -966,12 +1397,40 @@ private fun AnimatedVisibilityScope.QuickEditContent(
                                 color = pageTextColor,
                             ),
                             cursorBrush = SolidColor(cs.primary),
-                            onTextLayout = { textLayoutResult = it },
+                            onTextLayout = { sourceTextLayoutResult = it },
                             modifier = Modifier
                                 .fillMaxSize()
-                                .verticalScroll(scrollState)
-                                .padding(horizontal = horizontalMarginDp, vertical = 14.dp),
+                                .verticalScroll(sourceScrollState)
+                                .padding(start = horizontalMarginDp, end = horizontalMarginDp + 12.dp, top = 14.dp, bottom = 14.dp),
                         )
+
+                        if (sourceScrollState.maxValue > 0) {
+                            val sourceFraction = (sourceScrollState.value.toFloat() / sourceScrollState.maxValue.toFloat())
+                                .coerceIn(0f, 1f)
+                            StudioFastScrollbar(
+                                fraction = sourceFraction,
+                                onFractionChange = { next ->
+                                    val targetPx = (next * sourceScrollState.maxValue).roundToInt()
+                                    coroutineScope.launch {
+                                        sourceScrollState.scrollTo(targetPx)
+                                    }
+                                },
+                                onDragStateChanged = { dragging -> isDraggingScrollbar = dragging },
+                                modifier = Modifier.align(Alignment.CenterEnd),
+                            )
+                        }
+                    }
+                }
+
+                if (isSwitchingMode && !state.isLoading && !isConvertingHtml) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .background(pageBgColor.copy(alpha = 0.72f))
+                            .consumeClick(),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        ExpressiveLoadingIndicator()
                     }
                 }
             }
@@ -1189,7 +1648,7 @@ private fun AnimatedVisibilityScope.QuickEditContent(
                             icon = Icons.Rounded.FormatListBulleted,
                             contentDescription = "Bullet list",
                             enabled = editorActionsEnabled,
-                            isActive = false,
+                            isActive = isVisual && cursorContext.isBulletList,
                             onClick = {
                                 hasUnsavedChanges = true
                                 if (isVisual) {
@@ -1296,6 +1755,21 @@ private fun AnimatedVisibilityScope.QuickEditContent(
         )
     }
 
+    if (showOutlineDialog) {
+        StudioOutlineDialog(
+            headings = outlineHeadings,
+            onDismiss = { showOutlineDialog = false },
+            onSelectHeading = { index, heading ->
+                showOutlineDialog = false
+                if (editorMode == StudioEditorMode.VISUAL) {
+                    studioWebView?.evalStudioRaw("window.StudioEditor && window.StudioEditor.scrollToHeading($index);")
+                } else {
+                    jumpSourceToOffset(heading.charOffset)
+                }
+            },
+        )
+    }
+
     if (showDiscardDialog) {
         AlertDialog(
             onDismissRequest = { showDiscardDialog = false },
@@ -1332,11 +1806,13 @@ private fun StudioWebViewEditor(
     onPageReady: (WebView) -> Unit,
     onContentChanged: (String) -> Unit,
     onCursorContextChanged: (String) -> Unit,
+    onScrollFractionChanged: (Double) -> Unit,
 ) {
     val context = LocalContext.current
     val latestOnPageReady by rememberUpdatedState(onPageReady)
     val latestOnContentChanged by rememberUpdatedState(onContentChanged)
     val latestOnCursorContextChanged by rememberUpdatedState(onCursorContextChanged)
+    val latestOnScrollFractionChanged by rememberUpdatedState(onScrollFractionChanged)
 
     val webView = remember(context) {
         var didSignalReady = false
@@ -1347,7 +1823,7 @@ private fun StudioWebViewEditor(
             )
             setBackgroundColor(pageBgArgb)
             overScrollMode = View.OVER_SCROLL_NEVER
-            isVerticalScrollBarEnabled = true
+            isVerticalScrollBarEnabled = false
             isHorizontalScrollBarEnabled = false
             isFocusable = true
             isFocusableInTouchMode = true
@@ -1383,6 +1859,7 @@ private fun StudioWebViewEditor(
                 },
                 onContentChangedCallback = { html -> latestOnContentChanged(html) },
                 onCursorContextChangedCallback = { json -> latestOnCursorContextChanged(json) },
+                onScrollFractionChangedCallback = { frac -> latestOnScrollFractionChanged(frac) },
             )
             addJavascriptInterface(bridge, STUDIO_BRIDGE_NAME)
 
@@ -1774,6 +2251,393 @@ private fun AppendChapterDialog(
             }
         },
     )
+}
+
+@Composable
+private fun StudioFastScrollbar(
+    fraction: Float,
+    onFractionChange: (Float) -> Unit,
+    onDragStateChanged: (Boolean) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val cs = MaterialTheme.colorScheme
+    val density = LocalDensity.current
+    var isDragging by remember { mutableStateOf(false) }
+    val latestOnFractionChange by rememberUpdatedState(onFractionChange)
+    val latestOnDragStateChanged by rememberUpdatedState(onDragStateChanged)
+
+    BoxWithConstraints(
+        modifier = modifier
+            .fillMaxHeight()
+            .width(24.dp)
+            .padding(vertical = 8.dp),
+        contentAlignment = Alignment.TopCenter,
+    ) {
+        val thumbHeightDp = 44.dp
+        val trackHeightPx = with(density) { (maxHeight - thumbHeightDp).coerceAtLeast(1.dp).toPx() }
+        val latestTrackHeightPx by rememberUpdatedState(trackHeightPx)
+        val clampedFraction = fraction.coerceIn(0f, 1f)
+        val thumbOffsetY = (clampedFraction * trackHeightPx).roundToInt()
+
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .pointerInput(Unit) {
+                    detectTapGestures { offset ->
+                        val next = (offset.y / latestTrackHeightPx).coerceIn(0f, 1f)
+                        latestOnFractionChange(next)
+                    }
+                }
+                .pointerInput(Unit) {
+                    detectVerticalDragGestures(
+                        onDragStart = { startOffset ->
+                            isDragging = true
+                            latestOnDragStateChanged(true)
+                            val next = (startOffset.y / latestTrackHeightPx).coerceIn(0f, 1f)
+                            latestOnFractionChange(next)
+                        },
+                        onVerticalDrag = { change, _ ->
+                            change.consume()
+                            val next = (change.position.y / latestTrackHeightPx).coerceIn(0f, 1f)
+                            latestOnFractionChange(next)
+                        },
+                        onDragEnd = {
+                            isDragging = false
+                            latestOnDragStateChanged(false)
+                        },
+                        onDragCancel = {
+                            isDragging = false
+                            latestOnDragStateChanged(false)
+                        },
+                    )
+                },
+            contentAlignment = Alignment.TopCenter,
+        ) {
+            // Subtle track
+            Box(
+                modifier = Modifier
+                    .fillMaxHeight()
+                    .width(3.dp)
+                    .background(
+                        color = cs.outlineVariant.copy(alpha = if (isDragging) 0.55f else 0.25f),
+                        shape = CircleShape,
+                    ),
+            )
+            // Draggable pill thumb
+            Box(
+                modifier = Modifier
+                    .offset { IntOffset(0, thumbOffsetY) }
+                    .width(if (isDragging) 8.dp else 5.dp)
+                    .height(thumbHeightDp)
+                    .background(
+                        color = if (isDragging) cs.primary else cs.onSurfaceVariant.copy(alpha = 0.48f),
+                        shape = CircleShape,
+                    ),
+            )
+        }
+    }
+}
+
+@Composable
+private fun StudioFindReplaceBar(
+    findQuery: String,
+    replaceQuery: String,
+    matchLabel: String,
+    hasMatches: Boolean,
+    containerColor: Color,
+    borderColor: Color,
+    onFindQueryChange: (String) -> Unit,
+    onReplaceQueryChange: (String) -> Unit,
+    onPrev: () -> Unit,
+    onNext: () -> Unit,
+    onReplaceOne: () -> Unit,
+    onReplaceAll: () -> Unit,
+    onClose: () -> Unit,
+) {
+    val cs = MaterialTheme.colorScheme
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(start = 12.dp, end = 12.dp, bottom = 8.dp),
+        verticalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        // Row A: Find input + counter + Prev/Next + Close
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            Surface(
+                modifier = Modifier
+                    .weight(1f)
+                    .height(36.dp),
+                shape = RoundedCornerShape(12.dp),
+                color = containerColor,
+                border = BorderStroke(1.dp, borderColor),
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(horizontal = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Search,
+                        contentDescription = null,
+                        tint = cs.onSurfaceVariant,
+                        modifier = Modifier.size(16.dp),
+                    )
+                    Box(modifier = Modifier.weight(1f)) {
+                        if (findQuery.isEmpty()) {
+                            Text(
+                                text = "Find…",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = cs.onSurfaceVariant,
+                                maxLines = 1,
+                            )
+                        }
+                        BasicTextField(
+                            value = findQuery,
+                            onValueChange = onFindQueryChange,
+                            singleLine = true,
+                            textStyle = MaterialTheme.typography.bodySmall.copy(color = cs.onSurface),
+                            cursorBrush = SolidColor(cs.primary),
+                            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                            keyboardActions = KeyboardActions(onSearch = { onNext() }),
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                    }
+                    if (matchLabel.isNotEmpty()) {
+                        Text(
+                            text = matchLabel,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = if (hasMatches) cs.primary else cs.error,
+                            fontWeight = FontWeight.Medium,
+                            maxLines = 1,
+                        )
+                    }
+                }
+            }
+            StudioMiniCircleIconButton(
+                icon = Icons.Rounded.KeyboardArrowUp,
+                contentDescription = "Previous match",
+                enabled = hasMatches,
+                onClick = onPrev,
+            )
+            StudioMiniCircleIconButton(
+                icon = Icons.Rounded.KeyboardArrowDown,
+                contentDescription = "Next match",
+                enabled = hasMatches,
+                onClick = onNext,
+            )
+            StudioMiniCircleIconButton(
+                icon = Icons.Rounded.Close,
+                contentDescription = "Close find",
+                enabled = true,
+                onClick = onClose,
+            )
+        }
+
+        // Row B: Replace input + Replace + All
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            Surface(
+                modifier = Modifier
+                    .weight(1f)
+                    .height(34.dp),
+                shape = RoundedCornerShape(12.dp),
+                color = containerColor,
+                border = BorderStroke(1.dp, borderColor),
+            ) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(horizontal = 10.dp),
+                    contentAlignment = Alignment.CenterStart,
+                ) {
+                    if (replaceQuery.isEmpty()) {
+                        Text(
+                            text = "Replace with…",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = cs.onSurfaceVariant,
+                            maxLines = 1,
+                        )
+                    }
+                    BasicTextField(
+                        value = replaceQuery,
+                        onValueChange = onReplaceQueryChange,
+                        singleLine = true,
+                        textStyle = MaterialTheme.typography.bodySmall.copy(color = cs.onSurface),
+                        cursorBrush = SolidColor(cs.primary),
+                        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
+                        keyboardActions = KeyboardActions(onDone = { onReplaceOne() }),
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                }
+            }
+            Surface(
+                onClick = onReplaceOne,
+                enabled = hasMatches,
+                shape = CircleShape,
+                color = if (hasMatches) cs.secondaryContainer else containerColor,
+                contentColor = if (hasMatches) cs.onSecondaryContainer else cs.onSurface.copy(alpha = 0.36f),
+            ) {
+                Text(
+                    text = "Replace",
+                    style = MaterialTheme.typography.labelSmall,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1,
+                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                )
+            }
+            Surface(
+                onClick = onReplaceAll,
+                enabled = hasMatches,
+                shape = CircleShape,
+                color = if (hasMatches) cs.primaryContainer else containerColor,
+                contentColor = if (hasMatches) cs.onPrimaryContainer else cs.onSurface.copy(alpha = 0.36f),
+            ) {
+                Text(
+                    text = "All",
+                    style = MaterialTheme.typography.labelSmall,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1,
+                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun StudioMiniCircleIconButton(
+    icon: ImageVector,
+    contentDescription: String,
+    enabled: Boolean,
+    onClick: () -> Unit,
+) {
+    val cs = MaterialTheme.colorScheme
+    Surface(
+        onClick = onClick,
+        enabled = enabled,
+        shape = CircleShape,
+        color = Color.Transparent,
+        contentColor = if (enabled) cs.onSurface else cs.onSurface.copy(alpha = 0.32f),
+        modifier = Modifier.size(32.dp),
+    ) {
+        Box(contentAlignment = Alignment.Center) {
+            Icon(
+                imageVector = icon,
+                contentDescription = contentDescription,
+                modifier = Modifier.size(18.dp),
+            )
+        }
+    }
+}
+
+@Composable
+private fun StudioOutlineDialog(
+    headings: List<MarkdownStudioConverter.MarkdownHeading>,
+    onDismiss: () -> Unit,
+    onSelectHeading: (Int, MarkdownStudioConverter.MarkdownHeading) -> Unit,
+) {
+    val cs = MaterialTheme.colorScheme
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = {
+            Text(
+                text = "Chapter Outline",
+                style = MaterialTheme.typography.titleMedium,
+                fontWeight = FontWeight.SemiBold,
+            )
+        },
+        text = {
+            if (headings.isEmpty()) {
+                Text(
+                    text = "No headings found yet. Add H1 or H2 headings to jump between sections.",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = cs.onSurfaceVariant,
+                )
+            } else {
+                LazyColumn(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(320.dp),
+                    verticalArrangement = Arrangement.spacedBy(2.dp),
+                ) {
+                    itemsIndexed(headings) { index, heading ->
+                        val indentDp = ((heading.level - 1).coerceIn(0, 4) * 14).dp
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable { onSelectHeading(index, heading) }
+                                .padding(start = indentDp, top = 8.dp, bottom = 8.dp, end = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Surface(
+                                shape = RoundedCornerShape(6.dp),
+                                color = if (heading.level == 1) cs.primaryContainer else cs.surfaceContainerHigh,
+                                contentColor = if (heading.level == 1) cs.onPrimaryContainer else cs.onSurfaceVariant,
+                            ) {
+                                Text(
+                                    text = "H${heading.level}",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = FontWeight.Bold,
+                                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+                                )
+                            }
+                            Text(
+                                text = heading.title,
+                                style = if (heading.level == 1) {
+                                    MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold)
+                                } else {
+                                    MaterialTheme.typography.bodyMedium
+                                },
+                                color = cs.onSurface,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f),
+                            )
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = onDismiss) {
+                Text("Close")
+            }
+        },
+    )
+}
+
+private fun findRangesInSource(text: String, query: String): List<IntRange> {
+    if (text.isEmpty() || query.isEmpty()) return emptyList()
+    val results = mutableListOf<IntRange>()
+    var searchFrom = 0
+    val step = query.length.coerceAtLeast(1)
+    while (searchFrom <= text.length - step) {
+        val idx = text.indexOf(query, startIndex = searchFrom, ignoreCase = true)
+        if (idx < 0) break
+        results.add(idx until (idx + step))
+        searchFrom = idx + step
+    }
+    return results
+}
+
+private fun parseFindResultJson(raw: String?): Pair<Int, Int> {
+    if (raw.isNullOrBlank()) return 0 to -1
+    return runCatching {
+        val obj = JSONObject(raw)
+        val count = obj.optInt("count", 0).coerceAtLeast(0)
+        val index = obj.optInt("index", -1)
+        count to index
+    }.getOrDefault(0 to -1)
 }
 
 private fun isAllowedStudioAssetUrl(url: String): Boolean {

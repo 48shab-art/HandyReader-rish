@@ -425,6 +425,7 @@ fun HomeScreen(
     var showMetadataModal by viewModel.showMetadataModal
 
     var showSelectDirectoryDialog by remember { mutableStateOf(false) }
+    var showCreateNewFileDialog by remember { mutableStateOf(false) }
     var fabExpanded by remember { mutableStateOf(false) }
     var selectionFabExpanded by remember { mutableStateOf(false) }
     var showShelfPickerDialog by rememberSaveable { mutableStateOf(false) }
@@ -1030,6 +1031,7 @@ fun HomeScreen(
                 LibraryFabSpeedDialMenu(
                     isExpanded = fabExpanded,
                     onDismiss = { fabExpanded = false },
+                    onCreateNewFileClick = { showCreateNewFileDialog = true },
                     onImportFileClick = {
                         try {
                             importFileLauncher.launch(
@@ -1206,6 +1208,108 @@ fun HomeScreen(
                     Text(stringResource(R.string.cancel))
                 }
             }
+        )
+    }
+
+    if (showCreateNewFileDialog) {
+        var newFileName by remember { mutableStateOf("") }
+        var selectedExtension by remember { mutableStateOf("md") }
+        var isCreatingNewFile by remember { mutableStateOf(false) }
+
+        AlertDialog(
+            onDismissRequest = {
+                if (!isCreatingNewFile) showCreateNewFileDialog = false
+            },
+            title = { Text("New File") },
+            text = {
+                Column(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(12.dp),
+                ) {
+                    androidx.compose.material3.OutlinedTextField(
+                        value = newFileName,
+                        onValueChange = { newFileName = it },
+                        label = { Text("File name") },
+                        placeholder = { Text("Untitled Note") },
+                        singleLine = true,
+                        enabled = !isCreatingNewFile,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(8.dp),
+                    ) {
+                        listOf("md" to ".md", "txt" to ".txt").forEach { (ext, label) ->
+                            val selected = selectedExtension == ext
+                            Surface(
+                                onClick = { if (!isCreatingNewFile) selectedExtension = ext },
+                                shape = androidx.compose.foundation.shape.CircleShape,
+                                color = if (selected) {
+                                    MaterialTheme.colorScheme.primaryContainer
+                                } else {
+                                    MaterialTheme.colorScheme.surfaceContainerHigh
+                                },
+                                contentColor = if (selected) {
+                                    MaterialTheme.colorScheme.onPrimaryContainer
+                                } else {
+                                    MaterialTheme.colorScheme.onSurfaceVariant
+                                },
+                                border = androidx.compose.foundation.BorderStroke(
+                                    width = 1.dp,
+                                    color = if (selected) {
+                                        MaterialTheme.colorScheme.primary.copy(alpha = 0.45f)
+                                    } else {
+                                        MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)
+                                    },
+                                ),
+                                modifier = Modifier.weight(1f),
+                            ) {
+                                Box(
+                                    modifier = Modifier.padding(vertical = 10.dp),
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    Text(
+                                        text = label,
+                                        style = MaterialTheme.typography.labelLarge,
+                                        fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                                        maxLines = 1,
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                Button(
+                    enabled = !isCreatingNewFile,
+                    onClick = {
+                        isCreatingNewFile = true
+                        viewModel.createNewBookFile(
+                            rawTitle = newFileName,
+                            extension = selectedExtension,
+                            onRouteReady = { route ->
+                                isCreatingNewFile = false
+                                showCreateNewFileDialog = false
+                                navController.navigate(route)
+                            },
+                            onError = {
+                                isCreatingNewFile = false
+                            },
+                        )
+                    },
+                ) {
+                    Text("Create")
+                }
+            },
+            dismissButton = {
+                TextButton(
+                    enabled = !isCreatingNewFile,
+                    onClick = { showCreateNewFileDialog = false },
+                ) {
+                    Text(stringResource(R.string.cancel))
+                }
+            },
         )
     }
 

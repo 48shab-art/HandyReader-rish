@@ -36,6 +36,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.CloudDownload
 import androidx.compose.material.icons.rounded.CreateNewFolder
+import androidx.compose.material.icons.rounded.NoteAdd
 import androidx.compose.material.icons.rounded.UploadFile
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -178,6 +179,7 @@ fun LibraryInlineAddFab(
 fun LibraryFabSpeedDialMenu(
     isExpanded: Boolean,
     onDismiss: () -> Unit,
+    onCreateNewFileClick: () -> Unit,
     onImportFileClick: () -> Unit,
     onAddScanDirClick: () -> Unit,
     onOpdsClick: () -> Unit,
@@ -212,6 +214,14 @@ fun LibraryFabSpeedDialMenu(
             horizontalAlignment = Alignment.End,
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
+            LibraryMenuCapsulePill(
+                icon = Icons.Rounded.NoteAdd,
+                label = "New File",
+                onClick = {
+                    onDismiss()
+                    onCreateNewFileClick()
+                },
+            )
             LibraryMenuCapsulePill(
                 icon = Icons.Rounded.UploadFile,
                 label = stringResource(R.string.import_file),
