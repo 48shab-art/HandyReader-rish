@@ -353,7 +353,7 @@ fun ContinuousScrollReaderView(viewModel: MainReadViewModel) {
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .pointerInput(mergedPages) {
+            .pointerInput(pageProvider) {
                 val longPressTimeout = 600L
                 val slop = viewConfiguration.touchSlop
                 val handleSlopPx = slop * 4
@@ -377,7 +377,7 @@ fun ContinuousScrollReaderView(viewModel: MainReadViewModel) {
                         Logger.d("ContinuousScrollReaderView: hasSelection() true##")
                         val handleMode = detectHandleHit(
                             downPos.x, downPos.y,
-                            pageProvider, lazyListState, mergedPages,
+                            pageProvider, lazyListState, currentMergedPages,
                             handleSlopPx, handleRadiusPx, handleLineHeightPx
                         )
                         Logger.d("ContinuousScrollReaderView: handleMode=$handleMode")
@@ -390,7 +390,7 @@ fun ContinuousScrollReaderView(viewModel: MainReadViewModel) {
                                 //处理开始结束icon的拖拽操作， 这里是一个循环操作
                                 handleDragLoop(
                                     handleMode, downPos,
-                                    viewModel, pageProvider, lazyListState, mergedPages,
+                                    viewModel, pageProvider, lazyListState, currentMergedPages,
                                     handleRadiusPx,
                                     handleLineHeightPx
                                 )
@@ -431,7 +431,7 @@ fun ContinuousScrollReaderView(viewModel: MainReadViewModel) {
                                 handleTap(
                                     this@pointerInput, downPos, viewModel,
                                     readerPreferences, lazyListState,
-                                    pageProvider, mergedPages
+                                    pageProvider, currentMergedPages
                                 )
                             }
                         }
@@ -452,7 +452,7 @@ fun ContinuousScrollReaderView(viewModel: MainReadViewModel) {
                             try {
                                 performLongPress(
                                     downPos, viewModel, pageProvider,
-                                    lazyListState, mergedPages, hapticFeedback
+                                    lazyListState, currentMergedPages, hapticFeedback
                                 )
                                 // 等待手指抬起，消耗剩余事件防止 MOVE 泄漏到 LazyColumn 导致误滚动
                                 while (true) {
@@ -660,7 +660,7 @@ fun ContinuousScrollContent(
                 mergedPages,
                 pageProvider.pageController.durChapterIndex,
                 pageProvider.pageController.durPageIndex,
-            ) >= 0
+            ) == lazyListState.firstVisibleItemIndex
         )
     }
 

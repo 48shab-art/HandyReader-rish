@@ -861,24 +861,26 @@ fun HomeScreen(
                                         }
                                     }
                                     val openReaderForBook: (com.wxn.base.bean.Book, Boolean) -> Unit = { book, autoListen ->
-                                        if (!isBookOpen && viewModel.openBookWithAccessCheck(book)) {
+                                        if (!isBookOpen) {
                                             isBookOpen = true
-                                            val ft = com.wxn.reader.data.dto.FileType.stringToFileType(book.fileType)
-                                            if (autoListen && ft != com.wxn.reader.data.dto.FileType.PDF && ft != com.wxn.reader.data.dto.FileType.AUDIOBOOK) {
-                                                com.wxn.reader.presentation.mainReader.MainReadViewModel.requestAutoListen(book.id)
-                                            } else {
-                                                com.wxn.reader.presentation.mainReader.MainReadViewModel.clearAutoListen()
+                                            viewModel.openBookWithAccessCheckAsync(book) {
+                                                val ft = com.wxn.reader.data.dto.FileType.stringToFileType(book.fileType)
+                                                if (autoListen && ft != com.wxn.reader.data.dto.FileType.PDF && ft != com.wxn.reader.data.dto.FileType.AUDIOBOOK) {
+                                                    com.wxn.reader.presentation.mainReader.MainReadViewModel.requestAutoListen(book.id)
+                                                } else {
+                                                    com.wxn.reader.presentation.mainReader.MainReadViewModel.clearAutoListen()
+                                                }
+                                                viewModel.recordBookOpenedImmediate(book, "Home")
+                                                val route = buildReaderRoute(
+                                                    book.id,
+                                                    book.fileType,
+                                                    book.filePath,
+                                                    book.coverImage,
+                                                    title = book.title,
+                                                    author = book.author,
+                                                )
+                                                navController.navigate(route)
                                             }
-                                            viewModel.recordBookOpenedImmediate(book, "Home")
-                                            val route = buildReaderRoute(
-                                                book.id,
-                                                book.fileType,
-                                                book.filePath,
-                                                book.coverImage,
-                                                title = book.title,
-                                                author = book.author,
-                                            )
-                                            navController.navigate(route)
                                         }
                                     }
                                     HomeOverviewPanel(
@@ -1207,9 +1209,11 @@ fun HomeScreen(
         )
     }
 
-    if (lastOpenBookRoute.isNotEmpty()) {
-        navController.navigate(lastOpenBookRoute)
-        viewModel.resetLastBookOpenRoute()
+    LaunchedEffect(lastOpenBookRoute) {
+        if (lastOpenBookRoute.isNotEmpty()) {
+            navController.navigate(lastOpenBookRoute)
+            viewModel.resetLastBookOpenRoute()
+        }
     }
 
     DisposableEffect(Unit) {

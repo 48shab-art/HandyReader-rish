@@ -2988,7 +2988,9 @@ class MainReadViewModel @Inject constructor(
                     0
                 }
                 if (_readerPreferences.value.scroll == 6) {
+                    pageController.setPageIndex(targetPage)
                     pageProvider.setPendingJump(targetChapterIndex, targetPage)
+                    pageProvider.upContent(0, false)
                 } else {
                     pageController.setPageIndex(targetPage)
                     pageController.callBack?.upContent()
@@ -2996,9 +2998,64 @@ class MainReadViewModel @Inject constructor(
             } else {
                 if (_readerPreferences.value.scroll == 6) {
                     pageProvider.setPendingJump(targetChapterIndex, 0)
-                } else {
-                    pageController.changeChapter(targetChapterIndex)
                 }
+                pageController.changeChapter(targetChapterIndex)
+                if (_chapterTranslationState.value.displayMode != com.wxn.reader.util.translation.TranslationDisplayMode.ORIGINAL) {
+                    cancelChapterPrefetch(clearPendingReady = true)
+                    loadTranslatedChapterWindow(anchorChapterIndex = targetChapterIndex, resetScroll = true)
+                }
+            }
+            _readProgression.value = clamped
+            _showProgressBar.value = true
+            return true
+        }
+        val curTextChapter = pageController.curTextChapter ?: return false
+        val chapters = allChapters.toList()
+        val hasWordCount = if (curTextChapter.totalWordCount > 0L) {
+            true
+        } else {
+            val bookWordCount = _book.value?.wordCount ?: 0L //防止 wordCount 还没有同步的问题
+            if (bookWordCount > 0L) {
+                curTextChapter.totalWordCount = bookWordCount
+                true
+            } else {
+                false
+            }
+        }
+        val hasChapterProgress = chapters.any { it.chapterProgress > 0f }
+        if (!hasWordCount || !hasChapterProgress) {
+            if (chapters.isEmpty()) {
+                ToastUtil.show(stringResource(R.string.is_load_chapter_info))
+                return false
+            }
+            val totalChapters = chapters.size
+            val scaled = clamped * totalChapters
+            val targetIdx = scaled.toInt().coerceIn(0, totalChapters - 1)
+            val targetChapterIndex = chapters[targetIdx].chapterIndex
+            val inChapterFraction = if (totalChapters == 1) {
+                clamped
+            } else {
+                (scaled - targetIdx).coerceIn(0.0, 1.0)
+            }
+            if (targetChapterIndex == pageController.durChapterIndex) {
+                val pageSize = curTextChapter.pageSize
+                val targetPage = if (pageSize > 1) {
+                    kotlin.math.round((pageSize - 1) * inChapterFraction).toInt().coerceIn(0, pageSize - 1)
+                } else {
+                    0
+                }
+                pageController.setPageIndex(targetPage)
+                if (_readerPreferences.value.scroll == 6) {
+                    pageProvider.setPendingJump(targetChapterIndex, targetPage)
+                    pageProvider.upContent(0, false)
+                } else {
+                    pageController.callBack?.upContent()
+                }
+            } else {
+                if (_readerPreferences.value.scroll == 6) {
+                    pageProvider.setPendingJump(targetChapterIndex, 0)
+                }
+                pageController.changeChapter(targetChapterIndex, if (hasWordCount) clamped else -1.0)
                 if (_chapterTranslationState.value.displayMode != com.wxn.reader.util.translation.TranslationDisplayMode.ORIGINAL) {
                     cancelChapterPrefetch(clearPendingReady = true)
                     loadTranslatedChapterWindow(anchorChapterIndex = targetChapterIndex, resetScroll = true)
@@ -3009,35 +3066,26 @@ class MainReadViewModel @Inject constructor(
             return true
         }
         var targetChapter: BookChapter? = null
-        val curTextChapter = pageController.curTextChapter ?: return false
-        if (curTextChapter.totalWordCount == 0L) {
-            val bookWordCount = _book.value?.wordCount ?: 0L //防止 wordCount 还没有同步的问题
-            if (bookWordCount > 0L) {
-                curTextChapter.totalWordCount = bookWordCount
-            } else {
-                ToastUtil.show(stringResource(R.string.is_load_chapter_info))
-                return false
-            }
-        }
-        for (index in 0 until allChapters.size) {
-            val startProgress: Double = allChapters[index].chapterProgress.toDouble()
-            val endProgress: Double = if (index < allChapters.size - 1) {
-                allChapters[index + 1].chapterProgress.toDouble()
+        for (index in 0 until chapters.size) {
+            val startProgress: Double = chapters[index].chapterProgress.toDouble()
+            val endProgress: Double = if (index < chapters.size - 1) {
+                chapters[index + 1].chapterProgress.toDouble()
             } else {
                 1.001
             }
-            if (newProgress >= startProgress && newProgress < endProgress) {
-                targetChapter = allChapters[index]
+            if (clamped >= startProgress && clamped < endProgress) {
+                targetChapter = chapters[index]
             }
         }
-        Logger.d("MainReadViewModel::changePageByProgress:newProgress[$newProgress],targetChapterIndex=${targetChapter?.chapterIndex}")
+        Logger.d("MainReadViewModel::changePageByProgress:newProgress[$clamped],targetChapterIndex=${targetChapter?.chapterIndex}")
         targetChapter?.chapterIndex?.let { newChapterIndex ->
-            pageController.changeChapter(newChapterIndex, newProgress)
+            pageController.changeChapter(newChapterIndex, clamped)
             if (_chapterTranslationState.value.displayMode != com.wxn.reader.util.translation.TranslationDisplayMode.ORIGINAL) {
                 cancelChapterPrefetch(clearPendingReady = true)
                 loadTranslatedChapterWindow(anchorChapterIndex = newChapterIndex, resetScroll = true)
             }
         }
+        _readProgression.value = clamped
         return true
     }
 
@@ -3090,11 +3138,16 @@ class MainReadViewModel @Inject constructor(
         _selectedNote.value = null
     }
 
+    private var notesJob: Job? = null
+    private var bookmarksJob: Job? = null
+    private var annotationsJob: Job? = null
+
     /***
      * 加载笔记列表
      */
     private fun loadNotes(bookId: Long) {
-        viewModelScope.launch {
+        notesJob?.cancel()
+        notesJob = viewModelScope.launch {
             getNotesForBookUseCase(bookId).collect { updatedNotes ->
                 _notes.value = updatedNotes.reversed()
             }
@@ -3105,7 +3158,8 @@ class MainReadViewModel @Inject constructor(
      * 加载书签列表
      */
     private fun loadBookmarks(bookId: Long) {
-        viewModelScope.launch {
+        bookmarksJob?.cancel()
+        bookmarksJob = viewModelScope.launch {
             getBookmarksForBookUseCase(bookId).collect { bookmarks ->
                 _bookmarks.value = bookmarks.reversed()
             }
@@ -3170,7 +3224,8 @@ class MainReadViewModel @Inject constructor(
      * 加载注释列表
      */
     private fun loadAnnotations(bookId: Long) {
-        viewModelScope.launch {
+        annotationsJob?.cancel()
+        annotationsJob = viewModelScope.launch {
             getAnnotationsUseCase(bookId).collect { annotationsList ->
                 _annotations.value = annotationsList
                 updateHighlinesAndUnderlines()

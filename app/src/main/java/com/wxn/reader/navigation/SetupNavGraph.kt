@@ -5,8 +5,6 @@ import androidx.compose.animation.ExitTransition
 import androidx.compose.animation.ExperimentalSharedTransitionApi
 import androidx.compose.animation.SharedTransitionLayout
 import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
-import androidx.compose.animation.scaleOut
 import androidx.compose.animation.core.tween
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
@@ -71,14 +69,9 @@ fun SetupNavGraph(startDestination: String) {
                 }
                 composable(
                     route = Screens.MainReaderScreen.route + "/{bookId}/{bookUri}/{coverImage}/{title}/{author}",
-                    enterTransition = { fadeIn(animationSpec = tween(durationMillis = 90)) },
-                    exitTransition = { fadeOut(animationSpec = tween(180)) },
-                    popExitTransition = {
-                        scaleOut(
-                            targetScale = 0.86f,
-                            animationSpec = tween(320),
-                        ) + fadeOut(animationSpec = tween(durationMillis = 100, delayMillis = 200))
-                    },
+                    enterTransition = { EnterTransition.None },
+                    exitTransition = { ExitTransition.None },
+                    popExitTransition = { ExitTransition.None },
                 ) {
                     CompositionLocalProvider(LocalAnimatedContentScope provides this) {
                         MainReadScreen()
@@ -86,14 +79,9 @@ fun SetupNavGraph(startDestination: String) {
                 }
         composable(
             route = Screens.PdfReaderScreen.route + "/{bookId}/{bookUri}",
-            enterTransition = { fadeIn(animationSpec = tween(durationMillis = 90)) },
-            exitTransition = { fadeOut(animationSpec = tween(180)) },
-            popExitTransition = {
-                scaleOut(
-                    targetScale = 0.86f,
-                    animationSpec = tween(320),
-                ) + fadeOut(animationSpec = tween(durationMillis = 100, delayMillis = 200))
-            },
+            enterTransition = { EnterTransition.None },
+            exitTransition = { ExitTransition.None },
+            popExitTransition = { ExitTransition.None },
         ) {
             CompositionLocalProvider(LocalAnimatedContentScope provides this) {
                 PdfReaderScreen()

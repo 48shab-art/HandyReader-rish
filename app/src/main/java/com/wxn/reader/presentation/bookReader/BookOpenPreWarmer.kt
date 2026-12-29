@@ -140,19 +140,13 @@ class BookOpenPreWarmer @Inject constructor(
         }
 
         // Only build TextChapter pagination if ChapterProvider is already sized AND reader is not active
-        // (avoids touching ChapterProvider's shared ListOrderCalculator concurrently with an active reader).
+        // (avoids touching ChapterProvider's shared ListOrderCalculator concurrently with an active reader
+        // or writing displayMetrics that disagree with the reader's getRealMetrics).
         if (isReaderActive) return
         if (ChapterProvider.readerPreferencesUtil == null) {
             ChapterProvider.init(context, readTipPrefsUtil, readerPrefsUtil)
         }
-        if (ChapterProvider.viewWidth <= 0 || ChapterProvider.viewHeight <= 0) {
-            val metrics = context.resources.displayMetrics
-            if (metrics.widthPixels > 0 && metrics.heightPixels > 0) {
-                ChapterProvider.setViewSize(context, metrics.widthPixels, metrics.heightPixels)
-            }
-        }
-        if (isHeroBackground && isReaderActive) return
-        if (ChapterProvider.viewWidth <= 0 || ChapterProvider.viewHeight <= 0) {
+        if (ChapterProvider.viewWidth <= 0 || ChapterProvider.viewHeight <= 0 || (isHeroBackground && isReaderActive)) {
             BookOpenMemoryCache.put(
                 book = freshBook,
                 chapters = chapters,

@@ -132,9 +132,12 @@ fun BottomToolbar(
     val progression by viewModel.readProgression.collectAsStateWithLifecycle()
     val translateState by viewModel.chapterTranslationState.collectAsStateWithLifecycle()
     var sliderPosition by remember { mutableStateOf(progression) }
+    var isScrubbing by remember { mutableStateOf(false) }
 
     OnLaunchFlow(emitter = { progression }) {
-        sliderPosition = progression
+        if (!isScrubbing) {
+            sliderPosition = progression
+        }
     }
 
     val anyMenuOpen = isDrawerOpen || showReaderSettings || showReaderUISettings || translateState.isSheetVisible
@@ -248,9 +251,11 @@ fun BottomToolbar(
                                         value = sliderPosition.toFloat(),
                                         onValueChange = { newValue ->
                                             Logger.d("BottomToolbar::onValueChange:newValue=$newValue")
+                                            isScrubbing = true
                                             sliderPosition = newValue.toDouble()
                                         },
                                         onValueChangeFinished = {
+                                            isScrubbing = false
                                             if (!viewModel.changePageByProgress(sliderPosition)) {
                                                 sliderPosition = progression
                                             }

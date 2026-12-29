@@ -28,9 +28,9 @@ object BookOpenMemoryCache {
     fun get(
         bookId: Long,
         expectedFilePath: String?,
-        @Suppress("UNUSED_PARAMETER") styleVersion: Int,
-        @Suppress("UNUSED_PARAMETER") layoutWidth: Int,
-        @Suppress("UNUSED_PARAMETER") layoutHeight: Int,
+        styleVersion: Int,
+        layoutWidth: Int,
+        layoutHeight: Int,
     ): WarmBookEntry? {
         if (bookId <= 0L) return null
         val entry = cache.get(bookId) ?: return null
@@ -44,6 +44,12 @@ object BookOpenMemoryCache {
         }
         if (entry.chapters.isEmpty()) {
             return null
+        }
+        val styleMismatch = entry.styleVersion != styleVersion
+        val layoutMismatch = layoutWidth > 0 && layoutHeight > 0 &&
+            (entry.layoutWidth != layoutWidth || entry.layoutHeight != layoutHeight)
+        if (styleMismatch || layoutMismatch) {
+            return entry.copy(activeTextChapter = null)
         }
         return entry
     }

@@ -75,7 +75,6 @@ import com.wxn.reader.presentation.mainReader.autoread.AutoReadSettingsSheet
 import com.wxn.reader.presentation.mainReader.autoread.AutoReadStatus
 import com.wxn.reader.util.FullScreenManager
 import com.wxn.reader.util.KeepScreenOn
-import com.wxn.reader.util.SetFullScreen
 import com.wxn.reader.util.consumeClick
 import kotlinx.coroutines.launch
 
@@ -220,7 +219,7 @@ fun MainReadScreen(viewModel: MainReadViewModel = hiltViewModel()) {
             viewModel.updateReadingTime()
         }
         onDispose {
-            viewModel.viewModelScope.launch {
+            com.wxn.base.util.Coroutines.scope().launch {
                 viewModel.updateReadingTime(true)
                 viewModel.resetReadingSession()
             }
@@ -243,7 +242,6 @@ fun MainReadScreen(viewModel: MainReadViewModel = hiltViewModel()) {
         readerPreferences.backgroundColor.toComposeColor()
     }
     val activePageBgColor = if (
-        (isLoading && isAppDark) ||
         rawPageBgColor == Color.Unspecified ||
         rawPageBgColor.alpha == 0f
     ) {
@@ -419,6 +417,4 @@ fun MainReadScreen(viewModel: MainReadViewModel = hiltViewModel()) {
             }
         }
     }
-
-    SetFullScreen(context, showSystemBars = showSystemBars)
 }

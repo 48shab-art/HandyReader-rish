@@ -157,7 +157,7 @@ class HomeViewModel
     @OptIn(UnstableApi::class)
     fun toggleTtsPlayPause() {
         val st = ttsStateHolder.state.value
-        if (st.ttsPlayerStatus.isPlaying) {
+        if (st.ttsPlayerStatus.isPlaying || st.ttsPlayerStatus == TtsPlaybackStatus.PENDING_PLAYING) {
             ttsServiceController.pause(context)
         } else if (st.ttsPlayerStatus == TtsPlaybackStatus.PAUSED) {
             ttsServiceController.resume(context)
@@ -1617,11 +1617,13 @@ class HomeViewModel
     fun recordBookOpenedImmediate(openedBook: Book, sourceTab: String = "Home") {
         val now = System.currentTimeMillis()
         com.wxn.reader.navigation.BookTransitionState.isReturningFromBook = true
-        com.wxn.reader.data.source.local.HomeSummaryCache.recordBookOpenedImmediate(context, openedBook)
         com.wxn.reader.data.source.local.PerfColorTelemetry.beginBookOpen(openedBook.id, openedBook.title, openedBook.fileType, sourceTab)
         com.wxn.reader.data.source.local.UiLabPreferences.resetBookOpenMs()
         bookOpenPreWarmer.preWarm(openedBook, isHeroBackground = false)
         viewModelScope.launch(Dispatchers.IO) {
+            runCatching {
+                com.wxn.reader.data.source.local.HomeSummaryCache.recordBookOpenedImmediate(context, openedBook)
+            }
             runCatching {
                 val pref = appPreferencesUtil.appPrefsFlow.firstOrNull()
                 if (pref != null && pref.lastBookId != openedBook.id) {
@@ -1855,6 +1857,25 @@ class HomeViewModel
         _fileMissingBookId.value = book.id
         _fileMissingDeleteInProgress.value = false
         return false
+    }
+
+    fun openBookWithAccessCheckAsync(book: Book, onAccessible: () -> Unit) {
+        viewModelScope.launch {
+            val result = withContext(Dispatchers.IO) {
+                FileAccessValidator.check(context, book.filePath, book.source)
+            }
+            if (result == FileAccessValidator.Result.ACCESSIBLE) {
+                _fileMissingBookId.value = null
+                onAccessible()
+            } else if (book.source == SOURCE_EXTERNAL) {
+                _reselectBookId.value = book.id
+                _reselectBookFileType.value = book.fileType
+                _reselectInProgress.value = false
+            } else {
+                _fileMissingBookId.value = book.id
+                _fileMissingDeleteInProgress.value = false
+            }
+        }
     }
 
     fun clearReselectBookId() {

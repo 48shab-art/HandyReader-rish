@@ -731,19 +731,26 @@ class ContinuousPageProvider(
      */
     fun refresh() {
         Logger.i("ContinuousPageProvider: refresh")
+        val chapterSize = pageController.chapterSize
+        if (chapterSize <= 0) {
+            scheduleRebuild()
+            return
+        }
         val currentChapter = pageController.durChapterIndex
-        val desiredStart = maxOf(0, currentChapter - 1)
-        val desiredEnd = minOf(pageController.chapterSize - 1, currentChapter + 1)
+        val minKeepChapter = maxOf(0, currentChapter - 3).coerceAtMost(chapterSize - 1)
+        val maxKeepChapter = minOf(chapterSize - 1, currentChapter + 3).coerceAtLeast(minKeepChapter)
+        val desiredStart = maxOf(0, currentChapter - 1).coerceIn(minKeepChapter, maxKeepChapter)
+        val desiredEnd = minOf(chapterSize - 1, currentChapter + 1).coerceIn(minKeepChapter, maxKeepChapter)
 
-        // 与现有范围取并集，保留 preload 扩展的范围
+        // 与现有范围取并集，保留 preload 扩展的范围，同时钳制在 ±3 保留窗口内避免已驱逐章节静默消失
         val existingRange = _loadedRange.value
-        val newStart = minOf(desiredStart, existingRange.first)
-        val newEnd = maxOf(desiredEnd, existingRange.second)
+        val newStart = minOf(desiredStart, existingRange.first).coerceIn(minKeepChapter, maxKeepChapter)
+        val newEnd = maxOf(desiredEnd, existingRange.second).coerceIn(minKeepChapter, maxKeepChapter)
 
         loadChapterRange(start = newStart, end = newEnd, toLast = false)
 
         // 清理远离当前位置的预加载缓存（保留 ±3 范围）
-        preloadedChapters.keys.removeAll { it < currentChapter - 3 || it > currentChapter + 3 }
+        preloadedChapters.keys.removeAll { it < minKeepChapter || it > maxKeepChapter }
 
         scheduleRebuild()
     }
@@ -827,7 +834,32 @@ class ContinuousPageProvider(
             }
         }
 
+        val previousPages = _mergedPages.value
+        val previousVisibleIdx = currentScrollGlobalIndex
+        val previousVisibleItem = previousPages.getOrNull(previousVisibleIdx)
+
         _mergedPages.value = mergedList
+
+        if (pendingJumpTarget.get() == null && previousVisibleItem != null && previousVisibleIdx > 0) {
+            val newVisibleIdx = mergedList.indexOfFirst {
+                it.chapterIndex == previousVisibleItem.chapterIndex &&
+                    it.pageIndex == previousVisibleItem.pageIndex
+            }
+            if (newVisibleIdx >= 0 && newVisibleIdx != previousVisibleIdx) {
+                val newChapterSet = mergedList.asSequence()
+                    .take(newVisibleIdx + 1)
+                    .map { it.chapterIndex }
+                    .toHashSet()
+                val removedChapterBefore = previousPages.asSequence()
+                    .take(previousVisibleIdx)
+                    .any { it.chapterIndex < previousVisibleItem.chapterIndex && it.chapterIndex !in newChapterSet }
+                if (removedChapterBefore) {
+                    pendingJumpTarget.set(
+                        Pair(previousVisibleItem.chapterIndex, previousVisibleItem.pageIndex)
+                    )
+                }
+            }
+        }
 
         // 若本次重建由外部章节跳转触发，在 mergedPages 中查找目标位置并发出滚动请求
         pendingJumpTarget.get()?.let { (chapterIndex, pageIndex) ->
@@ -993,11 +1025,33 @@ class ContinuousPageProvider(
     }
 
     override fun moveToPrevPage() {
-        // do nothing
+        val total = _mergedPages.value.size
+        if (total <= 0) return
+        val base = if (currentScrollGlobalIndex in 0 until total) {
+            currentScrollGlobalIndex
+        } else {
+            findGlobalPageIndex(pageController.durChapterIndex, pageController.durPageIndex)
+                .coerceAtLeast(0)
+        }
+        val target = (base - 1).coerceIn(0, total - 1)
+        if (target != base || currentScrollGlobalIndex < 0) {
+            _scrollTarget.value = ScrollTarget(scrollSeq.incrementAndGet(), target)
+        }
     }
 
     override fun moveToNextPage() {
-        // do nothing
+        val total = _mergedPages.value.size
+        if (total <= 0) return
+        val base = if (currentScrollGlobalIndex in 0 until total) {
+            currentScrollGlobalIndex
+        } else {
+            findGlobalPageIndex(pageController.durChapterIndex, pageController.durPageIndex)
+                .coerceAtLeast(0)
+        }
+        val target = (base + 1).coerceIn(0, total - 1)
+        if (target != base || currentScrollGlobalIndex < 0) {
+            _scrollTarget.value = ScrollTarget(scrollSeq.incrementAndGet(), target)
+        }
     }
 
     // ========== PageCallback 实现 ==========
