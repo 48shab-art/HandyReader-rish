@@ -1951,6 +1951,7 @@ class MainReadViewModel @Inject constructor(
 
             viewModelScope.launchIO {
                 val freshBook = runCatching { getBookByIdUseCase(warmBook.id) }.getOrNull()
+                var triggeredLayoutRefresh = false
                 if (freshBook != null) {
                     val fileResult = FileAccessValidator.check(context, bookUri, freshBook.source)
                     if (fileResult != FileAccessValidator.Result.ACCESSIBLE) {
@@ -1965,6 +1966,7 @@ class MainReadViewModel @Inject constructor(
                     }
                     _book.value = freshBook
                     if (freshBook.scrollIndex != warmEntry.activeChapterIndex || needsLayoutRefresh) {
+                        triggeredLayoutRefresh = true
                         pageControllerOwnerToken = pageController.resetBookActiveChapterFirst(freshBook, allChapters.size) { ok ->
                             if (ok) {
                                 pageController.curTextChapter?.let { loaded ->
@@ -1978,13 +1980,16 @@ class MainReadViewModel @Inject constructor(
                                         layoutHeight = ChapterProvider.viewHeight,
                                     )
                                 }
-                                pageController.loadAdjacentChaptersInBackground()
+                                viewModelScope.launchIO {
+                                    delay(380L)
+                                    pageController.loadAdjacentChaptersInBackground()
+                                }
                             }
                         }
-                    } else {
-                        pageController.loadAdjacentChaptersInBackground()
                     }
-                } else {
+                }
+                delay(380L)
+                if (!triggeredLayoutRefresh) {
                     pageController.loadAdjacentChaptersInBackground()
                 }
                 pageController.loadUserOverlaysInBackground(warmBook.id)
@@ -2200,6 +2205,7 @@ class MainReadViewModel @Inject constructor(
                     }
 
                     viewModelScope.launchIO {
+                        delay(380L)
                         pageController.loadAdjacentChaptersInBackground()
                         pageController.loadUserOverlaysInBackground(loadedBook.id)
                         kickOffBackgroundBookSetup(loadedBook, isMdOrTxt)

@@ -488,6 +488,9 @@ dependencies {
     // Telephoto: smooth pinch-zoom & pan for PDF pages
     implementation(libs.telephoto.zoomable)
 
+    // ProfileInstaller: apply Compose, Material 3, and Navigation baseline profiles on sideloaded R8 builds
+    implementation(libs.androidx.profileinstaller)
+
     // Unit tests: Compose color APIs + Robolectric (for ColorSchemeContrastTest)
     testImplementation(libs.androidx.ui.graphics)
     testImplementation(platform(libs.androidx.compose.bom))

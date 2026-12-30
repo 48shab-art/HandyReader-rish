@@ -10,6 +10,7 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.Dp
@@ -40,6 +41,7 @@ fun ListLayout(
     val books by viewModel.books.collectAsStateWithLifecycle()
 
     val selectedBooks by viewModel.selectedBooks.collectAsStateWithLifecycle()
+    val selectedBookIds = remember(selectedBooks) { selectedBooks.mapTo(HashSet()) { it.id } }
 
     LazyColumn(
         state = listState,
@@ -55,10 +57,11 @@ fun ListLayout(
     ) {
         items(
             count = books.size,
-            key = { index -> books.getOrNull(index)?.id ?: index }
+            key = { index -> books.getOrNull(index)?.id ?: index },
+            contentType = { "book_list_item" },
         ) { index ->
             val book = books[index] ?: return@items
-            val isSelected = selectedBooks.any { it.id == book.id }
+            val isSelected = book.id in selectedBookIds
 
             Box(
                 modifier = Modifier.animateItem()

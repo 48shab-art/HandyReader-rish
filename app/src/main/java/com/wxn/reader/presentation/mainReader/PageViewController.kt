@@ -188,6 +188,7 @@ class PageViewController @OptIn(UnstableApi::class)
      * 用于在新加载请求到来时取消之前的任务，避免重复工作和内存泄漏
      */
     private var loadContentJob: Job? = null
+    private var adjacentLoadJob: Job? = null
 
     override var isAutoPage: Boolean = false
     override var autoPageProgressFraction: Float = 0f
@@ -293,6 +294,8 @@ class PageViewController @OptIn(UnstableApi::class)
         contentLoadVersion.set(0)  // 原子操作重置版本锁
         loadContentJob?.cancel()  // 取消之前的加载任务
         loadContentJob = null
+        adjacentLoadJob?.cancel()
+        adjacentLoadJob = null
         this.prevTextChapter = null
         this.curTextChapter = null
         this.nextTextChapter = null
@@ -365,6 +368,8 @@ class PageViewController @OptIn(UnstableApi::class)
         contentLoadVersion.set(0)
         loadContentJob?.cancel()
         loadContentJob = null
+        adjacentLoadJob?.cancel()
+        adjacentLoadJob = null
         this.prevTextChapter = null
         this.curTextChapter = cachedActiveChapter
         this.nextTextChapter = null
@@ -399,6 +404,8 @@ class PageViewController @OptIn(UnstableApi::class)
         contentLoadVersion.set(0)
         loadContentJob?.cancel()
         loadContentJob = null
+        adjacentLoadJob?.cancel()
+        adjacentLoadJob = null
         this.prevTextChapter = null
         this.curTextChapter = null
         this.nextTextChapter = null
@@ -420,15 +427,19 @@ class PageViewController @OptIn(UnstableApi::class)
 
     private fun loadActiveChapterOnly(resetPageOffset: Boolean) {
         if (!isInitFinish) return
+        val expectedToken = currentOwnerToken.get()
         val currentVersion = contentLoadVersion.incrementAndGet()
         loadContentJob?.cancel()
+        loadContentJob = null
+        adjacentLoadJob?.cancel()
+        adjacentLoadJob = null
         isBatchLoading = true
         loadContentJob = scope.launchIO {
-            if (!isActive || currentVersion != contentLoadVersion.get()) return@launchIO
+            if (!isActive || !isOwner(expectedToken) || currentVersion != contentLoadVersion.get()) return@launchIO
             try {
                 loadChapter(durChapterIndex, resetPageOffset = resetPageOffset)
             } finally {
-                if (currentVersion == contentLoadVersion.get()) {
+                if (isOwner(expectedToken) && currentVersion == contentLoadVersion.get()) {
                     isBatchLoading = false
                     if (isInitFinish && onInitChapterLoadListener != null) {
                         val listener = onInitChapterLoadListener
@@ -437,19 +448,32 @@ class PageViewController @OptIn(UnstableApi::class)
                     }
                 }
             }
-            callBack?.upContent()
+            if (isOwner(expectedToken) && currentVersion == contentLoadVersion.get()) {
+                callBack?.upContent()
+            }
         }
     }
 
     fun loadAdjacentChaptersInBackground() {
         if (!isInitFinish) return
+        val expectedToken = currentOwnerToken.get()
+        val expectedVersion = contentLoadVersion.get()
         val activeChapter = durChapterIndex
-        scope.launchIO {
-            if (!isInitFinish || durChapterIndex != activeChapter) return@launchIO
+        adjacentLoadJob?.cancel()
+        adjacentLoadJob = scope.launchIO {
+            if (!isActive || !isInitFinish || !isOwner(expectedToken) ||
+                contentLoadVersion.get() != expectedVersion || durChapterIndex != activeChapter
+            ) {
+                return@launchIO
+            }
             if (nextTextChapter == null && activeChapter + 1 < chapterSize) {
                 loadChapter(activeChapter + 1, upContent = true, resetPageOffset = false)
             }
-            if (!isInitFinish || durChapterIndex != activeChapter) return@launchIO
+            if (!isActive || !isInitFinish || !isOwner(expectedToken) ||
+                contentLoadVersion.get() != expectedVersion || durChapterIndex != activeChapter
+            ) {
+                return@launchIO
+            }
             if (prevTextChapter == null && activeChapter - 1 >= 0) {
                 loadChapter(activeChapter - 1, upContent = true, resetPageOffset = false)
             }
@@ -715,6 +739,8 @@ class PageViewController @OptIn(UnstableApi::class)
         val currentVersion = contentLoadVersion.incrementAndGet()
         loadContentJob?.cancel()
         loadContentJob = null
+        adjacentLoadJob?.cancel()
+        adjacentLoadJob = null
 
         Logger.d("PageViewController::loadContent cancelled previous job, version=$currentVersion")
 
@@ -1109,23 +1135,24 @@ class PageViewController @OptIn(UnstableApi::class)
         resetPageOffset: Boolean,
         assignToSlot: Boolean
     ): TextChapter? {
+        val callOwnerToken = currentOwnerToken.get()
         return withContext(loadChapterDispatcher) {
 //        Logger.i("PageViewController::loadContent:index=$index,upContent=$upContent,resetPageOffset=$resetPageOffset,bookid=${book?.id},bookname=${book?.title}")
             // ★ 防呆（v2.1 改动4）：初始化窗口内（resetBook 尚在读 DB，isInitFinish=false）的
             // 任何直接调用（updatePageViews/连续滚动预加载/TTS）静默跳过，不触发导航错误回调。
             // 运行期调用方全部处于 isInitFinish=true（v2.1 R4 已逐一核实），守卫仅改变 init 窗口行为。
-            if (!isInitFinish) {
-                Logger.w("PageViewController::loadChapter skipped - not initialized, index=$chapterIndex")
+            if (!isActive || !isOwner(callOwnerToken) || !isInitFinish) {
+                Logger.w("PageViewController::loadChapter skipped - not initialized or stale owner, index=$chapterIndex")
                 return@withContext null
             }
             if (chapterIndex !in 0 until chapterSize) {
-                if (chapterIndex == durChapterIndex) {
+                if (chapterIndex == durChapterIndex && isOwner(callOwnerToken)) {
                     navigationLoadingListener?.onNavigationLoadingError(chapterIndex)
                 }
                 return@withContext null
             }
             val curBook = book ?: run {
-                if (chapterIndex == durChapterIndex) {
+                if (chapterIndex == durChapterIndex && isOwner(callOwnerToken)) {
                     navigationLoadingListener?.onNavigationLoadingError(chapterIndex)
                 }
                 return@withContext null
@@ -1134,14 +1161,18 @@ class PageViewController @OptIn(UnstableApi::class)
             Logger.i("PageViewController::loadContent:index=$chapterIndex,bookId=$bookId")
 
             val chapter = getChapterByIdUserCase(bookId, chapterIndex).firstOrNull()
+            if (!isActive || !isOwner(callOwnerToken)) {
+                return@withContext null
+            }
             if (chapter == null) {
                 Logger.e("PageViewController::chapter not found, index=$chapterIndex, bookId=$bookId")
                 if (chapterIndex == durChapterIndex) {
                     navigationLoadingListener?.onNavigationLoadingError(chapterIndex)
-                }
-                if (isInitFinish) {
-                    onInitChapterLoadListener?.invoke(false)
-                    onInitChapterLoadListener = null
+                    if (isInitFinish && onInitChapterLoadListener != null) {
+                        val listener = onInitChapterLoadListener
+                        onInitChapterLoadListener = null
+                        listener?.invoke(false)
+                    }
                 }
                 return@withContext null
             }
@@ -1162,6 +1193,9 @@ class PageViewController @OptIn(UnstableApi::class)
                         )
                     }
                     loaded
+                }
+                if (!isActive || !isOwner(callOwnerToken)) {
+                    return@withContext null
                 }
                 Logger.i("PageViewController::loadContent:index=$chapterIndex,chapter.index=${chapter.chapterIndex} readerTexts.size=${readerTexts.size}")
 
@@ -1252,6 +1286,9 @@ class PageViewController @OptIn(UnstableApi::class)
             }
 
             if (assignToSlot) {
+                if (!isActive || !isOwner(callOwnerToken)) {
+                    return@withContext null
+                }
                 var needOnPageChange = (targetProgress < 0.0)
 
                 when (chapter.chapterIndex) {
@@ -1320,10 +1357,11 @@ class PageViewController @OptIn(UnstableApi::class)
                         }
                         callBack?.upView()
                         navigationLoadingListener?.onNavigationLoadingComplete(durChapterIndex)
-                        if (isInitFinish && onInitChapterLoadListener != null) {
+                        if (isInitFinish && isOwner(callOwnerToken) && onInitChapterLoadListener != null) {
                             Logger.d("PageViewController::loadChapterContent first success")
-                            onInitChapterLoadListener?.invoke(true)
+                            val listener = onInitChapterLoadListener
                             onInitChapterLoadListener = null
+                            listener?.invoke(true)
                         }
                     }
 
@@ -1833,11 +1871,12 @@ class PageViewController @OptIn(UnstableApi::class)
         // 清理图片内存缓存（纯内存操作，主线程同步执行）
         // 放在 launchIO 之前，确保内存先于文件操作释放
         ImageProvider.clearCache()
+        val bookToClose = book
+        book = null
         scope.launchIO {
-            book?.let {
+            bookToClose?.let {
                 BookHelper.closeBook(context, it, textParser)
             }
-            book = null
         }
         callBack = null
         prevTextChapter = null
@@ -1852,6 +1891,8 @@ class PageViewController @OptIn(UnstableApi::class)
         contentLoadVersion.set(0)  // 原子操作重置版本锁
         loadContentJob?.cancel()  // 取消正在进行的加载任务
         loadContentJob = null
+        adjacentLoadJob?.cancel()
+        adjacentLoadJob = null
         isAutoPage = false
         autoPageProgressFraction = 0f
         pageFactory = null

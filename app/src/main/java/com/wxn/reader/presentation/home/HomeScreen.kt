@@ -5,9 +5,7 @@ import android.net.Uri
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.SizeTransform
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.FastOutSlowInEasing
@@ -22,7 +20,6 @@ import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.slideOutVertically
-import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.detectTapGestures
@@ -73,11 +70,13 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onGloballyPositioned
@@ -87,12 +86,14 @@ import androidx.compose.ui.platform.LocalClipboard
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Popup
 import androidx.compose.ui.window.PopupProperties
+import androidx.compose.ui.zIndex
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import coil3.compose.rememberAsyncImagePainter
@@ -409,6 +410,19 @@ fun HomeScreen(
     }
 
     val selectedTabRow by viewModel.selectedTabRow.collectAsStateWithLifecycle()
+    var visitedTabs by remember { mutableStateOf(emptySet<Int>()) }
+    val effectiveVisitedTabs = remember(visitedTabs, selectedTabRow) {
+        if (selectedTabRow in 0..2 && selectedTabRow !in visitedTabs) {
+            visitedTabs + selectedTabRow
+        } else {
+            visitedTabs
+        }
+    }
+    LaunchedEffect(selectedTabRow) {
+        if (selectedTabRow in 0..2 && selectedTabRow !in visitedTabs) {
+            visitedTabs = visitedTabs + selectedTabRow
+        }
+    }
     var selectedTab by viewModel.selectedTab
 
 //    val drawerState = rememberDrawerState(initialValue = DrawerValue.Closed)
@@ -824,36 +838,12 @@ fun HomeScreen(
                             ExpressiveLoadingIndicator()
                         }
                     } else {
-                        AnimatedContent(
-                            targetState = selectedTabRow,
-                            transitionSpec = {
-                                val forward = targetState > initialState
-                                ((slideInHorizontally(
-                                    animationSpec = tween(
-                                        durationMillis = M3Motion.Duration.MEDIUM,
-                                        easing = M3Motion.EmphasizedDecelerate,
-                                    ),
-                                    initialOffsetX = { fullWidth ->
-                                        if (forward) fullWidth else -fullWidth
-                                    },
-                                ) + fadeIn(
-                                    animationSpec = tween(durationMillis = M3Motion.Duration.MEDIUM)
-                                )) togetherWith (slideOutHorizontally(
-                                    animationSpec = tween(
-                                        durationMillis = M3Motion.Duration.MEDIUM,
-                                        easing = M3Motion.EmphasizedDecelerate,
-                                    ),
-                                    targetOffsetX = { fullWidth ->
-                                        if (forward) -fullWidth else fullWidth
-                                    },
-                                ) + fadeOut(
-                                    animationSpec = tween(durationMillis = M3Motion.Duration.SHORT)
-                                ))) using SizeTransform(clip = false)
-                            },
-                            label = "homeTabSlideTransition",
-                        ) { tabRow ->
-                            when (tabRow) {
-                                0 -> {
+                        Box(modifier = Modifier.fillMaxSize()) {
+                            if (0 in effectiveVisitedTabs) {
+                                PersistentTabLayer(
+                                    tabIndex = 0,
+                                    selectedTabRow = selectedTabRow,
+                                ) {
                                     var isBookOpen by rememberSaveable { mutableStateOf(false) }
                                     LaunchedEffect(isBookOpen) {
                                         if (isBookOpen) {
@@ -914,21 +904,37 @@ fun HomeScreen(
                                         showGreeting = expressiveExtras.showHomeGreeting,
                                     )
                                 }
-                                1 -> HomeShelfsPanel(
-                                    innerPadding = innerPadding,
-                                    pagerState = pagerState,
-                                    viewModel = viewModel,
-                                    extraBottomPadding = miniBarHeightDp,
-                                    gridState = libraryGridState,
-                                    listState = libraryListState,
-                                    collapseProgress = libraryCollapseProgress,
-                                )
-                                2 -> HomeMinePanel(
-                                    innerPadding = innerPadding,
-                                    viewModel = viewModel,
-                                    extraBottomPadding = miniBarHeightDp,
-                                    listState = mineListState,
-                                )
+                            }
+                            if (1 in effectiveVisitedTabs) {
+                                PersistentTabLayer(
+                                    tabIndex = 1,
+                                    selectedTabRow = selectedTabRow,
+                                ) {
+                                    HomeShelfsPanel(
+                                        innerPadding = innerPadding,
+                                        pagerState = pagerState,
+                                        viewModel = viewModel,
+                                        extraBottomPadding = miniBarHeightDp,
+                                        gridState = libraryGridState,
+                                        listState = libraryListState,
+                                        collapseProgress = libraryCollapseProgress,
+                                    )
+                                }
+                            }
+                            if (2 in effectiveVisitedTabs) {
+                                // Persistent mounting keeps Mine's Hilt ViewModels alive after first visit
+                                // without paying cold-startup cost before Mine is opened.
+                                PersistentTabLayer(
+                                    tabIndex = 2,
+                                    selectedTabRow = selectedTabRow,
+                                ) {
+                                    HomeMinePanel(
+                                        innerPadding = innerPadding,
+                                        viewModel = viewModel,
+                                        extraBottomPadding = miniBarHeightDp,
+                                        listState = mineListState,
+                                    )
+                                }
                             }
                         }
                     }
@@ -1406,5 +1412,59 @@ private fun FabGuideTooltip(
     } else {
         //默认纯色背景
         Box(modifier = Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background))
+    }
+}
+
+@Composable
+private fun PersistentTabLayer(
+    tabIndex: Int,
+    selectedTabRow: Int,
+    content: @Composable () -> Unit,
+) {
+    val isActive = selectedTabRow == tabIndex
+    val alphaAnim = animateFloatAsState(
+        targetValue = if (isActive) 1f else 0f,
+        animationSpec = tween(durationMillis = 150, easing = FastOutSlowInEasing),
+        label = "homeTabAlpha_$tabIndex",
+    )
+    val shiftDpAnim = animateFloatAsState(
+        targetValue = when {
+            isActive -> 0f
+            tabIndex < selectedTabRow -> -12f
+            else -> 12f
+        },
+        animationSpec = tween(durationMillis = 150, easing = FastOutSlowInEasing),
+        label = "homeTabShiftX_$tabIndex",
+    )
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .zIndex(if (isActive) 1f else 0f)
+            .graphicsLayer {
+                alpha = alphaAnim.value
+                translationX = shiftDpAnim.value * density
+            }
+            .drawWithContent {
+                if (alphaAnim.value > 0.001f) {
+                    drawContent()
+                }
+            }
+            .then(
+                if (!isActive) {
+                    Modifier
+                        .clearAndSetSemantics {}
+                        .pointerInput(Unit) {
+                            awaitPointerEventScope {
+                                while (true) {
+                                    awaitPointerEvent(PointerEventPass.Initial).changes.forEach { it.consume() }
+                                }
+                            }
+                        }
+                } else {
+                    Modifier
+                }
+            ),
+    ) {
+        content()
     }
 }

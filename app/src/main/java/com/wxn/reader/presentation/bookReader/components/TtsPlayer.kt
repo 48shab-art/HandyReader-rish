@@ -112,6 +112,7 @@ import com.wxn.reader.data.source.local.PlayerStylePref
 import com.wxn.reader.data.source.local.UiLabPreferences
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
@@ -302,7 +303,7 @@ fun TtsPlayer(
 ) {
     val ttsPrefs by viewModel.ttsPrefs.collectAsStateWithLifecycle()
     val ttsPanelStatus by viewModel.ttsPanelStatus.collectAsStateWithLifecycle()
-    val ttsState by viewModel.ttsState.collectAsStateWithLifecycle()
+    val ttsStateState = viewModel.ttsState.collectAsStateWithLifecycle()
     val geminiApiKey by viewModel.geminiApiKey.collectAsStateWithLifecycle()
     val regionalGeminiVoices by viewModel.regionalGeminiVoices.collectAsStateWithLifecycle()
     val playingPreviewVoiceId by viewModel.playingPreviewVoiceId.collectAsStateWithLifecycle()
@@ -335,12 +336,27 @@ fun TtsPlayer(
     val downloadedVoiceTags by remember(currentBook?.id) {
         viewModel.observeDownloadedVoiceTags()
     }.collectAsStateWithLifecycle(initialValue = emptySet())
-    val activeChapterIdx = if (ttsState.speakingSentences.isNotEmpty()) ttsState.currentChapterIndex else curChapterIndex
+    val activeChapterIdx by remember(curChapterIndex) {
+        derivedStateOf {
+            val s = ttsStateState.value
+            if (s.speakingSentences.isNotEmpty()) s.currentChapterIndex else curChapterIndex
+        }
+    }
     val activeScopedStatus = scopedStatuses[activeChapterIdx] ?: ScopedChapterDownloadStatus()
-    val activeChapterTitle = ttsState.chapterTitle.ifBlank { viewModel.getChapterName(activeChapterIdx) }
+    val activeChapterTitle by remember(activeChapterIdx) {
+        derivedStateOf {
+            ttsStateState.value.chapterTitle.ifBlank { viewModel.getChapterName(activeChapterIdx) }
+        }
+    }
     val needSystemLanguages = ttsPanelStatus == TtsPlayerPanelStatus.PanelShowLanguageSelect
-    val supportedSystemLanguages = remember(needSystemLanguages, language, ttsState.supportedLanguages) {
+    val supportedLangCount by remember {
+        derivedStateOf { ttsStateState.value.supportedLanguages.size }
+    }
+    val supportedSystemLanguages = remember(needSystemLanguages, language, supportedLangCount) {
         if (needSystemLanguages) viewModel.getSupportedLanguages() else emptyList()
+    }
+    val ttsStateProvider: () -> com.wxn.reader.service.TtsState = remember(ttsStateState) {
+        { ttsStateState.value }
     }
 
     TtsPlayerContent(
@@ -352,7 +368,6 @@ fun TtsPlayer(
         language = language,
         ttsPrefs = ttsPrefs,
         ttsPanelStatus = ttsPanelStatus,
-        ttsState = ttsState,
         geminiApiKey = geminiApiKey,
         regionalGeminiVoices = regionalGeminiVoices,
         playingPreviewVoiceId = playingPreviewVoiceId,
@@ -419,8 +434,33 @@ fun TtsPlayer(
         onResumeChapterDownload = { viewModel.resumeAllOfflineChapterDownloads() },
         onCancelChapterDownload = { viewModel.cancelOfflineChapterDownload(activeChapterIdx) },
         onDeleteChapter = { viewModel.deleteOfflineChapter(activeChapterIdx) },
+        ttsStateProvider = ttsStateProvider,
     )
 }
+
+private data class TtsPlayerUiSnapshot(
+    val bookId: Long,
+    val currentChapterIndex: Int,
+    val currentChunkIndex: Int,
+    val chapterTitle: String,
+    val ttsPlayerStatus: TtsPlaybackStatus,
+    val activeEngineType: Int,
+    val activeGeminiModel: String,
+    val geminiVoice: String,
+    val edgeVoice: String,
+    val engineModel: String,
+    val modelSpeaker: Int,
+    val languageTag: String,
+    val totalSentences: Int,
+    val hasChapterDuration: Boolean,
+    val isBuffering: Boolean,
+    val canSkipPrev: Boolean,
+    val canSkipNext: Boolean,
+    val nonBlockingNotice: String?,
+    val isDailyGeminiLimitReached: Boolean,
+    val playingSavedVoiceLabel: String?,
+    val activeTargetVoiceLabel: String?,
+)
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
@@ -433,7 +473,7 @@ fun TtsPlayerContent(
     language: LanguageInfo?,
     ttsPrefs: TtsPreferences?,
     ttsPanelStatus: TtsPlayerPanelStatus,
-    ttsState: com.wxn.reader.service.TtsState,
+    ttsState: com.wxn.reader.service.TtsState = com.wxn.reader.service.TtsState(),
     geminiApiKey: String,
     regionalGeminiVoices: List<com.wxn.reader.util.tts.GeminiVoiceOption>,
     playingPreviewVoiceId: String?,
@@ -490,6 +530,7 @@ fun TtsPlayerContent(
     onResumeChapterDownload: () -> Unit = {},
     onCancelChapterDownload: () -> Unit,
     onDeleteChapter: () -> Unit,
+    ttsStateProvider: (() -> com.wxn.reader.service.TtsState)? = null,
 ) {
     val activeChapterOfflineState = activeScopedStatus.activeState
 
@@ -543,25 +584,58 @@ fun TtsPlayerContent(
         label = "ttsCardBottomClearance",
     )
 
+    val latestTtsState = rememberUpdatedState(ttsState)
+    val readTtsState: () -> com.wxn.reader.service.TtsState = remember(ttsStateProvider) {
+        ttsStateProvider ?: { latestTtsState.value }
+    }
+    val uiSnapshot by remember(readTtsState) {
+        derivedStateOf {
+            val s = readTtsState()
+            TtsPlayerUiSnapshot(
+                bookId = s.bookId,
+                currentChapterIndex = s.currentChapterIndex,
+                currentChunkIndex = s.currentChunkIndex,
+                chapterTitle = s.chapterTitle,
+                ttsPlayerStatus = s.ttsPlayerStatus,
+                activeEngineType = s.activeEngineType,
+                activeGeminiModel = s.activeGeminiModel,
+                geminiVoice = s.geminiVoice,
+                edgeVoice = s.edgeVoice,
+                engineModel = s.engineModel,
+                modelSpeaker = s.modelSpeaker,
+                languageTag = s.language.toLanguageTag(),
+                totalSentences = s.speakingSentences.size,
+                hasChapterDuration = s.chapterDurationMs > 0L,
+                isBuffering = s.isBuffering,
+                canSkipPrev = s.canSkipPrev,
+                canSkipNext = s.canSkipNext,
+                nonBlockingNotice = s.nonBlockingNotice,
+                isDailyGeminiLimitReached = s.isDailyGeminiLimitReached,
+                playingSavedVoiceLabel = s.playingSavedVoiceLabel,
+                activeTargetVoiceLabel = s.activeTargetVoiceLabel,
+            )
+        }
+    }
+
     val preferredEngine = ttsPrefs?.ttsEngineType ?: TTSEngineType.EDGE_TTS
-    val activeEngine = if (ttsState.ttsPlayerStatus != TtsPlaybackStatus.IDLE) {
-        TTSEngineType.fromCode(ttsState.activeEngineType)
+    val activeEngine = if (uiSnapshot.ttsPlayerStatus != TtsPlaybackStatus.IDLE) {
+        TTSEngineType.fromCode(uiSnapshot.activeEngineType)
     } else {
         preferredEngine
     }
-    val liveGeminiModel = if (ttsState.ttsPlayerStatus != TtsPlaybackStatus.IDLE && ttsState.activeGeminiModel.isNotBlank()) {
-        ttsState.activeGeminiModel
+    val liveGeminiModel = if (uiSnapshot.ttsPlayerStatus != TtsPlaybackStatus.IDLE && uiSnapshot.activeGeminiModel.isNotBlank()) {
+        uiSnapshot.activeGeminiModel
     } else {
         ttsPrefs?.geminiModel ?: TtsPreferences.DEFAULT_GEMINI_MODEL
     }
     val engineBadgeLabel = when (activeEngine) {
         TTSEngineType.GEMINI -> {
             val shortModel = GeminiTtsClient.shortModelLabel(liveGeminiModel)
-            val shortVoice = GeminiTtsClient.sanitizeCoreVoiceName(ttsPrefs?.geminiVoice ?: ttsState.geminiVoice)
+            val shortVoice = GeminiTtsClient.sanitizeCoreVoiceName(ttsPrefs?.geminiVoice ?: uiSnapshot.geminiVoice)
             if (shortVoice.isNotBlank()) "$shortModel · $shortVoice" else shortModel
         }
         TTSEngineType.EDGE_TTS -> {
-            val voiceOpt = TtsVoiceCatalog.findEdgeVoice(ttsPrefs?.edgeVoice ?: ttsState.edgeVoice)
+            val voiceOpt = TtsVoiceCatalog.findEdgeVoice(ttsPrefs?.edgeVoice ?: uiSnapshot.edgeVoice)
             val shortVoice = voiceOpt.displayName.substringBefore('(').substringBefore(' ').trim()
             if (shortVoice.isNotBlank()) "Edge · $shortVoice" else stringResource(R.string.tts_engine_edge)
         }
@@ -569,32 +643,53 @@ fun TtsPlayerContent(
         TTSEngineType.OFFLINE_NEURAL_AI -> stringResource(R.string.tts_engine_offline_ai)
     }
 
-    val totalSentences = ttsState.speakingSentences.size
-    val currentSentenceIdx = ttsState.currentSentenceIndex
-    val chapterProgress = if (ttsState.chapterDurationMs > 0L) {
-        (ttsState.chapterPositionMs.toFloat() / ttsState.chapterDurationMs.toFloat()).coerceIn(0f, 1f)
-    } else if (totalSentences > 1) {
-        (currentSentenceIdx.toFloat() / (totalSentences - 1).toFloat()).coerceIn(0f, 1f)
-    } else {
-        0f
-    }
-    val estimatedTotalMs = remember(ttsState.chapterDurationMs > 0L, totalSentences, ttsState.currentChapterIndex, speed) {
-        if (ttsState.chapterDurationMs > 0L || totalSentences == 0) {
+    val totalSentences = uiSnapshot.totalSentences
+    val estimatedTotalMs = remember(
+        readTtsState,
+        uiSnapshot.hasChapterDuration,
+        totalSentences,
+        uiSnapshot.currentChapterIndex,
+        speed,
+    ) {
+        val sentences = readTtsState().speakingSentences
+        if (uiSnapshot.hasChapterDuration || sentences.isEmpty()) {
             0L
         } else {
-            val totalChars = ttsState.speakingSentences.sumOf { it.sentence.length.toLong() }
+            val totalChars = sentences.sumOf { it.sentence.length.toLong() }
             ((totalChars * 62L) / speed.coerceAtLeast(0.5f)).toLong().coerceAtLeast(1000L)
         }
     }
-    val totalChapterMs = if (ttsState.chapterDurationMs > 0L) ttsState.chapterDurationMs else estimatedTotalMs
-    val elapsedChapterMs = if (ttsState.chapterDurationMs > 0L) {
-        ttsState.chapterPositionMs.coerceIn(0L, totalChapterMs.coerceAtLeast(1L))
-    } else {
-        (chapterProgress * totalChapterMs).toLong()
+    val chapterProgressState = remember(readTtsState) {
+        derivedStateOf {
+            val s = readTtsState()
+            val count = s.speakingSentences.size
+            when {
+                s.chapterDurationMs > 0L -> (s.chapterPositionMs.toFloat() / s.chapterDurationMs.toFloat()).coerceIn(0f, 1f)
+                count > 1 -> (s.currentSentenceIndex.toFloat() / (count - 1).toFloat()).coerceIn(0f, 1f)
+                else -> 0f
+            }
+        }
+    }
+    val totalChapterMsState = remember(readTtsState, estimatedTotalMs) {
+        derivedStateOf {
+            val s = readTtsState()
+            if (s.chapterDurationMs > 0L) s.chapterDurationMs else estimatedTotalMs
+        }
+    }
+    val elapsedChapterMsState = remember(readTtsState, totalChapterMsState, chapterProgressState) {
+        derivedStateOf {
+            val s = readTtsState()
+            val total = totalChapterMsState.value
+            if (s.chapterDurationMs > 0L) {
+                s.chapterPositionMs.coerceIn(0L, total.coerceAtLeast(1L))
+            } else {
+                (chapterProgressState.value * total).toLong()
+            }
+        }
     }
 
-    LaunchedEffect(ttsState.nonBlockingNotice) {
-        if (ttsState.nonBlockingNotice != null) {
+    LaunchedEffect(uiSnapshot.nonBlockingNotice) {
+        if (uiSnapshot.nonBlockingNotice != null) {
             delay(4000L)
             onDismissNotice()
         }
@@ -635,35 +730,37 @@ fun TtsPlayerContent(
     // YouTube-style disk-cached chunk spans for the scrubber (offloaded to Dispatchers.IO)
     var bufferedRanges by remember { mutableStateOf<List<ClosedFloatingPointRange<Float>>>(emptyList()) }
     LaunchedEffect(
-        ttsState.bookId,
-        ttsState.currentChapterIndex,
+        uiSnapshot.bookId,
+        uiSnapshot.currentChapterIndex,
         activeEngine,
         liveGeminiModel,
-        ttsState.geminiVoice,
-        ttsState.edgeVoice,
-        ttsState.engineModel,
-        ttsState.currentChunkIndex,
+        uiSnapshot.geminiVoice,
+        uiSnapshot.edgeVoice,
+        uiSnapshot.engineModel,
+        uiSnapshot.modelSpeaker,
+        uiSnapshot.languageTag,
+        uiSnapshot.currentChunkIndex,
         activeScopedStatus.activeState,
     ) {
-        if (ttsState.bookId <= 0L) {
+        if (uiSnapshot.bookId <= 0L) {
             bufferedRanges = emptyList()
             return@LaunchedEffect
         }
         val model = when (activeEngine) {
             TTSEngineType.GEMINI -> liveGeminiModel
-            TTSEngineType.OFFLINE_NEURAL_AI -> ttsState.engineModel.ifBlank { "default" }
+            TTSEngineType.OFFLINE_NEURAL_AI -> uiSnapshot.engineModel.ifBlank { "default" }
             else -> "default"
         }
         val voice = when (activeEngine) {
-            TTSEngineType.GEMINI -> ttsState.geminiVoice
-            TTSEngineType.EDGE_TTS -> ttsState.edgeVoice
-            TTSEngineType.OFFLINE_NEURAL_AI -> "spk${ttsState.modelSpeaker}"
-            TTSEngineType.SYSTEM -> ttsState.language.toLanguageTag()
+            TTSEngineType.GEMINI -> uiSnapshot.geminiVoice
+            TTSEngineType.EDGE_TTS -> uiSnapshot.edgeVoice
+            TTSEngineType.OFFLINE_NEURAL_AI -> "spk${uiSnapshot.modelSpeaker}"
+            TTSEngineType.SYSTEM -> uiSnapshot.languageTag
         }
         val spans = withContext(Dispatchers.IO) {
             TtsChunkCache(context.applicationContext).getCachedChunkSpans(
-                bookId = ttsState.bookId,
-                chapterIndex = ttsState.currentChapterIndex,
+                bookId = uiSnapshot.bookId,
+                chapterIndex = uiSnapshot.currentChapterIndex,
                 engine = activeEngine.name,
                 model = model,
                 voice = voice,
@@ -674,57 +771,61 @@ fun TtsPlayerContent(
 
     // Lock (2): ensure the remaining cached portion of the currently playing chunk ahead of the thumb
     // is continuously shown in grey so there is no empty dark gap before the next cached chunk.
-    val effectiveBufferedRanges = remember(
+    val effectiveBufferedRangesState = remember(
+        readTtsState,
         bufferedRanges,
         ttsPlayStatus,
-        chapterProgress,
-        ttsState.currentPositionMs,
-        ttsState.currentChunkDurationMs,
-        totalChapterMs,
+        chapterProgressState,
+        totalChapterMsState,
     ) {
-        val activeRemainingSpan = if (
-            ttsPlayStatus != TtsPlaybackStatus.IDLE &&
-            totalChapterMs > 0L &&
-            ttsState.currentChunkDurationMs > 0L
-        ) {
-            val remainingMs = (ttsState.currentChunkDurationMs - ttsState.currentPositionMs)
-                .coerceAtLeast(0L)
-            val endFrac = (chapterProgress + remainingMs.toFloat() / totalChapterMs.toFloat())
-                .coerceIn(chapterProgress, 1f)
-            if (endFrac - chapterProgress > 0.002f) chapterProgress..endFrac else null
-        } else {
-            null
-        }
-        val combined = if (activeRemainingSpan != null) {
-            bufferedRanges + activeRemainingSpan
-        } else {
-            bufferedRanges
-        }
-        val merged = if (combined.size <= 1) {
-            combined
-        } else {
-            val sorted = combined.sortedBy { it.start }
-            val out = mutableListOf(sorted.first())
-            for (i in 1 until sorted.size) {
-                val cur = sorted[i]
-                val last = out.last()
-                if (cur.start <= last.endInclusive + 0.004f) {
-                    out[out.lastIndex] = last.start..maxOf(last.endInclusive, cur.endInclusive)
-                } else {
-                    out.add(cur)
-                }
+        derivedStateOf {
+            val s = readTtsState()
+            val chapterProgress = chapterProgressState.value
+            val totalChapterMs = totalChapterMsState.value
+            val activeRemainingSpan = if (
+                ttsPlayStatus != TtsPlaybackStatus.IDLE &&
+                totalChapterMs > 0L &&
+                s.currentChunkDurationMs > 0L
+            ) {
+                val remainingMs = (s.currentChunkDurationMs - s.currentPositionMs)
+                    .coerceAtLeast(0L)
+                val endFrac = (chapterProgress + remainingMs.toFloat() / totalChapterMs.toFloat())
+                    .coerceIn(chapterProgress, 1f)
+                if (endFrac - chapterProgress > 0.002f) chapterProgress..endFrac else null
+            } else {
+                null
             }
-            out
-        }
-        // Contiguous YouTube-style frontier: keep ONLY the span connected to the current
-        // playback position and stop at the first uncached gap (no stray islands ahead).
-        val frontier = merged.firstOrNull { span ->
-            span.start <= chapterProgress + 0.012f && span.endInclusive >= chapterProgress - 0.004f
-        }
-        if (frontier != null && frontier.endInclusive > chapterProgress + 0.002f) {
-            listOf(chapterProgress.coerceIn(0f, 1f)..frontier.endInclusive.coerceIn(chapterProgress, 1f))
-        } else {
-            emptyList()
+            val combined = if (activeRemainingSpan != null) {
+                bufferedRanges + activeRemainingSpan
+            } else {
+                bufferedRanges
+            }
+            val merged = if (combined.size <= 1) {
+                combined
+            } else {
+                val sorted = combined.sortedBy { it.start }
+                val out = mutableListOf(sorted.first())
+                for (i in 1 until sorted.size) {
+                    val cur = sorted[i]
+                    val last = out.last()
+                    if (cur.start <= last.endInclusive + 0.004f) {
+                        out[out.lastIndex] = last.start..maxOf(last.endInclusive, cur.endInclusive)
+                    } else {
+                        out.add(cur)
+                    }
+                }
+                out
+            }
+            // Contiguous YouTube-style frontier: keep ONLY the span connected to the current
+            // playback position and stop at the first uncached gap (no stray islands ahead).
+            val frontier = merged.firstOrNull { span ->
+                span.start <= chapterProgress + 0.012f && span.endInclusive >= chapterProgress - 0.004f
+            }
+            if (frontier != null && frontier.endInclusive > chapterProgress + 0.002f) {
+                listOf(chapterProgress.coerceIn(0f, 1f)..frontier.endInclusive.coerceIn(chapterProgress, 1f))
+            } else {
+                emptyList()
+            }
         }
     }
 
@@ -757,14 +858,10 @@ fun TtsPlayerContent(
         .calculateBottomPadding()
     val effectiveControlsBottom = maxOf(animatedBottomPadding, navBarBottom)
 
-    val latestChapterProgress = rememberUpdatedState(chapterProgress)
-    val latestElapsedMs = rememberUpdatedState(elapsedChapterMs)
-    val latestTotalMs = rememberUpdatedState(totalChapterMs)
-    val latestBufferedRanges = rememberUpdatedState(effectiveBufferedRanges)
-    val chapterProgressProvider: () -> Float = remember { { latestChapterProgress.value } }
-    val elapsedMsProvider: () -> Long = remember { { latestElapsedMs.value } }
-    val totalMsProvider: () -> Long = remember { { latestTotalMs.value } }
-    val bufferedRangesProvider: () -> List<ClosedFloatingPointRange<Float>> = remember { { latestBufferedRanges.value } }
+    val chapterProgressProvider: () -> Float = remember(chapterProgressState) { { chapterProgressState.value } }
+    val elapsedMsProvider: () -> Long = remember(elapsedChapterMsState) { { elapsedChapterMsState.value } }
+    val totalMsProvider: () -> Long = remember(totalChapterMsState) { { totalChapterMsState.value } }
+    val bufferedRangesProvider: () -> List<ClosedFloatingPointRange<Float>> = remember(effectiveBufferedRangesState) { { effectiveBufferedRangesState.value } }
 
     Box(modifier = Modifier.fillMaxSize()) {
         AnimatedContent(
@@ -794,7 +891,7 @@ fun TtsPlayerContent(
                         // Stage 3: Compact 52dp bottom-right floating Play/Pause circle with outer wavy progress ring
                         CornerCirclePlayButton(
                             isPlaying = ttsPlayStatus.isPlaying,
-                            isBuffering = ttsPlayStatus == TtsPlaybackStatus.PENDING_PLAYING || ttsState.isBuffering,
+                            isBuffering = ttsPlayStatus == TtsPlaybackStatus.PENDING_PLAYING || uiSnapshot.isBuffering,
                             progressProvider = chapterProgressProvider,
                             bottomClearance = effectiveControlsBottom + 8.dp,
                             onTogglePlayPause = {
@@ -808,7 +905,7 @@ fun TtsPlayerContent(
                     }
                     TtsPlayerDockStage.MINI_PILL -> {
                         // Stage 2: Sleek horizontal Mini-Pill matching Outer Player mini-bar proportions
-                        val miniPillTitle = ttsState.chapterTitle.trim().takeUnless {
+                        val miniPillTitle = uiSnapshot.chapterTitle.trim().takeUnless {
                             it.isBlank() || it.equals("untitled", ignoreCase = true)
                         } ?: engineBadgeLabel
                         val miniPillSubtitle = if (miniPillTitle != engineBadgeLabel) engineBadgeLabel else null
@@ -816,7 +913,7 @@ fun TtsPlayerContent(
                             title = miniPillTitle,
                             subtitle = miniPillSubtitle,
                             isPlaying = ttsPlayStatus.isPlaying,
-                            isBuffering = ttsPlayStatus == TtsPlaybackStatus.PENDING_PLAYING || ttsState.isBuffering,
+                            isBuffering = ttsPlayStatus == TtsPlaybackStatus.PENDING_PLAYING || uiSnapshot.isBuffering,
                             progressProvider = chapterProgressProvider,
                             bottomClearance = effectiveControlsBottom + 8.dp,
                             onTogglePlayPause = {
@@ -855,12 +952,12 @@ fun TtsPlayerContent(
                             ) {
                                 LandscapeFloatingTtsCapsule(
                                     ttsPlayStatus = ttsPlayStatus,
-                                    isBuffering = ttsState.isBuffering,
-                                    chapterProgress = chapterProgress,
-                                    bufferedRanges = effectiveBufferedRanges,
+                                    isBuffering = uiSnapshot.isBuffering,
+                                    chapterProgressProvider = chapterProgressProvider,
+                                    bufferedRangesProvider = bufferedRangesProvider,
                                     hasChapterSentences = totalSentences > 1,
-                                    canSkipPrev = ttsState.canSkipPrev,
-                                    canSkipNext = ttsState.canSkipNext,
+                                    canSkipPrev = uiSnapshot.canSkipPrev,
+                                    canSkipNext = uiSnapshot.canSkipNext,
                                     speed = speed,
                                     engineBadgeLabel = engineBadgeLabel,
                                     activeEngine = activeEngine,
@@ -936,7 +1033,7 @@ fun TtsPlayerContent(
                                     ) {
                                         ExpressiveListenCardContent(
                                             ttsPlayStatus = ttsPlayStatus,
-                                            isBuffering = ttsState.isBuffering,
+                                            isBuffering = uiSnapshot.isBuffering,
                                             buttonStyle = buttonStyle,
                                             chapterProgress = 0f,
                                             bufferedRanges = emptyList(),
@@ -947,8 +1044,8 @@ fun TtsPlayerContent(
                                             totalChapterMsProvider = totalMsProvider,
                                             bufferedRangesProvider = bufferedRangesProvider,
                                             hasChapterSentences = totalSentences > 1,
-                                            canSkipPrev = ttsState.canSkipPrev,
-                                            canSkipNext = ttsState.canSkipNext,
+                                            canSkipPrev = uiSnapshot.canSkipPrev,
+                                            canSkipNext = uiSnapshot.canSkipNext,
                                             speed = speed,
                                             engineBadgeLabel = engineBadgeLabel,
                                             activeEngine = activeEngine,
@@ -962,15 +1059,15 @@ fun TtsPlayerContent(
                                             showDualVoiceToggle = activeEngine == TTSEngineType.GEMINI,
                                             dualVoiceEnabled = ttsPrefs?.dualVoiceHindiDialogue ?: false,
                                             showLiveCaptions = showLiveCaptions,
-                                            liveCaptionText = if (showLiveCaptions) buildRollingLiveCaption(ttsState) else null,
+                                            liveCaptionText = if (showLiveCaptions) buildRollingLiveCaption(readTtsState()) else null,
                                             epubOverlapCaption = epubOverlapCaption,
                                             onPageInk = onPageInk,
                                             onPageMutedInk = onPageMutedInk,
                                             errorBanner = ttsErrorBanner,
-                                            nonBlockingNotice = ttsState.nonBlockingNotice,
-                                            isDailyGeminiLimitReached = ttsState.isDailyGeminiLimitReached,
-                                            playingSavedVoiceLabel = ttsState.playingSavedVoiceLabel,
-                                            activeTargetVoiceLabel = ttsState.activeTargetVoiceLabel,
+                                            nonBlockingNotice = uiSnapshot.nonBlockingNotice,
+                                            isDailyGeminiLimitReached = uiSnapshot.isDailyGeminiLimitReached,
+                                            playingSavedVoiceLabel = uiSnapshot.playingSavedVoiceLabel,
+                                            activeTargetVoiceLabel = uiSnapshot.activeTargetVoiceLabel,
                                             onScrubFinished = onScrubFinished,
                                             onPlay = onPlay,
                                             onPause = onPause,
@@ -1209,7 +1306,7 @@ fun TtsPlayerContent(
                             else -> {
                                 TtsSettingsCardContent(
                                     ttsPrefs = ttsPrefs,
-                                    ttsState = ttsState,
+                                    ttsState = readTtsState(),
                                     geminiModelCapacity = geminiModelCapacity,
                                     speed = speed,
                                     playTimes = playTimes,
@@ -2466,8 +2563,8 @@ private fun CornerCirclePlayButton(
 private fun LandscapeFloatingTtsCapsule(
     ttsPlayStatus: TtsPlaybackStatus,
     isBuffering: Boolean,
-    chapterProgress: Float,
-    bufferedRanges: List<ClosedFloatingPointRange<Float>>,
+    chapterProgressProvider: () -> Float,
+    bufferedRangesProvider: () -> List<ClosedFloatingPointRange<Float>>,
     hasChapterSentences: Boolean,
     canSkipPrev: Boolean,
     canSkipNext: Boolean,
@@ -2487,6 +2584,8 @@ private fun LandscapeFloatingTtsCapsule(
     onMinimize: () -> Unit,
     onEnd: () -> Unit,
 ) {
+    val chapterProgress = chapterProgressProvider()
+    val bufferedRanges = bufferedRangesProvider()
     val isPlaying = ttsPlayStatus.isPlaying
     val isPendingPlay = ttsPlayStatus == TtsPlaybackStatus.PENDING_PLAYING
     val rawLoading = isPendingPlay || isBuffering

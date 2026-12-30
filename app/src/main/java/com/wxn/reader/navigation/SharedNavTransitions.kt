@@ -28,6 +28,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.compositionLocalOf
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -78,11 +79,14 @@ enum class BookOpenAnimationStyle(val key: String) {
     }
 }
 
+private val BookMorphShape = RoundedCornerShape(16.dp)
+private val HingeCoverShape = RoundedCornerShape(topEnd = 16.dp, bottomEnd = 16.dp)
+
 @OptIn(ExperimentalSharedTransitionApi::class)
 private val BookCoverBoundsTransform = BoundsTransform { _, _ ->
     spring(
-        dampingRatio = 0.88f,
-        stiffness = 280f,
+        dampingRatio = 0.92f,
+        stiffness = 420f,
     )
 }
 
@@ -110,7 +114,6 @@ fun Modifier.sharedBookCoverBounds(
     if (bookId <= 0L) return@composed this
     val sharedScope = LocalSharedTransitionScope.current ?: return@composed this
     val animScope = LocalAnimatedContentScope.current ?: return@composed this
-    val morphShape = RoundedCornerShape(16.dp)
     val hairlineColor = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.14f)
     with(sharedScope) {
         val base = this@composed.sharedBounds(
@@ -123,7 +126,7 @@ fun Modifier.sharedBookCoverBounds(
                 contentScale = ContentScale.FillWidth,
                 alignment = Alignment.TopCenter,
             ),
-            clipInOverlayDuringTransition = OverlayClip(morphShape),
+            clipInOverlayDuringTransition = OverlayClip(BookMorphShape),
         )
         if (!drawTransitionBorder) {
             base
@@ -197,17 +200,16 @@ fun BookCoverHingeOverlay(
         }
     }
 
-    val progress = hingeProgress.value
-    if (!isClosing && progress >= 0.99f) return
+    val isFullyOpen by remember(isClosing) {
+        derivedStateOf { !isClosing && hingeProgress.value >= 0.99f }
+    }
+    if (isFullyOpen) return
 
     val resolvedCover = BookTransitionState.activeCoverPath?.takeIf { it.isNotBlank() }
         ?: fallbackCoverPath?.takeIf { it.isNotBlank() }
     val resolvedTitle = BookTransitionState.activeBookTitle.ifBlank { fallbackTitle }
     var coverLoadFailed by remember(resolvedCover) { mutableStateOf(false) }
 
-    val shadowPeak = sin(progress.toDouble() * Math.PI).toFloat().coerceIn(0f, 1f)
-    val coverAlpha = if (progress < 0.82f) 1f else lerp(1f, 0f, (progress - 0.82f) / 0.18f)
-    val coverShape = RoundedCornerShape(topEnd = 16.dp, bottomEnd = 16.dp)
     val fallbackTop = MaterialTheme.colorScheme.primaryContainer
     val fallbackBottom = MaterialTheme.colorScheme.surfaceContainerHighest
     val fallbackText = MaterialTheme.colorScheme.onPrimaryContainer
@@ -217,13 +219,29 @@ fun BookCoverHingeOverlay(
         modifier = modifier
             .fillMaxSize()
             .graphicsLayer {
+                val p = hingeProgress.value
                 transformOrigin = TransformOrigin(0f, 0.5f)
                 cameraDistance = 18f * density
-                rotationY = lerp(0f, -110f, progress)
-                alpha = coverAlpha
+                rotationY = lerp(0f, -110f, p)
+                alpha = if (p < 0.82f) 1f else lerp(1f, 0f, (p - 0.82f) / 0.18f)
             }
-            .clip(coverShape)
-            .background(MaterialTheme.colorScheme.surfaceContainerHighest),
+            .clip(HingeCoverShape)
+            .background(MaterialTheme.colorScheme.surfaceContainerHighest)
+            .drawWithContent {
+                drawContent()
+                val p = hingeProgress.value
+                val shadowPeak = sin(p.toDouble() * Math.PI).toFloat().coerceIn(0f, 1f)
+                if (shadowPeak > 0.01f) {
+                    drawRect(
+                        brush = Brush.horizontalGradient(
+                            0f to Color.Black.copy(alpha = 0.36f * shadowPeak),
+                            0.18f to Color.Black.copy(alpha = 0.14f * shadowPeak),
+                            0.5f to Color.Transparent,
+                            1f to Color.Black.copy(alpha = 0.08f * shadowPeak),
+                        ),
+                    )
+                }
+            },
     ) {
         if (!resolvedCover.isNullOrBlank() && !coverLoadFailed) {
             val request = remember(resolvedCover, context) {
@@ -267,21 +285,6 @@ fun BookCoverHingeOverlay(
                     )
                 }
             }
-        }
-
-        if (shadowPeak > 0.01f) {
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .background(
-                        Brush.horizontalGradient(
-                            0f to Color.Black.copy(alpha = 0.36f * shadowPeak),
-                            0.18f to Color.Black.copy(alpha = 0.14f * shadowPeak),
-                            0.5f to Color.Transparent,
-                            1f to Color.Black.copy(alpha = 0.08f * shadowPeak),
-                        ),
-                    ),
-            )
         }
     }
 }

@@ -54,6 +54,7 @@ fun GridLayout(
     val isAddingBook by viewModel.isAddingBooks.collectAsState()
     val books by viewModel.books.collectAsStateWithLifecycle()
     val selectedBooks by viewModel.selectedBooks.collectAsStateWithLifecycle()
+    val selectedBookIds = remember(selectedBooks) { selectedBooks.mapTo(HashSet()) { it.id } }
 
     LazyVerticalGrid(
         state = gridState,
@@ -71,10 +72,11 @@ fun GridLayout(
     ) {
         items(
             count = books.size,
-            key =  { index -> books.getOrNull(index)?.id ?: index }
+            key = { index -> books.getOrNull(index)?.id ?: index },
+            contentType = { "book_grid_item" },
         ) { index ->
             val book = books[index] ?: return@items
-            val isSelected = selectedBooks.any { it.id == book.id }
+            val isSelected = book.id in selectedBookIds
             Box(
                 modifier = Modifier.animateItem()
             ) {
