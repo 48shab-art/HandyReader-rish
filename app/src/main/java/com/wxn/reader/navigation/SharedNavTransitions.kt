@@ -78,13 +78,53 @@ enum class BookOpenAnimationStyle(val key: String) {
     }
 }
 
-@OptIn(ExperimentalSharedTransitionApi::class)
-private val BookCoverBoundsTransform = BoundsTransform { _, _ ->
-    spring(
-        dampingRatio = 0.88f,
-        stiffness = 280f,
-    )
+enum class BookOpenAnimationSpeed(
+    val key: String,
+    val label: String,
+    val openMs: Int,
+    val closeMs: Int,
+    val springStiffness: Float,
+    val springDamping: Float,
+) {
+    FAST(
+        key = "fast",
+        label = "Fast",
+        openMs = 280,
+        closeMs = 200,
+        springStiffness = 460f,
+        springDamping = 0.88f,
+    ),
+    MEDIUM(
+        key = "medium",
+        label = "Medium",
+        openMs = 380,
+        closeMs = 270,
+        springStiffness = 280f,
+        springDamping = 0.88f,
+    ),
+    COMFORTABLE(
+        key = "comfortable",
+        label = "Comfortable",
+        openMs = 500,
+        closeMs = 360,
+        springStiffness = 175f,
+        springDamping = 0.90f,
+    );
+
+    companion object {
+        fun fromKey(raw: String?): BookOpenAnimationSpeed =
+            entries.firstOrNull { it.key == raw } ?: COMFORTABLE
+    }
 }
+
+@OptIn(ExperimentalSharedTransitionApi::class)
+private fun bookCoverBoundsTransform(speed: BookOpenAnimationSpeed): BoundsTransform =
+    BoundsTransform { _, _ ->
+        spring(
+            dampingRatio = speed.springDamping,
+            stiffness = speed.springStiffness,
+        )
+    }
 
 /**
  * Shared transition state for book open/close animations across EPUB, PDF, MD, HTML & TXT.
@@ -100,6 +140,8 @@ object BookTransitionState {
     var activeBookTitle: String = ""
 
     var animationStyle: BookOpenAnimationStyle by mutableStateOf(BookOpenAnimationStyle.ORIGIN_ZOOM)
+
+    var animationSpeed: BookOpenAnimationSpeed by mutableStateOf(BookOpenAnimationSpeed.COMFORTABLE)
 }
 
 @OptIn(ExperimentalSharedTransitionApi::class)
@@ -112,13 +154,15 @@ fun Modifier.sharedBookCoverBounds(
     val animScope = LocalAnimatedContentScope.current ?: return@composed this
     val morphShape = RoundedCornerShape(16.dp)
     val hairlineColor = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.14f)
+    val activeSpeed = BookTransitionState.animationSpeed
+    val boundsTransform = remember(activeSpeed) { bookCoverBoundsTransform(activeSpeed) }
     with(sharedScope) {
         val base = this@composed.sharedBounds(
             sharedContentState = rememberSharedContentState(key = "book_cover_$bookId"),
             animatedVisibilityScope = animScope,
             enter = EnterTransition.None,
             exit = ExitTransition.None,
-            boundsTransform = BookCoverBoundsTransform,
+            boundsTransform = boundsTransform,
             resizeMode = SharedTransitionScope.ResizeMode.scaleToBounds(
                 contentScale = ContentScale.FillWidth,
                 alignment = Alignment.TopCenter,
@@ -172,6 +216,7 @@ fun BookCoverHingeOverlay(
     if (BookTransitionState.animationStyle != BookOpenAnimationStyle.APPLE_BOOKS_HINGE) return
 
     val context = LocalContext.current
+    val activeSpeed = BookTransitionState.animationSpeed
     val hingeProgress = remember { Animatable(0f) }
     var hasOpened by remember { mutableStateOf(false) }
     var lastRealBookId by remember { mutableLongStateOf(-1L) }
@@ -185,13 +230,13 @@ fun BookCoverHingeOverlay(
             hingeProgress.snapTo(0.85f)
             hingeProgress.animateTo(
                 targetValue = 0f,
-                animationSpec = tween(durationMillis = 260, easing = FastOutSlowInEasing),
+                animationSpec = tween(durationMillis = activeSpeed.closeMs, easing = FastOutSlowInEasing),
             )
         } else if (!hasOpened || isDifferentBook) {
             hingeProgress.snapTo(0f)
             hingeProgress.animateTo(
                 targetValue = 1f,
-                animationSpec = tween(durationMillis = 380, easing = FastOutSlowInEasing),
+                animationSpec = tween(durationMillis = activeSpeed.openMs, easing = FastOutSlowInEasing),
             )
             hasOpened = true
         }

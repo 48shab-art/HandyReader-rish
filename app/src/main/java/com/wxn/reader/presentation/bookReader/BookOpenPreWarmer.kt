@@ -21,7 +21,9 @@ import com.wxn.reader.util.PdfBitmapConverter
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.firstOrNull
 import kotlinx.coroutines.launch
 import java.util.concurrent.ConcurrentHashMap
@@ -29,8 +31,11 @@ import javax.inject.Inject
 import javax.inject.Singleton
 
 /**
- * Background IO pre-warmer triggered on book tap (parallel with the 380ms open animation)
- * and silently for the single Home hero book (~700ms after Home settles).
+ * Tiered background IO pre-warmer inspired by feed pre-loading:
+ * - Direct tap (`preWarm`): immediately warms the tapped book at full Tier-1 quality.
+ * - Background queue (`preWarmQueue`): gently warms the user's top 12 daily/recent books
+ *   sequentially on IO (Tier 1 top 5 full ready, Tier 2 next 7 lightweight snapshot),
+ *   stopping immediately whenever a reader opens so scrolling/reading never stutters.
  */
 @Singleton
 class BookOpenPreWarmer @Inject constructor(
@@ -46,6 +51,22 @@ class BookOpenPreWarmer @Inject constructor(
 ) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val inFlightIds = ConcurrentHashMap.newKeySet<Long>()
+    private val frequencyPrefs by lazy {
+        context.getSharedPreferences(PREFS_OPEN_FREQUENCY, Context.MODE_PRIVATE)
+    }
+
+    @Volatile
+    private var queueJob: Job? = null
+
+    fun recordBookOpened(bookId: Long) {
+        if (bookId <= 0L) return
+        val key = bookId.toString()
+        val next = (frequencyPrefs.getInt(key, 0) + 1).coerceAtMost(10_000)
+        frequencyPrefs.edit().putInt(key, next).apply()
+    }
+
+    private fun openCount(bookId: Long): Int =
+        if (bookId <= 0L) 0 else frequencyPrefs.getInt(bookId.toString(), 0)
 
     fun preWarm(book: Book, isHeroBackground: Boolean = false) {
         if (book.id <= 0L || book.filePath.isBlank()) return
@@ -56,11 +77,7 @@ class BookOpenPreWarmer @Inject constructor(
 
         scope.launch {
             try {
-                if (fileType == FileType.PDF) {
-                    preWarmPdf(book)
-                } else {
-                    preWarmTextBook(book, isHeroBackground)
-                }
+                preWarmInternal(book, fileType, isHeroBackground = isHeroBackground, tier1 = true)
             } catch (_: Throwable) {
                 // Best-effort pre-warm; never crash or surface errors
             } finally {
@@ -69,9 +86,69 @@ class BookOpenPreWarmer @Inject constructor(
         }
     }
 
-    private suspend fun preWarmPdf(book: Book) {
+    fun preWarmQueue(books: List<Book>) {
+        if (books.isEmpty() || isReaderActive) return
+        val valid = books
+            .asSequence()
+            .filter { it.id > 0L && it.filePath.isNotBlank() }
+            .distinctBy { it.id }
+            .filter {
+                val ft = FileType.stringToFileType(it.fileType)
+                ft != FileType.AUDIOBOOK && ft != FileType.UNKNOWN
+            }
+            .toList()
+        if (valid.isEmpty()) return
+
+        // Keep the very first (active Hero) book pinned #1; rank the rest by open frequency then recency.
+        val hero = valid.first()
+        val rest = valid.drop(1).sortedWith(
+            compareByDescending<Book> { openCount(it.id) }
+                .thenByDescending { it.lastOpened ?: 0L },
+        )
+        val ranked = (listOf(hero) + rest).take(MAX_QUEUE_BOOKS)
+
+        queueJob?.cancel()
+        queueJob = scope.launch {
+            for ((index, book) in ranked.withIndex()) {
+                if (isReaderActive) break
+                val tier1 = index < TIER1_COUNT
+                val fileType = FileType.stringToFileType(book.fileType)
+                if (!inFlightIds.add(book.id)) continue
+                try {
+                    preWarmInternal(
+                        book = book,
+                        fileType = fileType,
+                        isHeroBackground = true,
+                        tier1 = tier1,
+                    )
+                } catch (_: Throwable) {
+                    // Best-effort background warm; never crash or interrupt Home.
+                } finally {
+                    inFlightIds.remove(book.id)
+                }
+                if (index < ranked.lastIndex && !isReaderActive) {
+                    delay(QUEUE_STEP_DELAY_MS)
+                }
+            }
+        }
+    }
+
+    private suspend fun preWarmInternal(
+        book: Book,
+        fileType: FileType,
+        isHeroBackground: Boolean,
+        tier1: Boolean,
+    ) {
+        if (fileType == FileType.PDF) {
+            preWarmPdf(book, tier1 = tier1)
+        } else {
+            preWarmTextBook(book, isHeroBackground = isHeroBackground, tier1 = tier1)
+        }
+    }
+
+    private suspend fun preWarmPdf(book: Book, tier1: Boolean) {
         val savedProgress = runCatching { getReadingProgressUseCase(book.id) }.getOrNull().orEmpty()
-        val savedPage = (savedProgress.toIntOrNull() ?: book.locator?.toIntOrNull() ?: 0).coerceAtLeast(0)
+        val savedPage = (savedProgress.toIntOrNull() ?: book.locator.toIntOrNull() ?: 0).coerceAtLeast(0)
         if (PdfInitialPageCache.has(book.id, savedPage)) return
 
         val uri = runCatching { Uri.parse(book.filePath) }.getOrNull() ?: return
@@ -81,17 +158,18 @@ class BookOpenPreWarmer @Inject constructor(
         if (PdfInitialPageCache.has(book.id, targetPage)) return
 
         val metrics = context.resources.displayMetrics
+        val scale = if (tier1) TIER1_PDF_SCALE else TIER2_PDF_SCALE
         val preview = pdfBitmapConverter.pdfToBitmap(
             contentUri = uri,
             pageIndex = targetPage,
             displayWidth = metrics.widthPixels,
             displayHeight = metrics.heightPixels,
-            qualityScale = 0.85f,
+            qualityScale = scale,
         )
         PdfInitialPageCache.put(book.id, targetPage, preview)
     }
 
-    private suspend fun preWarmTextBook(book: Book, isHeroBackground: Boolean) {
+    private suspend fun preWarmTextBook(book: Book, isHeroBackground: Boolean, tier1: Boolean) {
         if (!BookParserEngine.retryLoad()) return
         val existingWarm = BookOpenMemoryCache.get(
             bookId = book.id,
@@ -100,7 +178,8 @@ class BookOpenPreWarmer @Inject constructor(
             layoutWidth = ChapterProvider.viewWidth,
             layoutHeight = ChapterProvider.viewHeight,
         )
-        if (existingWarm?.activeTextChapter?.pages?.isNotEmpty() == true) return
+        if (tier1 && existingWarm?.activeTextChapter?.pages?.isNotEmpty() == true) return
+        if (!tier1 && existingWarm?.chapters?.isNotEmpty() == true) return
 
         val freshBook = runCatching { booksRepository.getBookById(book.id) }.getOrNull() ?: book
         val chapters = BookMemoryCache.getChapters(freshBook.id, freshBook.filePath)
@@ -110,6 +189,20 @@ class BookOpenPreWarmer @Inject constructor(
         BookMemoryCache.putChapters(freshBook.id, freshBook.filePath, chapters)
 
         val targetChapterIdx = freshBook.scrollIndex.coerceIn(0, chapters.size - 1)
+        // Tier 2 books stay feather-light: cache chapter list & metadata only, skip heavy pagination.
+        if (!tier1) {
+            BookOpenMemoryCache.put(
+                book = freshBook,
+                chapters = chapters,
+                activeChapterIndex = targetChapterIdx,
+                activeTextChapter = null,
+                styleVersion = ChapterProvider.styleVersion.get(),
+                layoutWidth = ChapterProvider.viewWidth,
+                layoutHeight = ChapterProvider.viewHeight,
+            )
+            return
+        }
+
         val activeChapter = chaptersRepository.getChapter(freshBook.id, targetChapterIdx).firstOrNull()
             ?: chapters.getOrNull(targetChapterIdx)
             ?: return
@@ -193,6 +286,13 @@ class BookOpenPreWarmer @Inject constructor(
     }
 
     companion object {
+        private const val PREFS_OPEN_FREQUENCY = "book_open_frequency"
+        private const val TIER1_COUNT = 5
+        private const val MAX_QUEUE_BOOKS = 12
+        private const val QUEUE_STEP_DELAY_MS = 180L
+        private const val TIER1_PDF_SCALE = 0.85f
+        private const val TIER2_PDF_SCALE = 0.42f
+
         @Volatile
         var isReaderActive: Boolean = false
     }

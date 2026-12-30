@@ -6,8 +6,9 @@ import com.wxn.base.bean.BookChapter
 import com.wxn.bookread.data.model.TextChapter
 
 /**
- * Lightweight singleton in-memory LruCache of the last 3 opened books' chapter list
- * and paginated active chapter so warm re-opens skip disk parsing and cover spinner (<150ms).
+ * Tiered singleton in-memory cache inspired by feed pre-loading:
+ * - Tier 1 (up to 5 books): full chapter list + paginated active TextChapter for instant warm opens.
+ * - Tier 2 (up to 12 books total): lightweight chapter list & metadata so re-opens never stall on cold DB reads.
  */
 object BookOpenMemoryCache {
 
@@ -21,8 +22,26 @@ object BookOpenMemoryCache {
         val layoutHeight: Int,
     )
 
-    private const val MAX_BOOKS = 5
+    private const val MAX_TIER1_PAGINATED = 5
+    private const val MAX_BOOKS = 12
     private val cache = LruCache<Long, WarmBookEntry>(MAX_BOOKS)
+    private val tier1Order = ArrayDeque<Long>()
+
+    private fun trimTier1IfNeeded() {
+        while (tier1Order.size > MAX_TIER1_PAGINATED) {
+            val evictedId = tier1Order.removeFirst()
+            val entry = cache.get(evictedId)
+            if (entry != null && entry.activeTextChapter != null) {
+                cache.put(evictedId, entry.copy(activeTextChapter = null))
+            }
+        }
+    }
+
+    private fun touchTier1(bookId: Long) {
+        tier1Order.remove(bookId)
+        tier1Order.addLast(bookId)
+        trimTier1IfNeeded()
+    }
 
     @Synchronized
     fun get(
@@ -82,6 +101,9 @@ object BookOpenMemoryCache {
                 layoutHeight = layoutHeight,
             ),
         )
+        if (resolvedChapter != null) {
+            touchTier1(book.id)
+        }
     }
 
     @Synchronized
@@ -116,11 +138,15 @@ object BookOpenMemoryCache {
                 layoutHeight = layoutHeight,
             ),
         )
+        if (resolvedChapter != null) {
+            touchTier1(bookId)
+        }
     }
 
     @Synchronized
     fun invalidate(bookId: Long) {
         if (bookId > 0L) {
+            tier1Order.remove(bookId)
             cache.remove(bookId)
         }
     }

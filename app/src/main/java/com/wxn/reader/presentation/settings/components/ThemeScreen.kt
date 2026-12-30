@@ -93,6 +93,7 @@ import com.wxn.reader.data.model.AppTheme
 import com.wxn.reader.data.model.DynamicPaletteStyle
 import com.wxn.reader.data.model.NavBarStylePref
 import com.wxn.reader.data.source.local.AppPreferencesUtil
+import com.wxn.reader.navigation.BookOpenAnimationSpeed
 import com.wxn.reader.navigation.BookOpenAnimationStyle
 import com.wxn.reader.navigation.BookTransitionState
 import com.wxn.reader.navigation.LocalNavController
@@ -211,7 +212,7 @@ fun ThemeScreen(
                     Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                         Surface(
                             onClick = { showCustomizeHomeSheet = true },
-                            shape = segmentedShape(0, 3),
+                            shape = segmentedShape(0, 4),
                             color = stackColor,
                             tonalElevation = 0.dp,
                             shadowElevation = 0.dp,
@@ -253,7 +254,7 @@ fun ThemeScreen(
                         }
 
                         Surface(
-                            shape = segmentedShape(1, 3),
+                            shape = segmentedShape(1, 4),
                             color = stackColor,
                             tonalElevation = 0.dp,
                             shadowElevation = 0.dp,
@@ -284,7 +285,7 @@ fun ThemeScreen(
 
                         val selectedBookAnim = BookTransitionState.animationStyle
                         Surface(
-                            shape = segmentedShape(2, 3),
+                            shape = segmentedShape(2, 4),
                             color = stackColor,
                             tonalElevation = 0.dp,
                             shadowElevation = 0.dp,
@@ -327,6 +328,49 @@ fun ThemeScreen(
                                         BookTransitionState.animationStyle = style
                                         coroutineScope.launch {
                                             appPrefsUtil.updateBookOpenAnimationStyle(style.key)
+                                        }
+                                    },
+                                )
+                            }
+                        }
+
+                        val selectedBookSpeed = BookTransitionState.animationSpeed
+                        Surface(
+                            shape = segmentedShape(3, 4),
+                            color = stackColor,
+                            tonalElevation = 0.dp,
+                            shadowElevation = 0.dp,
+                            border = null,
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 16.dp, vertical = 14.dp),
+                                verticalArrangement = Arrangement.spacedBy(10.dp),
+                            ) {
+                                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                    Text(
+                                        text = "Book Animation Speed",
+                                        style = MaterialTheme.typography.bodyLarge,
+                                        fontWeight = FontWeight.Medium,
+                                        color = MaterialTheme.colorScheme.onSurface,
+                                    )
+                                    Text(
+                                        text = "${selectedBookSpeed.label} · ~${selectedBookSpeed.openMs}ms open / ~${selectedBookSpeed.closeMs}ms close",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                }
+                                ConnectedChoiceButtonGroup(
+                                    options = BookOpenAnimationSpeed.entries,
+                                    selectedOption = selectedBookSpeed,
+                                    labelProvider = { it.label },
+                                    showSelectedCheck = false,
+                                    onSelect = { speed ->
+                                        BookTransitionState.animationSpeed = speed
+                                        coroutineScope.launch {
+                                            appPrefsUtil.updateBookOpenAnimationSpeed(speed.key)
                                         }
                                     },
                                 )

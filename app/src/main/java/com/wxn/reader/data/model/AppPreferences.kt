@@ -37,6 +37,7 @@ data class AppPreferences(
 
     val recentBooksToggle: RecentToggle = RecentToggle.READ,
     val bookOpenAnimationStyle: String = "origin_zoom",
+    val bookOpenAnimationSpeed: String = "comfortable",
 )
 
 

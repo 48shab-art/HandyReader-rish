@@ -279,16 +279,21 @@ fun HomeMainPanel(
     val tweenInAnimationSpec = tween<Float>(durationMillis = 300)
 
     var isBookOpen by remember { mutableStateOf(false) }
+    LaunchedEffect(isBookOpen) {
+        if (isBookOpen) {
+            kotlinx.coroutines.delay(500L)
+            isBookOpen = false
+        }
+    }
     val navController: NavHostController = LocalNavController.current
 
     fun openBook(openedBook: Book) {
         if (!isBookOpen) {
-            if (!viewModel.openBookWithAccessCheck(openedBook)) {
-                return
-            }
-            val navigateToBook = {
-                isBookOpen = true
-                BookTransitionState.isReturningFromBook = true
+            isBookOpen = true
+            BookTransitionState.activeCoverPath = openedBook.coverImage
+            BookTransitionState.activeBookTitle = openedBook.title
+            BookTransitionState.isReturningFromBook = true
+            viewModel.openBookWithAccessCheckAsync(openedBook) {
                 viewModel.recordBookOpenedImmediate(openedBook, "Library")
                 val route = buildReaderRoute(
                     openedBook.id,
@@ -303,7 +308,6 @@ fun HomeMainPanel(
                     navController.navigate(route = route)
                 }
             }
-            navigateToBook()
         }
     }
 

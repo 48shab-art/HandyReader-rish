@@ -55,10 +55,14 @@ fun SetupNavGraph(startDestination: String) {
     val appPrefsUtil = remember(context) { AppPreferencesUtil(context.applicationContext) }
     LaunchedEffect(appPrefsUtil) {
         appPrefsUtil.appPrefsFlow
-            .map { BookOpenAnimationStyle.fromKey(it.bookOpenAnimationStyle) }
+            .map {
+                BookOpenAnimationStyle.fromKey(it.bookOpenAnimationStyle) to
+                    BookOpenAnimationSpeed.fromKey(it.bookOpenAnimationSpeed)
+            }
             .distinctUntilChanged()
-            .collect { style ->
+            .collect { (style, speed) ->
                 BookTransitionState.animationStyle = style
+                BookTransitionState.animationSpeed = speed
             }
     }
     SharedTransitionLayout {

@@ -57,6 +57,7 @@ class AppPreferencesUtil @Inject constructor(context: Context) {
         val LAST_OPEN_SHELF_TAB_INDEX = intPreferencesKey("last_open_shelf_tab_index")
         val RECENT_BOOKS_TOGGLE = stringPreferencesKey("recent_books_toggle")
         val BOOK_OPEN_ANIMATION_STYLE = stringPreferencesKey("book_open_animation_style")
+        val BOOK_OPEN_ANIMATION_SPEED = stringPreferencesKey("book_open_animation_speed")
         // Default values
         val defaultPreferences = AppPreferences(
             isFirstLaunch = true,
@@ -82,6 +83,7 @@ class AppPreferencesUtil @Inject constructor(context: Context) {
             lastOpenShelfTabIndex = 0,
             recentBooksToggle = RecentToggle.READ,
             bookOpenAnimationStyle = "origin_zoom",
+            bookOpenAnimationSpeed = "comfortable",
         )
     }
 
@@ -118,6 +120,7 @@ class AppPreferencesUtil @Inject constructor(context: Context) {
                 prefs[LAST_OPEN_SHELF_TAB_INDEX] = defaultPreferences.lastOpenShelfTabIndex
                 prefs[RECENT_BOOKS_TOGGLE] = defaultPreferences.recentBooksToggle.name
                 prefs[BOOK_OPEN_ANIMATION_STYLE] = defaultPreferences.bookOpenAnimationStyle
+                prefs[BOOK_OPEN_ANIMATION_SPEED] = defaultPreferences.bookOpenAnimationSpeed
             }
         }
     }
@@ -148,6 +151,7 @@ class AppPreferencesUtil @Inject constructor(context: Context) {
             lastOpenShelfTabIndex = preferences[LAST_OPEN_SHELF_TAB_INDEX] ?: defaultPreferences.lastOpenShelfTabIndex,
             recentBooksToggle = preferences[RECENT_BOOKS_TOGGLE]?.let { runCatching { RecentToggle.valueOf(it) }.getOrDefault(defaultPreferences.recentBooksToggle) } ?: defaultPreferences.recentBooksToggle,
             bookOpenAnimationStyle = preferences[BOOK_OPEN_ANIMATION_STYLE] ?: defaultPreferences.bookOpenAnimationStyle,
+            bookOpenAnimationSpeed = preferences[BOOK_OPEN_ANIMATION_SPEED] ?: defaultPreferences.bookOpenAnimationSpeed,
         )
     }
 
@@ -198,6 +202,7 @@ class AppPreferencesUtil @Inject constructor(context: Context) {
             preferences[LAST_OPEN_SHELF_TAB_INDEX] = newPreferences.lastOpenShelfTabIndex
             preferences[RECENT_BOOKS_TOGGLE] = newPreferences.recentBooksToggle.name
             preferences[BOOK_OPEN_ANIMATION_STYLE] = newPreferences.bookOpenAnimationStyle
+            preferences[BOOK_OPEN_ANIMATION_SPEED] = newPreferences.bookOpenAnimationSpeed
         }
     }
 
@@ -222,6 +227,12 @@ class AppPreferencesUtil @Inject constructor(context: Context) {
     suspend fun updateBookOpenAnimationStyle(styleKey: String) {
         dataStore.edit { preferences ->
             preferences[BOOK_OPEN_ANIMATION_STYLE] = styleKey
+        }
+    }
+
+    suspend fun updateBookOpenAnimationSpeed(speedKey: String) {
+        dataStore.edit { preferences ->
+            preferences[BOOK_OPEN_ANIMATION_SPEED] = speedKey
         }
     }
 }

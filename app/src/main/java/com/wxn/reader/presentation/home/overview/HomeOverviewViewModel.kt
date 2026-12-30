@@ -139,14 +139,24 @@ class HomeOverviewViewModel @Inject constructor(
 
     init {
         viewModelScope.launch {
-            heroBook
-                .distinctUntilChanged { old, new -> old?.id == new?.id }
-                .collect { hero ->
-                    if (hero != null && hero.id > 0L && hero.id != lastPreWarmedHeroId) {
-                        delay(700L)
-                        if (heroBook.value?.id == hero.id && !com.wxn.reader.presentation.bookReader.BookOpenPreWarmer.isReaderActive) {
-                            lastPreWarmedHeroId = hero.id
-                            bookOpenPreWarmer.preWarm(hero, isHeroBackground = true)
+            combine(heroBook, dbRecentBooks) { hero, recent ->
+                buildList {
+                    if (hero != null) add(hero)
+                    addAll(recent)
+                }.distinctBy { it.id }
+            }
+                .distinctUntilChanged { old, new ->
+                    old.map { it.id } == new.map { it.id }
+                }
+                .collect { candidates ->
+                    if (candidates.isNotEmpty()) {
+                        val heroId = candidates.first().id
+                        if (heroId != lastPreWarmedHeroId || candidates.size > 1) {
+                            delay(700L)
+                            if (!com.wxn.reader.presentation.bookReader.BookOpenPreWarmer.isReaderActive) {
+                                lastPreWarmedHeroId = heroId
+                                bookOpenPreWarmer.preWarmQueue(candidates)
+                            }
                         }
                     }
                 }

@@ -1617,8 +1617,11 @@ class HomeViewModel
     fun recordBookOpenedImmediate(openedBook: Book, sourceTab: String = "Home") {
         val now = System.currentTimeMillis()
         com.wxn.reader.navigation.BookTransitionState.isReturningFromBook = true
+        com.wxn.reader.navigation.BookTransitionState.activeCoverPath = openedBook.coverImage
+        com.wxn.reader.navigation.BookTransitionState.activeBookTitle = openedBook.title
         com.wxn.reader.data.source.local.PerfColorTelemetry.beginBookOpen(openedBook.id, openedBook.title, openedBook.fileType, sourceTab)
         com.wxn.reader.data.source.local.UiLabPreferences.resetBookOpenMs()
+        bookOpenPreWarmer.recordBookOpened(openedBook.id)
         bookOpenPreWarmer.preWarm(openedBook, isHeroBackground = false)
         viewModelScope.launch(Dispatchers.IO) {
             runCatching {
