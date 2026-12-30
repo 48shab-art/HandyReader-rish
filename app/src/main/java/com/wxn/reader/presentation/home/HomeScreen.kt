@@ -864,6 +864,8 @@ fun HomeScreen(
                                     val openReaderForBook: (com.wxn.base.bean.Book, Boolean) -> Unit = { book, autoListen ->
                                         if (!isBookOpen) {
                                             isBookOpen = true
+                                            com.wxn.reader.navigation.BookTransitionState.activeCoverPath = book.coverImage
+                                            com.wxn.reader.navigation.BookTransitionState.activeBookTitle = book.title
                                             viewModel.openBookWithAccessCheckAsync(book) {
                                                 val ft = com.wxn.reader.data.dto.FileType.stringToFileType(book.fileType)
                                                 if (autoListen && ft != com.wxn.reader.data.dto.FileType.PDF && ft != com.wxn.reader.data.dto.FileType.AUDIOBOOK) {

@@ -69,6 +69,7 @@ import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -91,6 +92,9 @@ import com.wxn.reader.R
 import com.wxn.reader.data.model.AppTheme
 import com.wxn.reader.data.model.DynamicPaletteStyle
 import com.wxn.reader.data.model.NavBarStylePref
+import com.wxn.reader.data.source.local.AppPreferencesUtil
+import com.wxn.reader.navigation.BookOpenAnimationStyle
+import com.wxn.reader.navigation.BookTransitionState
 import com.wxn.reader.navigation.LocalNavController
 import com.wxn.reader.presentation.settings.viewmodels.ThemeUpdateEvent
 import com.wxn.reader.presentation.settings.viewmodels.ThemeViewModel
@@ -98,6 +102,7 @@ import com.wxn.reader.presentation.sharedComponents.ExpressiveSubPageScaffold
 import com.wxn.reader.presentation.sharedComponents.HomeBackgroundImageDialogHost
 import com.wxn.reader.ui.theme.ColorSchemeOption
 import com.wxn.reader.ui.theme.LocalAmoledBlack
+import kotlinx.coroutines.launch
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -119,6 +124,8 @@ fun ThemeScreen(
     var showCustomizeHomeSheet by remember { mutableStateOf(false) }
 
     val context = LocalContext.current
+    val coroutineScope = rememberCoroutineScope()
+    val appPrefsUtil = remember(context) { AppPreferencesUtil(context.applicationContext) }
     LaunchedEffect(Unit) {
         viewModel.updateEvent.collect { event ->
             val message = messageFor(event, context)
@@ -204,7 +211,7 @@ fun ThemeScreen(
                     Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                         Surface(
                             onClick = { showCustomizeHomeSheet = true },
-                            shape = segmentedShape(0, 2),
+                            shape = segmentedShape(0, 3),
                             color = stackColor,
                             tonalElevation = 0.dp,
                             shadowElevation = 0.dp,
@@ -246,7 +253,7 @@ fun ThemeScreen(
                         }
 
                         Surface(
-                            shape = segmentedShape(1, 2),
+                            shape = segmentedShape(1, 3),
                             color = stackColor,
                             tonalElevation = 0.dp,
                             shadowElevation = 0.dp,
@@ -271,6 +278,57 @@ fun ThemeScreen(
                                     labelProvider = { it.label },
                                     showSelectedCheck = true,
                                     onSelect = { viewModel.updateNavBarStyle(it) },
+                                )
+                            }
+                        }
+
+                        val selectedBookAnim = BookTransitionState.animationStyle
+                        Surface(
+                            shape = segmentedShape(2, 3),
+                            color = stackColor,
+                            tonalElevation = 0.dp,
+                            shadowElevation = 0.dp,
+                            border = null,
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 16.dp, vertical = 14.dp),
+                                verticalArrangement = Arrangement.spacedBy(10.dp),
+                            ) {
+                                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                    Text(
+                                        text = "Book Open Animation",
+                                        style = MaterialTheme.typography.bodyLarge,
+                                        fontWeight = FontWeight.Medium,
+                                        color = MaterialTheme.colorScheme.onSurface,
+                                    )
+                                    Text(
+                                        text = when (selectedBookAnim) {
+                                            BookOpenAnimationStyle.ORIGIN_ZOOM -> "Solid rounded card zoom"
+                                            BookOpenAnimationStyle.APPLE_BOOKS_HINGE -> "3D hardcover hinge"
+                                        },
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                }
+                                ConnectedChoiceButtonGroup(
+                                    options = BookOpenAnimationStyle.entries,
+                                    selectedOption = selectedBookAnim,
+                                    labelProvider = { style ->
+                                        when (style) {
+                                            BookOpenAnimationStyle.ORIGIN_ZOOM -> "OriginOS Zoom"
+                                            BookOpenAnimationStyle.APPLE_BOOKS_HINGE -> "Apple Books"
+                                        }
+                                    },
+                                    showSelectedCheck = true,
+                                    onSelect = { style ->
+                                        BookTransitionState.animationStyle = style
+                                        coroutineScope.launch {
+                                            appPrefsUtil.updateBookOpenAnimationStyle(style.key)
+                                        }
+                                    },
                                 )
                             }
                         }

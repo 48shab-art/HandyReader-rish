@@ -8,11 +8,17 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.core.tween
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.remember
+import androidx.compose.ui.platform.LocalContext
 import androidx.navigation.NavHostController
 import androidx.navigation.NavType
 import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
 import androidx.navigation.navArgument
+import com.wxn.reader.data.source.local.AppPreferencesUtil
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import com.wxn.reader.presentation.audioBookReader.AudiobookReaderScreen
 import com.wxn.reader.presentation.bookDetails.BookDetailsScreen
 import com.wxn.reader.presentation.gettingStarted.GettingStartedScreen
@@ -45,6 +51,16 @@ import com.wxn.reader.ui.theme.M3Motion
 @Composable
 fun SetupNavGraph(startDestination: String) {
     val navController : NavHostController = LocalNavController.current
+    val context = LocalContext.current
+    val appPrefsUtil = remember(context) { AppPreferencesUtil(context.applicationContext) }
+    LaunchedEffect(appPrefsUtil) {
+        appPrefsUtil.appPrefsFlow
+            .map { BookOpenAnimationStyle.fromKey(it.bookOpenAnimationStyle) }
+            .distinctUntilChanged()
+            .collect { style ->
+                BookTransitionState.animationStyle = style
+            }
+    }
     SharedTransitionLayout {
         CompositionLocalProvider(LocalSharedTransitionScope provides this) {
             NavHost(

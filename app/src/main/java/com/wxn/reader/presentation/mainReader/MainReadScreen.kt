@@ -38,10 +38,28 @@ import androidx.compose.runtime.setValue
 import androidx.activity.BackEventCompat
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.PredictiveBackHandler
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.WindowInsetsSides
+import androidx.compose.foundation.layout.displayCutout
+import androidx.compose.foundation.layout.only
+import androidx.compose.foundation.layout.statusBarsIgnoringVisibility
+import androidx.compose.foundation.layout.union
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.semantics
+import com.wxn.reader.navigation.BookCoverHingeOverlay
+import com.wxn.reader.navigation.BookOpenAnimationStyle
+import com.wxn.reader.navigation.BookTransitionState
 import com.wxn.reader.navigation.sharedBookCoverBounds
+import com.wxn.reader.presentation.bookReader.util.TtsPlayerPanelStatus
 import com.wxn.reader.ui.theme.LocalIsDarkTheme
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
@@ -78,6 +96,7 @@ import com.wxn.reader.util.KeepScreenOn
 import com.wxn.reader.util.consumeClick
 import kotlinx.coroutines.launch
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun MainReadScreen(viewModel: MainReadViewModel = hiltViewModel()) {
     val context = LocalContext.current
@@ -250,10 +269,15 @@ fun MainReadScreen(viewModel: MainReadViewModel = hiltViewModel()) {
         rawPageBgColor.copy(alpha = 1f)
     }
 
+    var isClosingBook by remember { mutableStateOf(false) }
+
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .sharedBookCoverBounds(currentBookId ?: -1L)
+            .sharedBookCoverBounds(
+                bookId = currentBookId ?: -1L,
+                drawTransitionBorder = true,
+            )
             .background(activePageBgColor),
         contentAlignment = Alignment.Center
     ) {
@@ -387,7 +411,10 @@ fun MainReadScreen(viewModel: MainReadViewModel = hiltViewModel()) {
                         Text(stringResource(R.string.retry))
                     }
                     FilledTonalButton(
-                        onClick = { navigateToHome(navController) }
+                        onClick = {
+                            BookTransitionState.isReturningFromBook = true
+                            navigateToHome(navController)
+                        }
                     ) {
                         Text(stringResource(R.string.back))
                     }
@@ -397,6 +424,7 @@ fun MainReadScreen(viewModel: MainReadViewModel = hiltViewModel()) {
                     onClick = {
                         coroutineScope.launch {
                             viewModel.removeCurrentBook()
+                            BookTransitionState.isReturningFromBook = true
                             navigateToHome(navController)
                         }
                     },
@@ -417,5 +445,63 @@ fun MainReadScreen(viewModel: MainReadViewModel = hiltViewModel()) {
                 }
             }
         }
+
+        // Intercept TopToolbar back button without altering TopToolbar.kt or blocking edge Predictive Back.
+        val anyTopBarBlockingOverlay = isDrawerOpen ||
+            showReaderSettings ||
+            showReaderUISettings ||
+            chapterTranslationState.isSheetVisible ||
+            showQuickEdit ||
+            showAutoReadSheet ||
+            showTextToolbar ||
+            showReadBgList ||
+            showNoteDialog ||
+            showTranslatePanel ||
+            showTranslatePicker ||
+            showDictionaryPanel ||
+            showDictionaryPicker ||
+            searchSheetState == SearchSheetState.EXPANDED ||
+            ttsPanelStatus != TtsPlayerPanelStatus.PanelClose
+        if (showMenu && !anyTopBarBlockingOverlay && !isLoading && !isError) {
+            val backLabel = stringResource(R.string.back)
+            Box(
+                modifier = Modifier
+                    .align(Alignment.TopStart)
+                    .windowInsetsPadding(
+                        WindowInsets.statusBarsIgnoringVisibility
+                            .union(WindowInsets.displayCutout)
+                            .only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal),
+                    )
+                    .padding(horizontal = 12.dp, vertical = 8.dp)
+                    .size(44.dp)
+                    .semantics {
+                        contentDescription = backLabel
+                        role = Role.Button
+                    }
+                    .clickable(
+                        interactionSource = remember { MutableInteractionSource() },
+                        indication = null,
+                    ) {
+                        if (autoReadActive) {
+                            viewModel.stopAutoReadByBack()
+                        } else {
+                            BookTransitionState.isReturningFromBook = true
+                            if (BookTransitionState.animationStyle == BookOpenAnimationStyle.APPLE_BOOKS_HINGE) {
+                                isClosingBook = true
+                            }
+                            if (!navController.popBackStack()) {
+                                navigateToHome(navController)
+                            }
+                        }
+                    },
+            )
+        }
+
+        BookCoverHingeOverlay(
+            bookId = currentBookId ?: -1L,
+            isClosing = isClosingBook,
+            fallbackCoverPath = displayCover,
+            fallbackTitle = displayTitle.orEmpty(),
+        )
     }
 }

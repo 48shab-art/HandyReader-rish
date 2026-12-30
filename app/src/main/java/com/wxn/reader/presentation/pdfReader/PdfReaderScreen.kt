@@ -154,6 +154,8 @@ import com.wxn.base.bean.TtsPlaybackStatus
 import com.wxn.bookparser.parser.pdf.PdfTextCleaner
 import com.wxn.reader.BuildConfig
 import com.wxn.reader.R
+import com.wxn.reader.navigation.BookCoverHingeOverlay
+import com.wxn.reader.navigation.BookOpenAnimationStyle
 import com.wxn.reader.navigation.BookTransitionState
 import com.wxn.reader.navigation.LocalNavController
 import com.wxn.reader.navigation.navigateToHome
@@ -499,6 +501,8 @@ fun PdfReaderScreen(
         }
     }
 
+    var isClosingBook by remember { mutableStateOf(false) }
+
     DisposableEffect(Unit) {
         onDispose { BookTransitionState.isReturningFromBook = true }
     }
@@ -508,7 +512,10 @@ fun PdfReaderScreen(
             Box(
                 modifier = Modifier
                     .fillMaxSize()
-                    .sharedBookCoverBounds(book?.id ?: -1L)
+                    .sharedBookCoverBounds(
+                        bookId = book?.id ?: -1L,
+                        drawTransitionBorder = true,
+                    )
                     .background(pageBackdropColor),
             ) {
                 // Main Reader Content
@@ -578,6 +585,7 @@ fun PdfReaderScreen(
                                         onClick = {
                                             coroutineScope.launch {
                                                 viewModel.removeCurrentBook()
+                                                BookTransitionState.isReturningFromBook = true
                                                 navigateToHome(navController)
                                             }
                                         },
@@ -589,7 +597,10 @@ fun PdfReaderScreen(
                                     ) {
                                         Text(stringResource(R.string.remove_from_library))
                                     }
-                                    FilledTonalButton(onClick = { navigateToHome(navController) }) {
+                                    FilledTonalButton(onClick = {
+                                        BookTransitionState.isReturningFromBook = true
+                                        navigateToHome(navController)
+                                    }) {
                                         Text(stringResource(R.string.ignore))
                                     }
                                 }
@@ -942,6 +953,10 @@ fun PdfReaderScreen(
                             if (isReadingTextMode) {
                                 viewModel.exitReadingTextMode()
                             } else {
+                                BookTransitionState.isReturningFromBook = true
+                                if (BookTransitionState.animationStyle == BookOpenAnimationStyle.APPLE_BOOKS_HINGE) {
+                                    isClosingBook = true
+                                }
                                 navController.navigateUp()
                             }
                         },
@@ -1224,6 +1239,13 @@ fun PdfReaderScreen(
                         onDismiss = { viewModel.dismissTranslateSheet() },
                     )
                 }
+
+                BookCoverHingeOverlay(
+                    bookId = book?.id ?: -1L,
+                    isClosing = isClosingBook,
+                    fallbackCoverPath = book?.coverImage,
+                    fallbackTitle = displayTitle,
+                )
             }
 
             SetFullScreen(

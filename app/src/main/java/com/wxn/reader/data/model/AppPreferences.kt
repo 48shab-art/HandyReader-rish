@@ -36,6 +36,7 @@ data class AppPreferences(
     val lastOpenShelfTabIndex: Int,
 
     val recentBooksToggle: RecentToggle = RecentToggle.READ,
+    val bookOpenAnimationStyle: String = "origin_zoom",
 )
 
 
