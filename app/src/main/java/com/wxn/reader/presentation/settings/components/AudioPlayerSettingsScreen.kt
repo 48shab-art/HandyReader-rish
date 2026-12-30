@@ -2118,6 +2118,65 @@ fun AudioOfflineManagerScreen(
                                 shape = audioSegmentedShape(idx, downloadedBooks.size),
                                 rebuildingChapters = rebuildingChapters,
                                 onOpenBook = { book ->
+                                    val firstCh = item.summary.chapters.firstOrNull()
+                                    if (firstCh != null && !book.fileType.equals("pdf", ignoreCase = true)) {
+                                        val displayLabel = when (firstCh.engine) {
+                                            TTSEngineType.GEMINI.name -> "Gemini ${firstCh.voice.substringBefore("_")}"
+                                            TTSEngineType.EDGE_TTS.name -> "Edge ${TtsVoiceCatalog.findEdgeVoice(firstCh.voice).displayName}"
+                                            TTSEngineType.OFFLINE_NEURAL_AI.name -> "Offline Neural"
+                                            else -> firstCh.voice
+                                        }
+                                        com.wxn.reader.presentation.mainReader.MainReadViewModel.requestOfflineOpen(
+                                            bookId = book.id,
+                                            chapterIndex = firstCh.chapterIndex,
+                                            savedVoice = com.wxn.reader.util.tts.offline.SavedChapterVoiceInfo(
+                                                engine = firstCh.engine,
+                                                model = firstCh.model.ifBlank { "default" },
+                                                voice = firstCh.voice,
+                                                displayName = displayLabel,
+                                                isPinned = firstCh.pinned,
+                                                cachedPercent = 100,
+                                                sizeBytes = firstCh.totalBytes,
+                                                totalDurationMs = firstCh.totalDurationMs,
+                                            ),
+                                            autoPlay = false,
+                                        )
+                                    }
+                                    navController.navigate(
+                                        buildReaderRoute(
+                                            bookId = book.id,
+                                            fileType = book.fileType,
+                                            filePath = book.filePath,
+                                            coverImage = book.coverImage,
+                                            title = book.title,
+                                            author = book.author,
+                                        ),
+                                    )
+                                },
+                                onPlayChapter = { book, ch ->
+                                    if (!book.fileType.equals("pdf", ignoreCase = true)) {
+                                        val displayLabel = when (ch.engine) {
+                                            TTSEngineType.GEMINI.name -> "Gemini ${ch.voice.substringBefore("_")}"
+                                            TTSEngineType.EDGE_TTS.name -> "Edge ${TtsVoiceCatalog.findEdgeVoice(ch.voice).displayName}"
+                                            TTSEngineType.OFFLINE_NEURAL_AI.name -> "Offline Neural"
+                                            else -> ch.voice
+                                        }
+                                        com.wxn.reader.presentation.mainReader.MainReadViewModel.requestOfflineOpen(
+                                            bookId = book.id,
+                                            chapterIndex = ch.chapterIndex,
+                                            savedVoice = com.wxn.reader.util.tts.offline.SavedChapterVoiceInfo(
+                                                engine = ch.engine,
+                                                model = ch.model.ifBlank { "default" },
+                                                voice = ch.voice,
+                                                displayName = displayLabel,
+                                                isPinned = ch.pinned,
+                                                cachedPercent = 100,
+                                                sizeBytes = ch.totalBytes,
+                                                totalDurationMs = ch.totalDurationMs,
+                                            ),
+                                            autoPlay = true,
+                                        )
+                                    }
                                     navController.navigate(
                                         buildReaderRoute(
                                             bookId = book.id,
@@ -2254,6 +2313,7 @@ private fun OfflineAudioBookSection(
     shape: RoundedCornerShape,
     rebuildingChapters: Map<Pair<Long, Int>, Float?>,
     onOpenBook: (com.wxn.base.bean.Book) -> Unit,
+    onPlayChapter: (com.wxn.base.bean.Book, com.wxn.reader.util.tts.offline.OfflineChapterManifest) -> Unit,
     onDeleteChapter: (Int, String, String) -> Unit,
     onExportChapter: (Int, String, String, String) -> Unit,
     onRebuildChapter: (Int, String, String) -> Unit,
@@ -2396,6 +2456,24 @@ private fun OfflineAudioBookSection(
                                         maxLines = 1,
                                         overflow = TextOverflow.Ellipsis,
                                     )
+                                }
+                                if (book != null) {
+                                    Surface(
+                                        onClick = { onPlayChapter(book, ch) },
+                                        shape = CircleShape,
+                                        color = MaterialTheme.colorScheme.primaryContainer,
+                                        shadowElevation = 0.dp,
+                                        modifier = Modifier.size(34.dp),
+                                    ) {
+                                        Box(contentAlignment = Alignment.Center) {
+                                            Icon(
+                                                Icons.Rounded.PlayArrow,
+                                                contentDescription = stringResource(R.string.tts_action_play),
+                                                tint = MaterialTheme.colorScheme.onPrimaryContainer,
+                                                modifier = Modifier.size(18.dp),
+                                            )
+                                        }
+                                    }
                                 }
                                 Surface(
                                     onClick = {

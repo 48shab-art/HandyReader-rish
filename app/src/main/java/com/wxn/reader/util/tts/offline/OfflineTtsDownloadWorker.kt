@@ -55,6 +55,7 @@ import com.wxn.reader.util.tts.TtsChunker
 import com.wxn.reader.util.tts.TtsSynthesisException
 import com.wxn.reader.util.tts.TtsTextPreprocessor
 import com.wxn.reader.util.tts.TtsVoiceCatalog
+import com.wxn.reader.util.translation.BookTranslationManager
 import dagger.assisted.Assisted
 import dagger.assisted.AssistedInject
 import kotlinx.coroutines.CancellationException
@@ -87,6 +88,7 @@ class OfflineTtsDownloadWorker @AssistedInject constructor(
         val chapterIndex = inputData.getInt(KEY_CHAPTER_INDEX, -1)
         val mode = OfflineTtsMode.fromString(inputData.getString(KEY_MODE))
         val priority = inputData.getInt(KEY_PRIORITY, TtsDownloadPriorityCoordinator.PRIORITY_1_NEXT_CHAPTER_UP)
+        val audioLang = inputData.getString(KEY_AUDIO_LANG)?.trim()?.lowercase()?.ifBlank { "orig" } ?: "orig"
         if (bookId <= 0L || chapterIndex < 0) {
             return Result.failure()
         }
@@ -173,21 +175,82 @@ class OfflineTtsDownloadWorker @AssistedInject constructor(
                 ?: ttsPrefs?.localeCode?.takeIf { it.isNotBlank() }?.let { Locale.forLanguageTag(it) }
                 ?: Locale.getDefault()
 
+            val geminiApiKeys = geminiTtsCredentialStore.getApiKeys()
+            val useTranslatedAudio = audioLang != "orig"
+            val targetLangOpt = if (useTranslatedAudio) BookTranslationManager.findLanguage(audioLang) else null
+            val effectiveLocale = if (targetLangOpt != null) {
+                Locale.forLanguageTag(targetLangOpt.ttsLocaleTag)
+            } else {
+                locale
+            }
+
             val rawTexts = BookHelper.loadChapterContent(applicationContext, book, chapter, textParser)
             val readerTexts = BookHelper.disposeContent(appPreferencesUtil, chapter, rawTexts)
 
-            val sentences = ArrayList<SpeakSentence>()
-            for ((pIndex, paragraph) in readerTexts.withIndex()) {
+            val originalParagraphs = ArrayList<String>(readerTexts.size)
+            for (paragraph in readerTexts) {
                 val paragraphText = when (paragraph) {
                     is ReaderText.Chapter -> paragraph.title
                     is ReaderText.Text -> paragraph.line
                     else -> null
                 } ?: continue
                 if (paragraphText.isBlank()) continue
+                originalParagraphs.add(paragraphText)
+            }
+
+            val finalParagraphs: List<String> = if (targetLangOpt != null) {
+                if (originalParagraphs.isEmpty()) {
+                    failureMsg = "Chapter has no speakable text."
+                    return failWith(bookId, chapterIndex, folderName, displayChapterTitle, failureMsg, clearTmp = false, tmpDir = poolDir)
+                }
+                val cachedTr = BookTranslationManager.loadCachedTranslation(
+                    context = applicationContext,
+                    bookId = bookId,
+                    chapterOrPageIndex = chapterIndex,
+                    targetLang = targetLangOpt.code,
+                )
+                if (cachedTr != null && cachedTr.translatedParagraphs.isNotEmpty()) {
+                    cachedTr.translatedParagraphs.filter { it.isNotBlank() }
+                } else {
+                    val trEngine = BookTranslationManager.getSavedEngine(
+                        context = applicationContext,
+                        hasGeminiKeys = geminiApiKeys.isNotEmpty(),
+                    )
+                    priorityCoordinator.postActiveProgress(
+                        chapterTitle = "$displayChapterTitle · Translating (${targetLangOpt.displayName})",
+                        completedChunks = 0,
+                        totalChunks = 1,
+                        indeterminate = true,
+                    )
+                    val trResult = BookTranslationManager.translateParagraphs(
+                        context = applicationContext,
+                        bookId = bookId,
+                        chapterOrPageIndex = chapterIndex,
+                        originalParagraphs = originalParagraphs,
+                        targetLang = targetLangOpt.code,
+                        engine = trEngine,
+                        geminiApiKeys = geminiApiKeys,
+                        sourceLang = book.language?.takeIf { it.isNotBlank() } ?: "en",
+                    )
+                    val translated = trResult.getOrNull()?.translatedParagraphs?.filter { it.isNotBlank() }
+                    if (translated.isNullOrEmpty()) {
+                        failureMsg = trResult.exceptionOrNull()?.message
+                            ?: "Translation to ${targetLangOpt.displayName} failed."
+                        return failWith(bookId, chapterIndex, folderName, displayChapterTitle, failureMsg, clearTmp = false, tmpDir = poolDir)
+                    }
+                    translated
+                }
+            } else {
+                originalParagraphs
+            }
+
+            val sentences = ArrayList<SpeakSentence>()
+            for ((pIndex, paragraphText) in finalParagraphs.withIndex()) {
+                if (paragraphText.isBlank()) continue
                 sentences.addAll(
                     BreakParagraphUtil.buildParagraphSentences(
                         paragraph = paragraphText,
-                        language = locale,
+                        language = effectiveLocale,
                         chapterIndex = chapterIndex,
                         paragraphIndex = pIndex,
                     )
@@ -212,20 +275,33 @@ class OfflineTtsDownloadWorker @AssistedInject constructor(
                 return failWith(bookId, chapterIndex, folderName, displayChapterTitle, failureMsg, clearTmp = false, tmpDir = poolDir)
             }
 
-            val geminiApiKeys = geminiTtsCredentialStore.getApiKeys()
             val geminiModel = ttsPrefs?.geminiModel ?: TtsPreferences.DEFAULT_GEMINI_MODEL
             val geminiVoice = ttsPrefs?.geminiVoice ?: TtsPreferences.DEFAULT_GEMINI_VOICE
-            val geminiStyle = ttsPrefs?.geminiStylePrompt?.trim()?.ifEmpty { TtsPreferences.DEFAULT_GEMINI_STYLE_PROMPT }
+            val baseGeminiStyle = ttsPrefs?.geminiStylePrompt?.trim()?.ifEmpty { TtsPreferences.DEFAULT_GEMINI_STYLE_PROMPT }
                 ?: TtsPreferences.DEFAULT_GEMINI_STYLE_PROMPT
-            val edgeVoice = ttsPrefs?.edgeVoice ?: TtsPreferences.DEFAULT_EDGE_VOICE
-            val edgeVoiceOpt = TtsVoiceCatalog.findEdgeVoice(edgeVoice)
-            val dualVoiceEnabled = if (mode == OfflineTtsMode.HIGH_QUALITY_GEMINI) {
-                false
+            val geminiStyle = if (targetLangOpt != null) {
+                "Speak naturally in ${targetLangOpt.displayName}."
             } else {
-                ttsPrefs?.dualVoiceHindiDialogue ?: false
+                baseGeminiStyle
             }
+            val rawEdgeVoice = ttsPrefs?.edgeVoice ?: TtsPreferences.DEFAULT_EDGE_VOICE
+            val edgeVoice = if (targetLangOpt != null) {
+                val preserveChosen = rawEdgeVoice.isNotBlank() && (
+                    rawEdgeVoice.startsWith(targetLangOpt.code, ignoreCase = true) ||
+                        TtsVoiceCatalog.isMultilingualEdgeVoice(rawEdgeVoice)
+                    )
+                if (preserveChosen) rawEdgeVoice else targetLangOpt.preferredEdgeVoice
+            } else {
+                rawEdgeVoice
+            }
+            val edgeVoiceOpt = TtsVoiceCatalog.findEdgeVoice(edgeVoice)
+            // Keep identical rule to CloudTtsAudioEngine.cacheKeyFor():
+            // Dual-voice is ONLY valid for Gemini original-language playback; always false for Edge & Offline Neural AI.
+            val dualVoiceEnabled = mode == OfflineTtsMode.HIGH_QUALITY_GEMINI &&
+                targetLangOpt == null &&
+                (ttsPrefs?.dualVoiceHindiDialogue ?: false)
             val hindiDialogueVoice = ttsPrefs?.hindiDialogueVoice ?: TtsPreferences.DEFAULT_HINDI_VOICE
-            val devanagariHinglish = ttsPrefs?.devanagariHinglishAudio ?: true
+            val devanagariHinglish = (ttsPrefs?.devanagariHinglishAudio ?: true) && targetLangOpt == null
             val customPronunciationsJson = ttsPrefs?.customPronunciationsJson.orEmpty()
             val customPronunciations = TtsTextPreprocessor.parsePronunciations(customPronunciationsJson)
             val sherpaSpeakerId = ttsPrefs?.selectedSpeaker ?: 0
@@ -297,29 +373,31 @@ class OfflineTtsDownloadWorker @AssistedInject constructor(
                 OfflineTtsMode.OFFLINE_NEURAL_AI -> TTSEngineType.OFFLINE_NEURAL_AI.name
             }
             val modelName = when (mode) {
-                OfflineTtsMode.HIGH_QUALITY_GEMINI -> geminiModel
+                OfflineTtsMode.HIGH_QUALITY_GEMINI -> geminiModel.ifBlank { TtsPreferences.DEFAULT_GEMINI_MODEL }
                 OfflineTtsMode.OFFLINE_NEURAL_AI -> sherpaModelName
                 OfflineTtsMode.FAST_EDGE -> "neural"
             }
             val voiceKey = when (mode) {
                 OfflineTtsMode.HIGH_QUALITY_GEMINI -> {
                     val primaryCore = GeminiTtsClient.sanitizeCoreVoiceName(geminiVoice)
-                    val styleTag = if (geminiStyle.isBlank()) "nostyle" else sha256Short(geminiStyle)
-                    val baseVoiceKey = "${primaryCore}_$styleTag"
-                    val secondaryCore = if (dualVoiceEnabled) {
-                        TtsVoiceCatalog.resolveSecondaryGeminiVoice(primaryCore, hindiDialogueVoice)
+                    if (targetLangOpt != null) {
+                        "${primaryCore}_lang_${targetLangOpt.code}"
                     } else {
-                        ""
+                        val styleTag = if (geminiStyle.isBlank()) "nostyle" else sha256Short(geminiStyle)
+                        val baseVoiceKey = "${primaryCore}_$styleTag"
+                        val secondaryCore = if (dualVoiceEnabled) {
+                            TtsVoiceCatalog.resolveSecondaryGeminiVoice(primaryCore, hindiDialogueVoice)
+                        } else {
+                            ""
+                        }
+                        TtsChunkCache.voiceKeyForDualVoice(baseVoiceKey, dualVoiceEnabled, primaryCore, secondaryCore)
                     }
-                    TtsChunkCache.voiceKeyForDualVoice(baseVoiceKey, dualVoiceEnabled, primaryCore, secondaryCore)
                 }
                 OfflineTtsMode.FAST_EDGE -> {
-                    val secondaryVoice = if (dualVoiceEnabled) {
-                        TtsVoiceCatalog.resolveSecondaryEdgeVoice(edgeVoice, hindiDialogueVoice).shortName
-                    } else {
-                        ""
-                    }
-                    TtsChunkCache.voiceKeyForDualVoice(edgeVoice, dualVoiceEnabled, edgeVoice, secondaryVoice)
+                    val pronHash = customPronunciationsJson.trim().takeIf { it.isNotEmpty() }
+                        ?.let { "_pr_${sha256Short(it)}" }
+                        .orEmpty()
+                    "$edgeVoice$pronHash"
                 }
                 OfflineTtsMode.OFFLINE_NEURAL_AI -> "spk$sherpaSpeakerId"
             }
@@ -678,6 +756,7 @@ class OfflineTtsDownloadWorker @AssistedInject constructor(
                 tmpDir = poolDir,
             )
         } finally {
+            offlineRepo.clearDefaultState(bookId, chapterIndex)
             priorityCoordinator.onWorkFinished(
                 workKey = workKey,
                 succeeded = succeeded,
@@ -991,6 +1070,7 @@ class OfflineTtsDownloadWorker @AssistedInject constructor(
         const val KEY_CHAPTER_INDEX = "chapter_index"
         const val KEY_MODE = "offline_tts_mode"
         const val KEY_PRIORITY = "download_priority"
+        const val KEY_AUDIO_LANG = "audio_lang"
         const val KEY_PROGRESS = "progress"
         const val KEY_ERROR = "error"
         const val TAG_ALL_OFFLINE_TTS = "offline_tts_all"
@@ -1015,12 +1095,15 @@ class OfflineTtsDownloadWorker @AssistedInject constructor(
             chapterIndex: Int,
             mode: OfflineTtsMode,
             priority: Int = TtsDownloadPriorityCoordinator.PRIORITY_1_NEXT_CHAPTER_UP,
+            audioLang: String = "orig",
         ): OneTimeWorkRequest {
+            val normalizedLang = audioLang.trim().lowercase().ifBlank { "orig" }
             val data = Data.Builder()
                 .putLong(KEY_BOOK_ID, bookId)
                 .putInt(KEY_CHAPTER_INDEX, chapterIndex)
                 .putString(KEY_MODE, mode.name)
                 .putInt(KEY_PRIORITY, priority)
+                .putString(KEY_AUDIO_LANG, normalizedLang)
                 .build()
             val networkType = if (mode == OfflineTtsMode.OFFLINE_NEURAL_AI) {
                 NetworkType.NOT_REQUIRED

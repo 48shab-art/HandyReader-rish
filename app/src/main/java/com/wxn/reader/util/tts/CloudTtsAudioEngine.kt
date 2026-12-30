@@ -207,6 +207,20 @@ class CloudTtsAudioEngine(
     @Volatile
     private var pendingSeekTarget: SeekTarget? = null
 
+    private data class ResolvedOfflineSource(
+        val engine: String,
+        val model: String,
+        val voice: String,
+        val isFallbackVoice: Boolean,
+        val displayName: String,
+    )
+
+    @Volatile
+    private var activeOfflineSource: ResolvedOfflineSource? = null
+
+    @Volatile
+    private var activeOfflineNoticeSentForChapter: Int = -1
+
     private var lastResumePersistMs: Long = 0L
     private var playJob: Job? = null
     private var waitingChapterDeferred: CompletableDeferred<Boolean>? = null
@@ -231,7 +245,8 @@ class CloudTtsAudioEngine(
         currentConfig = sanitizedConfig
         highlightSyncOffsetMs = sanitizedConfig.highlightSyncOffsetMs.coerceIn(-2000L, 2000L)
         if (old != null && (
-                old.engineType != sanitizedConfig.engineType ||
+                old.bookId != sanitizedConfig.bookId ||
+                    old.engineType != sanitizedConfig.engineType ||
                     old.geminiModel != sanitizedConfig.geminiModel ||
                     old.geminiVoice != sanitizedConfig.geminiVoice ||
                     old.geminiStylePrompt != sanitizedConfig.geminiStylePrompt ||
@@ -251,6 +266,8 @@ class CloudTtsAudioEngine(
             geminiCooldownUntilMs = 0L
             consecutive429Count = 0
             lazyPrefetchedForChunk = -1
+            activeOfflineSource = null
+            activeOfflineNoticeSentForChapter = -1
         }
         applySpeedToTrack(sanitizedConfig.speed)
     }
@@ -269,55 +286,43 @@ class CloudTtsAudioEngine(
             0
         }
 
-        val (newChunks, targetChunkIdx) = if (isGemini) {
-            val chapterIdx = sentences.firstOrNull()?.locator?.chapterIndex ?: 0
-            val downloadedOffline = config != null && config.bookId > 0L && run {
-                val key = cacheKeyFor(config, chapterIdx, 0, TTSEngineType.GEMINI)
-                val primaryHit = offlineRepo?.isChapterDownloaded(
-                    bookId = config.bookId,
-                    chapterIndex = chapterIdx,
-                    engine = key.engine,
-                    voice = key.voice,
-                    model = key.model,
-                ) == true
-                if (primaryHit) {
-                    true
-                } else {
-                    val altModel = GeminiTtsClient.alternateModelFor(key.model)
-                    altModel != null && offlineRepo?.isChapterDownloaded(
-                        bookId = config.bookId,
-                        chapterIndex = chapterIdx,
-                        engine = key.engine,
-                        voice = key.voice,
-                        model = altModel,
-                    ) == true
-                }
-            }
-            if (downloadedOffline) {
-                val gear2 = TtsChunker.buildChunks(
+        val chapterIdx = sentences.firstOrNull()?.locator?.chapterIndex ?: 0
+        val offlineSource = config?.let { resolvePinnedOfflineSource(it, chapterIdx) }
+        activeOfflineSource = offlineSource
+        activeOfflineNoticeSentForChapter = -1
+
+        val (newChunks, targetChunkIdx) = if (offlineSource != null) {
+            val offlineChunks = when (offlineSource.engine) {
+                TTSEngineType.GEMINI.name -> TtsChunker.buildChunks(
                     sentences = sentences,
                     targetMinChars = TtsChunker.GEMINI_TARGET_MIN_CHUNK_CHARS,
                     targetMaxChars = TtsChunker.GEMINI_TARGET_MAX_CHUNK_CHARS,
                 )
-                val idx = if (resumeChunkIndex != null && resumeChunkIndex in gear2.indices) {
-                    resumeChunkIndex
-                } else {
-                    TtsChunker.findChunkForSentence(gear2, clampedStart)
-                }
-                gear2 to idx
-            } else {
-                val (adaptive, adaptiveTarget) = TtsChunker.buildGeminiAdaptiveChunks(
+                TTSEngineType.OFFLINE_NEURAL_AI.name -> TtsChunker.buildChunks(
                     sentences = sentences,
-                    startSentenceIndex = clampedStart,
-                    probeAlreadyCached = false,
+                    targetMinChars = 160,
+                    targetMaxChars = 320,
                 )
-                val idx = if (resumeChunkIndex != null && resumeChunkIndex in adaptive.indices) {
-                    resumeChunkIndex
-                } else {
-                    adaptiveTarget
-                }
-                adaptive to idx
+                else -> TtsChunker.buildChunks(sentences)
             }
+            val idx = if (resumeChunkIndex != null && resumeChunkIndex in offlineChunks.indices) {
+                resumeChunkIndex
+            } else {
+                TtsChunker.findChunkForSentence(offlineChunks, clampedStart)
+            }
+            offlineChunks to idx
+        } else if (isGemini) {
+            val (adaptive, adaptiveTarget) = TtsChunker.buildGeminiAdaptiveChunks(
+                sentences = sentences,
+                startSentenceIndex = clampedStart,
+                probeAlreadyCached = false,
+            )
+            val idx = if (resumeChunkIndex != null && resumeChunkIndex in adaptive.indices) {
+                resumeChunkIndex
+            } else {
+                adaptiveTarget
+            }
+            adaptive to idx
         } else {
             val edgeChunks = TtsChunker.buildChunks(sentences)
             val idx = if (resumeChunkIndex != null && resumeChunkIndex in edgeChunks.indices) {
@@ -596,21 +601,34 @@ class CloudTtsAudioEngine(
                 )
                 if (primaryTarget != null) {
                     primaryTarget
-                } else if (cfg.engineType == TTSEngineType.GEMINI) {
-                    val altModel = GeminiTtsClient.alternateModelFor(key.model)
-                    altModel?.let {
+                } else {
+                    val altTarget = if (cfg.engineType == TTSEngineType.GEMINI) {
+                        val altModel = GeminiTtsClient.alternateModelFor(key.model)
+                        altModel?.let {
+                            offlineRepo?.findSubBlockTarget(
+                                bookId = cfg.bookId,
+                                chapterIndex = chapterIndex,
+                                paragraphIndex = paragraphIndex,
+                                charOffset = charOffset,
+                                engine = key.engine,
+                                voice = key.voice,
+                                model = it,
+                            )
+                        }
+                    } else {
+                        null
+                    }
+                    altTarget ?: activeOfflineSource?.takeIf { it.isFallbackVoice }?.let { fb ->
                         offlineRepo?.findSubBlockTarget(
                             bookId = cfg.bookId,
                             chapterIndex = chapterIndex,
                             paragraphIndex = paragraphIndex,
                             charOffset = charOffset,
-                            engine = key.engine,
-                            voice = key.voice,
-                            model = it,
+                            engine = fb.engine,
+                            voice = fb.voice,
+                            model = fb.model,
                         )
                     }
-                } else {
-                    null
                 }
             } else {
                 null
@@ -669,7 +687,7 @@ class CloudTtsAudioEngine(
                     engine = key.engine,
                     voice = key.voice,
                     model = key.model,
-                ) ?: if (cfg.engineType == TTSEngineType.GEMINI) {
+                ) ?: (if (cfg.engineType == TTSEngineType.GEMINI) {
                     GeminiTtsClient.alternateModelFor(key.model)?.let { altModel ->
                         offlineRepo?.findSubBlockTarget(
                             bookId = cfg.bookId,
@@ -683,6 +701,16 @@ class CloudTtsAudioEngine(
                     }
                 } else {
                     null
+                }) ?: activeOfflineSource?.takeIf { it.isFallbackVoice }?.let { fb ->
+                    offlineRepo?.findSubBlockTarget(
+                        bookId = cfg.bookId,
+                        chapterIndex = chunk.locator.chapterIndex,
+                        paragraphIndex = seg.paragraphIndex,
+                        charOffset = seg.locator.startTextOffset,
+                        engine = fb.engine,
+                        voice = fb.voice,
+                        model = fb.model,
+                    )
                 }
             } else {
                 null
@@ -736,12 +764,15 @@ class CloudTtsAudioEngine(
         val offlineTarget = if (cfg != null && cfg.bookId > 0L) {
             val key = cacheKeyFor(cfg, chapterIndex, 0, cfg.engineType)
             offlineRepo?.findChapterPositionTarget(cfg.bookId, chapterIndex, positionMs, key.engine, key.voice, key.model)
-                ?: if (cfg.engineType == TTSEngineType.GEMINI) {
+                ?: (if (cfg.engineType == TTSEngineType.GEMINI) {
                     GeminiTtsClient.alternateModelFor(key.model)?.let { altModel ->
                         offlineRepo?.findChapterPositionTarget(cfg.bookId, chapterIndex, positionMs, key.engine, key.voice, altModel)
                     }
                 } else {
                     null
+                })
+                ?: activeOfflineSource?.takeIf { it.isFallbackVoice }?.let { fb ->
+                    offlineRepo?.findChapterPositionTarget(cfg.bookId, chapterIndex, positionMs, fb.engine, fb.voice, fb.model)
                 }
         } else {
             null
@@ -1290,6 +1321,96 @@ class CloudTtsAudioEngine(
         return job
     }
 
+    private fun tryLoadOfflineChunk(
+        chunk: SpeakChunk,
+        config: Config,
+        engine: String,
+        model: String,
+        voice: String,
+        isFallbackVoice: Boolean,
+        displayName: String,
+    ): SynthesizedChunk? {
+        val chapterIndex = chunk.locator.chapterIndex
+        val offlineAudio = offlineRepo?.loadChunkAudio(
+            bookId = config.bookId,
+            chapterIndex = chapterIndex,
+            chunkIndex = chunk.chunkIndex,
+            engine = engine,
+            voice = voice,
+            model = model,
+        ) ?: return null
+        val manifest = offlineRepo?.loadManifest(
+            bookId = config.bookId,
+            chapterIndex = chapterIndex,
+            engine = engine,
+            voice = voice,
+            model = model,
+        )
+        val mc = manifest?.chunks?.firstOrNull { it.chunkIndex == chunk.chunkIndex }
+        val isPinnedChunkCountMatch = manifest != null &&
+            manifest.pinned &&
+            manifest.chunks.size == chunks.size &&
+            mc != null
+        val hashMatches = mc == null ||
+            mc.contentHash.isEmpty() ||
+            mc.contentHash == chunk.contentHash ||
+            isPinnedChunkCountMatch
+        if (!hashMatches) return null
+
+        val resolvedEngine = when (manifest?.engine ?: engine) {
+            TTSEngineType.GEMINI.name -> TTSEngineType.GEMINI
+            TTSEngineType.OFFLINE_NEURAL_AI.name -> TTSEngineType.OFFLINE_NEURAL_AI
+            else -> TTSEngineType.EDGE_TTS
+        }
+        val finalAudio = if (resolvedEngine == TTSEngineType.GEMINI) {
+            val ver = manifest?.polishVersion ?: if (manifest?.pcmPolished == true) 1 else 0
+            GeminiPcmPolish.ensurePolished(offlineAudio, ver, config.studioVoicePolish)
+        } else {
+            offlineAudio
+        }
+        val boundaries = if (manifest != null) {
+            val wordBoundaries = mc?.wordTimings.orEmpty().map {
+                EdgeBoundary(it.offsetMs, it.durationMs, it.text, isWord = true)
+            }
+            val chunkSentenceTimings = mc?.sentenceTimings.orEmpty()
+            if (resolvedEngine == TTSEngineType.EDGE_TTS && wordBoundaries.isNotEmpty()) {
+                wordBoundaries
+            } else if (chunkSentenceTimings.isNotEmpty() && chunkSentenceTimings.size == chunk.segments.size) {
+                chunkSentenceTimings.map {
+                    EdgeBoundary(it.startMs, (it.endMs - it.startMs).coerceAtLeast(0L), "", isWord = false)
+                }
+            } else if (resolvedEngine == TTSEngineType.GEMINI) {
+                expandManifestTimingsToSubBlocks(chunk, manifest, finalAudio)
+            } else {
+                manifest.paragraphMappings
+                    .filter { it.chunkIndex == chunk.chunkIndex }
+                    .map { EdgeBoundary(it.startMsInChunk, (it.endMsInChunk - it.startMsInChunk).coerceAtLeast(0L), "") }
+            }
+        } else {
+            emptyList()
+        }
+        val rawVoice = if (isFallbackVoice) {
+            manifest?.voice?.ifBlank { voice } ?: voice
+        } else {
+            when (resolvedEngine) {
+                TTSEngineType.GEMINI -> GeminiTtsClient.sanitizeCoreVoiceName(config.geminiVoice)
+                TTSEngineType.EDGE_TTS -> config.edgeVoice
+                else -> voice
+            }
+        }
+        if (isFallbackVoice && activeOfflineNoticeSentForChapter != chapterIndex) {
+            activeOfflineNoticeSentForChapter = chapterIndex
+            listener?.onNonBlockingNotice("Playing saved offline voice: $displayName")
+        }
+        return SynthesizedChunk(
+            audio = finalAudio,
+            boundaries = boundaries,
+            usedEngine = resolvedEngine,
+            usedModel = manifest?.model?.ifBlank { model } ?: model,
+            usedVoice = rawVoice,
+        )
+    }
+
     private suspend fun loadOrSynthesizeChunk(
         chunk: SpeakChunk,
         config: Config,
@@ -1310,69 +1431,15 @@ class CloudTtsAudioEngine(
         // allowing Flash <-> Flash-Lite disk hits without network refetch)
         if (config.bookId > 0L) {
             for (lookupKey in candidateKeys) {
-                val offlineAudio = offlineRepo?.loadChunkAudio(
-                    bookId = config.bookId,
-                    chapterIndex = chapterIndex,
-                    chunkIndex = chunk.chunkIndex,
+                tryLoadOfflineChunk(
+                    chunk = chunk,
+                    config = config,
                     engine = lookupKey.engine,
-                    voice = lookupKey.voice,
                     model = lookupKey.model,
-                ) ?: continue
-                val manifest = offlineRepo?.loadManifest(
-                    bookId = config.bookId,
-                    chapterIndex = chapterIndex,
-                    engine = lookupKey.engine,
                     voice = lookupKey.voice,
-                    model = lookupKey.model,
-                )
-                val mc = manifest?.chunks?.firstOrNull { it.chunkIndex == chunk.chunkIndex }
-                val hashMatches = mc == null || mc.contentHash.isEmpty() || mc.contentHash == chunk.contentHash
-                if (hashMatches) {
-                    val resolvedEngine = when (manifest?.engine) {
-                        TTSEngineType.GEMINI.name -> TTSEngineType.GEMINI
-                        TTSEngineType.OFFLINE_NEURAL_AI.name -> TTSEngineType.OFFLINE_NEURAL_AI
-                        else -> TTSEngineType.EDGE_TTS
-                    }
-                    val finalAudio = if (resolvedEngine == TTSEngineType.GEMINI) {
-                        val ver = manifest?.polishVersion ?: if (manifest?.pcmPolished == true) 1 else 0
-                        GeminiPcmPolish.ensurePolished(offlineAudio, ver, config.studioVoicePolish)
-                    } else {
-                        offlineAudio
-                    }
-                    val boundaries = if (manifest != null) {
-                        val wordBoundaries = mc?.wordTimings.orEmpty().map {
-                            EdgeBoundary(it.offsetMs, it.durationMs, it.text, isWord = true)
-                        }
-                        val chunkSentenceTimings = mc?.sentenceTimings.orEmpty()
-                        if (resolvedEngine == TTSEngineType.EDGE_TTS && wordBoundaries.isNotEmpty()) {
-                            wordBoundaries
-                        } else if (chunkSentenceTimings.isNotEmpty() && chunkSentenceTimings.size == chunk.segments.size) {
-                            chunkSentenceTimings.map {
-                                EdgeBoundary(it.startMs, (it.endMs - it.startMs).coerceAtLeast(0L), "", isWord = false)
-                            }
-                        } else if (resolvedEngine == TTSEngineType.GEMINI) {
-                            expandManifestTimingsToSubBlocks(chunk, manifest, finalAudio)
-                        } else {
-                            manifest.paragraphMappings
-                                .filter { it.chunkIndex == chunk.chunkIndex }
-                                .map { EdgeBoundary(it.startMsInChunk, (it.endMsInChunk - it.startMsInChunk).coerceAtLeast(0L), "") }
-                        }
-                    } else {
-                        emptyList()
-                    }
-                    val rawVoice = when (resolvedEngine) {
-                        TTSEngineType.GEMINI -> GeminiTtsClient.sanitizeCoreVoiceName(config.geminiVoice)
-                        TTSEngineType.EDGE_TTS -> config.edgeVoice
-                        else -> lookupKey.voice
-                    }
-                    return SynthesizedChunk(
-                        audio = finalAudio,
-                        boundaries = boundaries,
-                        usedEngine = resolvedEngine,
-                        usedModel = manifest?.model?.ifBlank { lookupKey.model } ?: lookupKey.model,
-                        usedVoice = rawVoice,
-                    )
-                }
+                    isFallbackVoice = false,
+                    displayName = lookupKey.voice,
+                )?.let { return it }
             }
         }
 
@@ -1397,6 +1464,24 @@ class CloudTtsAudioEngine(
                         usedVoice = rawVoice,
                     )
                 }
+            }
+        }
+
+        // 2b. True offline-first fallback ("Play Downloaded First"): if active voice misses on disk,
+        // check the pinned saved offline voice for this chapter before attempting any network call.
+        if (config.bookId > 0L) {
+            val fallbackSource = activeOfflineSource?.takeIf { it.isFallbackVoice }
+                ?: resolvePinnedOfflineSource(config, chapterIndex)?.takeIf { it.isFallbackVoice }
+            if (fallbackSource != null) {
+                tryLoadOfflineChunk(
+                    chunk = chunk,
+                    config = config,
+                    engine = fallbackSource.engine,
+                    model = fallbackSource.model,
+                    voice = fallbackSource.voice,
+                    isFallbackVoice = true,
+                    displayName = fallbackSource.displayName,
+                )?.let { return it }
             }
         }
 
@@ -1772,6 +1857,47 @@ class CloudTtsAudioEngine(
         return text
     }
 
+    private fun resolvePinnedOfflineSource(config: Config, chapterIdx: Int): ResolvedOfflineSource? {
+        if (config.bookId <= 0L) return null
+        val repo = offlineRepo ?: return null
+        val activeKey = cacheKeyFor(config, chapterIdx, 0, config.engineType)
+        if (repo.isChapterDownloaded(config.bookId, chapterIdx, activeKey.engine, activeKey.voice, activeKey.model)) {
+            return ResolvedOfflineSource(
+                engine = activeKey.engine,
+                model = activeKey.model,
+                voice = activeKey.voice,
+                isFallbackVoice = false,
+                displayName = activeKey.voice,
+            )
+        }
+        if (config.engineType == TTSEngineType.GEMINI) {
+            val altModel = GeminiTtsClient.alternateModelFor(activeKey.model)
+            if (altModel != null && repo.isChapterDownloaded(config.bookId, chapterIdx, activeKey.engine, activeKey.voice, altModel)) {
+                return ResolvedOfflineSource(
+                    engine = activeKey.engine,
+                    model = altModel,
+                    voice = activeKey.voice,
+                    isFallbackVoice = false,
+                    displayName = activeKey.voice,
+                )
+            }
+        }
+        val activeIdentity = com.wxn.reader.util.tts.offline.VoicePoolIdentity(
+            engine = activeKey.engine,
+            model = activeKey.model,
+            voice = activeKey.voice,
+            displayLabel = activeKey.voice,
+        )
+        val saved = repo.findPlayableSavedVoiceForChapter(config.bookId, chapterIdx, activeIdentity) ?: return null
+        return ResolvedOfflineSource(
+            engine = saved.engine,
+            model = saved.model,
+            voice = saved.voice,
+            isFallbackVoice = true,
+            displayName = saved.displayName,
+        )
+    }
+
     private fun hasLocalAudioForChunk(
         config: Config,
         chapterIndex: Int,
@@ -1782,15 +1908,24 @@ class CloudTtsAudioEngine(
         if (offlineRepo?.loadChunkAudio(config.bookId, chapterIndex, chunkIndex, key.engine, key.voice, key.model) != null) {
             return true
         }
-        return chunkCache?.contains(key) == true
+        if (chunkCache?.contains(key) == true) {
+            return true
+        }
+        val fallback = activeOfflineSource?.takeIf { it.isFallbackVoice }
+            ?: resolvePinnedOfflineSource(config, chapterIndex)?.takeIf { it.isFallbackVoice }
+        if (fallback != null &&
+            offlineRepo?.loadChunkAudio(config.bookId, chapterIndex, chunkIndex, fallback.engine, fallback.voice, fallback.model) != null
+        ) {
+            return true
+        }
+        return false
     }
 
     private fun isCurrentChapterDownloadedOffline(): Boolean {
         val cfg = currentConfig ?: return false
         val chapterIdx = chunks.firstOrNull()?.locator?.chapterIndex ?: return false
         if (cfg.bookId <= 0L) return false
-        val key = cacheKeyFor(cfg, chapterIdx, 0, cfg.engineType)
-        return offlineRepo?.isChapterDownloaded(cfg.bookId, chapterIdx, key.engine, key.voice, key.model) == true
+        return resolvePinnedOfflineSource(cfg, chapterIdx) != null
     }
 
     private fun cacheKeyFor(
@@ -1872,9 +2007,13 @@ class CloudTtsAudioEngine(
         val activeEngine = lastActiveUsedEngine ?: cfg.engineType
         val key = cacheKeyFor(cfg, chapterIdx, chunkIdx, activeEngine, chunk.contentHash)
         val manifest = offlineRepo?.loadManifest(cfg.bookId, chapterIdx, key.engine, key.voice, key.model)
+            ?: activeOfflineSource?.let { src ->
+                offlineRepo?.loadManifest(cfg.bookId, chapterIdx, src.engine, src.voice, src.model)
+            }
             ?: return null
         val mc = manifest.chunks.firstOrNull { it.chunkIndex == chunkIdx } ?: return null
-        if (mc.contentHash.isNotEmpty() && mc.contentHash != chunk.contentHash) return null
+        val isPinnedMatch = manifest.pinned && manifest.chunks.size == chunks.size
+        if (!isPinnedMatch && mc.contentHash.isNotEmpty() && mc.contentHash != chunk.contentHash) return null
         return mc.durationMs.coerceAtLeast(500L)
     }
 
@@ -2132,6 +2271,9 @@ class CloudTtsAudioEngine(
                     GeminiTtsClient.alternateModelFor(primaryKey.model)?.let { alt ->
                         add(primaryKey.copy(model = alt))
                     }
+                }
+                activeOfflineSource?.takeIf { it.isFallbackVoice }?.let { fb ->
+                    add(primaryKey.copy(engine = fb.engine, model = fb.model, voice = fb.voice))
                 }
             }
             for (k in keys) {

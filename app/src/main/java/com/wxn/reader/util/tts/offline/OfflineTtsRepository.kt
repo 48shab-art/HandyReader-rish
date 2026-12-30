@@ -90,10 +90,11 @@ class OfflineTtsRepository @Inject constructor(
                 // Prefer exact voice match first
                 for (sub in subDirs) {
                     val m = loadManifestForPool(sub) ?: continue
-                    if (m.engine == engine &&
-                        (model.isNullOrBlank() || m.model.isBlank() || m.model == model) &&
-                        m.voice == voice
-                    ) {
+                    val modelMatches = model.isNullOrBlank() ||
+                        m.model.isBlank() ||
+                        m.model == model ||
+                        (engine == TTSEngineType.EDGE_TTS.name && (model == "default" || m.model == "default"))
+                    if (m.engine == engine && modelMatches && m.voice == voice) {
                         return sub to m
                     }
                 }
@@ -277,9 +278,10 @@ class OfflineTtsRepository @Inject constructor(
             }
             return computeDiskStateForVoice(bookId, chapterIndex, identity)
         }
-        activeStates.value.entries
-            .firstOrNull { (k, st) -> k.first == bookId && k.second == chapterIndex && st !is OfflineChapterDownloadState.NotDownloaded }
-            ?.let { return it.value }
+        val matching = activeStates.value.entries
+            .filter { (k, st) -> k.first == bookId && k.second == chapterIndex && st !is OfflineChapterDownloadState.NotDownloaded }
+        matching.firstOrNull { (k, _) -> k.third != "default" }?.let { return it.value }
+        matching.firstOrNull()?.let { return it.value }
         return computeDiskState(bookId, chapterIndex)
     }
 
@@ -414,13 +416,13 @@ class OfflineTtsRepository @Inject constructor(
                     }
                 }
             }
-            for ((key, state) in map) {
-                if (key.first == bookId) {
-                    if (state is OfflineChapterDownloadState.NotDownloaded) {
-                        result.remove(key.second)
-                    } else {
-                        result[key.second] = state
-                    }
+            val bookEntries = map.entries.filter { it.key.first == bookId }
+                .sortedBy { if (it.key.third == "default") 0 else 1 }
+            for ((key, state) in bookEntries) {
+                if (state is OfflineChapterDownloadState.NotDownloaded) {
+                    result.remove(key.second)
+                } else {
+                    result[key.second] = state
                 }
             }
             result
@@ -697,12 +699,40 @@ class OfflineTtsRepository @Inject constructor(
                     }
                 } else {
                     mutable.remove(Triple(bookId, chapterIndex, folderName))
+                    mutable.remove(Triple(bookId, chapterIndex, "default"))
                 }
             } else {
+                if (folderName != "default" && (
+                        state is OfflineChapterDownloadState.Downloading ||
+                            state is OfflineChapterDownloadState.Downloaded ||
+                            state is OfflineChapterDownloadState.Failed
+                        )
+                ) {
+                    mutable.remove(Triple(bookId, chapterIndex, "default"))
+                    current.entries
+                        .filter { (k, st) ->
+                            k.first == bookId &&
+                                k.second == chapterIndex &&
+                                k.third != folderName &&
+                                st is OfflineChapterDownloadState.Queued
+                        }
+                        .forEach { (k, _) -> mutable.remove(k) }
+                }
                 mutable[Triple(bookId, chapterIndex, folderName)] = state
             }
             mutable
         }
+        if (state is OfflineChapterDownloadState.Downloaded) {
+            diskRevision.update { it + 1L }
+        }
+    }
+
+    internal fun clearDefaultState(bookId: Long, chapterIndex: Int) {
+        activeStates.update { current ->
+            val key = Triple(bookId, chapterIndex, "default")
+            if (current.containsKey(key)) current - key else current
+        }
+        diskRevision.update { it + 1L }
     }
 
     internal fun writeManifest(poolDir: File, manifest: OfflineChapterManifest): Boolean {

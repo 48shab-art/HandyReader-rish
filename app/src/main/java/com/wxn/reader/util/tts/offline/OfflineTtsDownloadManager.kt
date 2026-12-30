@@ -27,6 +27,7 @@ class OfflineTtsDownloadManager @Inject constructor(
         val mode: OfflineTtsMode,
         val priority: Int,
         val targetFolderName: String,
+        val audioLang: String = "orig",
     )
 
     private val enqueuedLock = Any()
@@ -42,15 +43,30 @@ class OfflineTtsDownloadManager @Inject constructor(
         mode: OfflineTtsMode,
         priority: Int = TtsDownloadPriorityCoordinator.PRIORITY_1_NEXT_CHAPTER_UP,
         targetFolderName: String = "default",
+        audioLang: String = "orig",
     ) {
         if (bookId <= 0L || chapterIndex < 0) return
+        val normalizedLang = audioLang.trim().lowercase().ifBlank { "orig" }
         val workKey = "${bookId}_${chapterIndex}_${mode.name}"
         synchronized(enqueuedLock) {
-            enqueuedItems[workKey] = QueuedDownloadItem(bookId, chapterIndex, mode, priority, targetFolderName)
+            enqueuedItems[workKey] = QueuedDownloadItem(
+                bookId = bookId,
+                chapterIndex = chapterIndex,
+                mode = mode,
+                priority = priority,
+                targetFolderName = targetFolderName,
+                audioLang = normalizedLang,
+            )
         }
         priorityCoordinator.onWorkEnqueued(workKey)
         repository.updateState(bookId, chapterIndex, OfflineChapterDownloadState.Queued, targetFolderName)
-        val request = OfflineTtsDownloadWorker.buildRequest(bookId, chapterIndex, mode, priority)
+        val request = OfflineTtsDownloadWorker.buildRequest(
+            bookId = bookId,
+            chapterIndex = chapterIndex,
+            mode = mode,
+            priority = priority,
+            audioLang = normalizedLang,
+        )
         workManager.enqueueUniqueWork(
             OfflineTtsDownloadWorker.uniqueWorkName(bookId, chapterIndex, mode),
             ExistingWorkPolicy.REPLACE,
@@ -63,7 +79,9 @@ class OfflineTtsDownloadManager @Inject constructor(
         chapterIndices: List<Int>,
         mode: OfflineTtsMode,
         firstPriority: Int = TtsDownloadPriorityCoordinator.PRIORITY_1_NEXT_CHAPTER_UP,
+        audioLang: String = "orig",
     ) {
+        val normalizedLang = audioLang.trim().lowercase().ifBlank { "orig" }
         val distinct = chapterIndices.distinct()
         // Pre-register all chapters in coordinator before enqueuing so multi-chapter queued
         // counts and session totals stay accurate across sequential chapter downloads.
@@ -72,14 +90,21 @@ class OfflineTtsDownloadManager @Inject constructor(
                 val tier = if (idx == 0) firstPriority else TtsDownloadPriorityCoordinator.PRIORITY_2_QUEUED_CHAPTERS
                 val workKey = "${bookId}_${chapterIndex}_${mode.name}"
                 synchronized(enqueuedLock) {
-                    enqueuedItems[workKey] = QueuedDownloadItem(bookId, chapterIndex, mode, tier, "default")
+                    enqueuedItems[workKey] = QueuedDownloadItem(
+                        bookId = bookId,
+                        chapterIndex = chapterIndex,
+                        mode = mode,
+                        priority = tier,
+                        targetFolderName = "default",
+                        audioLang = normalizedLang,
+                    )
                 }
                 priorityCoordinator.onWorkEnqueued(workKey)
             }
         }
         distinct.forEachIndexed { idx, chapterIndex ->
             val tier = if (idx == 0) firstPriority else TtsDownloadPriorityCoordinator.PRIORITY_2_QUEUED_CHAPTERS
-            downloadChapter(bookId, chapterIndex, mode, priority = tier)
+            downloadChapter(bookId, chapterIndex, mode, priority = tier, audioLang = normalizedLang)
         }
     }
 
@@ -117,6 +142,7 @@ class OfflineTtsDownloadManager @Inject constructor(
                 mode = item.mode,
                 priority = item.priority,
                 targetFolderName = item.targetFolderName,
+                audioLang = item.audioLang,
             )
         }
     }

@@ -124,7 +124,7 @@ object TtsTextPreprocessor {
         if (trimmed.isEmpty() || apiKeys.isEmpty()) return text
 
         val cacheDir = File(context.filesDir, "hinglish_cache").apply { mkdirs() }
-        val cacheKey = sha256Hex("v3:$trimmed")
+        val cacheKey = sha256Hex("v4:$trimmed")
         val cacheFile = File(cacheDir, "$cacheKey.txt")
         if (cacheFile.exists() && cacheFile.length() > 0L) {
             val cached = runCatching { cacheFile.readText(Charsets.UTF_8) }.getOrNull()
@@ -192,9 +192,20 @@ object TtsTextPreprocessor {
         }.getOrElse { "Failed to read pre-pass log: ${it.message}" }
     }
 
+    private val spokenArtifactTagRegex = Regex(
+        """\[\s*(?:whispering|softly|angrily|urgently|tensely|sadly|warmly|quietly|sighs|laughs|gently|pause|beat|narrator|scared|nervous|calmly|happily|excitedly|seriously|bitterly|coldly|sarcastically|playfully|hesitantly|breathless|low voice|tone:[^\]]*)\s*\]|<\/?(?:break|prosody|emphasis|speak|say-as|audio|mark|voice)[^>]*>""",
+        option = RegexOption.IGNORE_CASE,
+    )
+
+    private fun stripSpokenArtifacts(text: String): String {
+        return spokenArtifactTagRegex.replace(text, "")
+            .replace(Regex("[ \\t]{2,}"), " ")
+            .trim()
+    }
+
     private suspend fun callGeminiHinglishConversion(text: String, apiKey: String): String {
         val prompt = """
-            You are a phonetic preprocessor for a multilingual TTS engine. Convert the following text so Indian names, places, and Hindi/Urdu words are pronounced naturally while English remains untouched.
+            You are a phonetic and prosody preprocessor for a multilingual TTS engine (Gemini 3.8 TTS, Edge TTS, and on-device neural voices). Convert the following text so Indian names, places, and Hindi/Urdu words are pronounced naturally while English remains untouched, AND preserve expressive, scene-sticky pacing.
 
             Convert into natural phonetic Devanagari (with accurate vowels, aspirations, and nuktas such as क़, ख़, ग़, ज़, फ़, ड़, ढ़):
             1. ALL Romanized Hindi/Urdu dialogue, including short 1-2 word fillers and interjections (e.g., arre, haan, yaar, chalo, bas, theek hai, acha, kya, nahi), leaving ZERO leftover Romanized Hindi.
@@ -202,11 +213,18 @@ object TtsTextPreprocessor {
             3. ALL Indian personal names and honorifics/kinship terms (e.g., Rishab, Savita, didi, mausi, bhai, kakaji, ji).
             4. ALL intentional Romanized Hindi or cultural words embedded inside English narration prose (e.g., chauk, bori, galli, dupatta, aangan, chawl, parathe, maidan).
 
+            Scene-sticky emotional continuity & acting cadence:
+            - First read the entire passage to identify the scene's active emotional mood (e.g., tense, quiet, warm, urgent, weary, intimate, amused, suspenseful).
+            - Maintain that active mood continuously across consecutive turns and paragraphs — especially on short 1-3 word replies, back-and-forth dialogue exchanges, and lines following brief narration tags — instead of letting the rhythm reset to a flat, neutral tone.
+            - Express mood, breath, and dramatic timing ONLY through subtle punctuation/cadence pacing (natural ellipses …, soft em-dashes —, thoughtful breath commas) and natural spoken Hindi/Hinglish phrasing fidelity that Gemini 3.8 TTS performs expressively.
+            - NEVER invent, remove, or alter the meaning of any word.
+            - NEVER insert bracketed stage directions, parenthetical acting cues, XML/SSML tags, labels, or emojis (never output [whispering], (angrily), <break>, etc.) — the text must stay 100% clean for Edge TTS and on-device neural engines with zero spoken artifacts.
+
             Keep completely UNTOUCHED:
             - Genuine English words (judge lookalikes such as "to", "mat", "bus", "main", "bar" strictly by sentence grammar and context).
-            - All punctuation, numbers, and exact paragraph breaks (\n\n).
+            - Numbers and exact paragraph breaks (\n\n).
 
-            Return ONLY the converted text with no explanations, quotes, or markdown.
+            Return ONLY the converted text with no explanations, outer quotes, or markdown.
 
             Text:
             $text
@@ -271,7 +289,8 @@ object TtsTextPreprocessor {
             val partText = parts.optJSONObject(i)?.optString("text").orEmpty()
             out.append(partText)
         }
-        return out.toString().trim().ifEmpty { text }
+        val cleaned = stripSpokenArtifacts(out.toString())
+        return cleaned.ifEmpty { text }
     }
 
     /**
