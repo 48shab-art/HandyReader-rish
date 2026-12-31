@@ -117,7 +117,16 @@ class HomeOverviewViewModel @Inject constructor(
         .onEach { books ->
             markInitialSectionLoaded(isHero = false)
             if (books.isNotEmpty()) {
-                HomeSummaryCache.write(application, dbHeroBook.value, books)
+                val dbHero = dbHeroBook.value
+                val liveHero = HomeSummaryCache.liveSnapshot.value?.hero
+                val effectiveHero = when {
+                    liveHero == null -> dbHero
+                    dbHero == null -> liveHero.toBook()
+                    liveHero.id == dbHero.id -> dbHero
+                    (liveHero.lastOpened ?: 0L) > (dbHero.lastOpened ?: 0L) -> liveHero.toBook()
+                    else -> dbHero
+                }
+                HomeSummaryCache.write(application, effectiveHero, books)
             }
         }
         .stateIn(viewModelScope, SharingStarted.Eagerly, initialRecent)

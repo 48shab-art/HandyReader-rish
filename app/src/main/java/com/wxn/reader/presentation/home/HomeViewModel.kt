@@ -74,6 +74,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicLong
 import javax.inject.Inject
 import androidx.annotation.OptIn
 import androidx.core.net.toUri
@@ -1614,15 +1615,36 @@ class HomeViewModel
         }
     }
 
+    private var heroPromotionJob: Job? = null
+    private val heroPromotionSeq = AtomicLong(0L)
+
     fun recordBookOpenedImmediate(openedBook: Book, sourceTab: String = "Home") {
         val now = System.currentTimeMillis()
+        val openToken = heroPromotionSeq.incrementAndGet()
+        heroPromotionJob?.cancel()
         com.wxn.reader.navigation.BookTransitionState.isReturningFromBook = true
         com.wxn.reader.data.source.local.PerfColorTelemetry.beginBookOpen(openedBook.id, openedBook.title, openedBook.fileType, sourceTab)
         com.wxn.reader.data.source.local.UiLabPreferences.resetBookOpenMs()
         bookOpenPreWarmer.preWarm(openedBook, isHeroBackground = false)
-        viewModelScope.launch(Dispatchers.IO) {
+        heroPromotionJob = viewModelScope.launch(Dispatchers.IO) {
+            // Wait until the ~360ms open flight finishes and the opaque reader covers Home.
+            // Super-fast closes (<420ms) land cleanly on the original Recently Added slot;
+            // closes after ~0.5s+ glide straight into the already-updated Hero Card.
+            delay(420L)
+            if (heroPromotionSeq.get() != openToken) return@launch
+            if (!com.wxn.reader.presentation.bookReader.BookOpenPreWarmer.isReaderActive ||
+                com.wxn.reader.navigation.BookTransitionState.isCloseInFlight ||
+                (com.wxn.reader.navigation.BookTransitionState.activeBookId > 0L &&
+                    com.wxn.reader.navigation.BookTransitionState.activeBookId != openedBook.id)
+            ) {
+                return@launch
+            }
             runCatching {
-                com.wxn.reader.data.source.local.HomeSummaryCache.recordBookOpenedImmediate(context, openedBook)
+                com.wxn.reader.data.source.local.HomeSummaryCache.recordBookOpenedImmediate(
+                    context = context,
+                    openedBook = openedBook,
+                    timestampMs = now,
+                )
             }
             runCatching {
                 val pref = appPreferencesUtil.appPrefsFlow.firstOrNull()

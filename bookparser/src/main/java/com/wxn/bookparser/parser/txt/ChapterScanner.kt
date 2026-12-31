@@ -19,7 +19,8 @@ import kotlin.math.max
 import kotlin.math.min
 
 private const val SCANNER_TAG = "ChapterScanner"
-private const val UNIFORM_SPLIT_CHARS = 150000
+private const val UNIFORM_SPLIT_CHARS = 20_000
+private const val OVERSIZED_CHAPTER_MAX_CHARS = 40_000L
 private const val AVG_GAP_MIN = 500
 private const val AVG_GAP_MAX = 500000
 private const val DEDUP_MIN_LINE_GAP = 3
@@ -679,6 +680,16 @@ class ChapterScanner @Inject constructor(
 
     private val nativeAvailable by lazy { NativeLib.tryLoad() }
 
+    private fun fastCleanLine(line: String): String {
+        for (i in 0 until line.length) {
+            val c = line[i]
+            if (c == '_' || c == '*' || c == '#') {
+                return line.clearAllMarkdown().trim()
+            }
+        }
+        return line.trim()
+    }
+
     private fun matchChapterTitle(title: String): Int {
         return if (nativeAvailable) {
             try {
@@ -827,7 +838,7 @@ class ChapterScanner @Inject constructor(
                         lineStartBytes.add(lineStartByte)
                         totalChars += cc
 
-                        val clean = line.clearAllMarkdown().trim()
+                        val clean = fastCleanLine(line)
                         // TOC-Driven：累积短行供 postProcess 检测 sub-TOC（≤TOC_LINE_MAX_LEN 字符）
                         if (clean.length <= TOC_LINE_MAX_LEN) shortLineTexts[lineIdx] = clean
                         // TOC 锚点识别（仅前 TOC_ANCHOR_MAX_LINES 行；5% 位置约束在 filterToc 内做）
@@ -877,7 +888,7 @@ class ChapterScanner @Inject constructor(
                 lineStartBytes.add(lineStartByte)
                 totalChars += cc
 
-                val clean = line.clearAllMarkdown().trim()
+                val clean = fastCleanLine(line)
                 if (clean.length <= TOC_LINE_MAX_LEN) shortLineTexts[lineIdx] = clean
                 if (tocAnchorLine < 0 && lineIdx < TOC_ANCHOR_MAX_LINES &&
                     (clean == "目录" || clean.equals("Contents", ignoreCase = true))) {
@@ -959,7 +970,7 @@ class ChapterScanner @Inject constructor(
                         lineStartBytes.add(lineStartByte)
                         totalChars += cc
 
-                        val clean = line.clearAllMarkdown().trim()
+                        val clean = fastCleanLine(line)
                         // TOC-Driven：累积短行供 postProcess 检测 sub-TOC（≤TOC_LINE_MAX_LEN 字符）
                         if (clean.length <= TOC_LINE_MAX_LEN) shortLineTexts[lineIdx] = clean
                         if (tocAnchorLine < 0 && lineIdx < TOC_ANCHOR_MAX_LINES &&
@@ -998,7 +1009,7 @@ class ChapterScanner @Inject constructor(
                 lineStartBytes.add(lineStartByte)
                 totalChars += cc
 
-                val clean = line.clearAllMarkdown().trim()
+                val clean = fastCleanLine(line)
                 if (clean.length <= TOC_LINE_MAX_LEN) shortLineTexts[lineIdx] = clean
                 if (tocAnchorLine < 0 && lineIdx < TOC_ANCHOR_MAX_LINES &&
                     (clean == "目录" || clean.equals("Contents", ignoreCase = true))) {
@@ -1107,7 +1118,7 @@ class ChapterScanner @Inject constructor(
 
         val avgGap = if (deduped.isNotEmpty()) totalChars / deduped.size else 0
 
-        return when {
+        val modeCResult = when {
             deduped.isEmpty() -> {
                 Logger.w("$SCANNER_TAG: empty after dedup, uniform split fallback")
                 uniformSplit(lineCharCounts, lineStartBytes, totalChars, fileSize)
@@ -1128,6 +1139,7 @@ class ChapterScanner @Inject constructor(
             }
             else -> deduped
         }
+        return splitOversizedChapters(modeCResult, lineCharCounts, lineStartBytes, prefix, fileSize)
     }
 
 
@@ -1307,6 +1319,78 @@ class ChapterScanner @Inject constructor(
         return if (signalATocStart > 0) refined.coerceAtLeast(1) else refined
     }
 
+    private fun splitOversizedChapters(
+        chapters: List<RawChapter>,
+        lineCharCounts: List<Int>,
+        lineStartBytes: List<Long>,
+        prefix: LongArray,
+        fileSize: Long
+    ): List<RawChapter> {
+        if (chapters.isEmpty() || prefix.isEmpty()) return chapters
+        var anyOversized = false
+        for (ch in chapters) {
+            if (ch.endLine > ch.startLine && computeWordCount(ch, prefix) > OVERSIZED_CHAPTER_MAX_CHARS) {
+                anyOversized = true
+                break
+            }
+        }
+        if (!anyOversized) return chapters
+
+        val result = mutableListOf<RawChapter>()
+        val window = min(5000L, UNIFORM_SPLIT_CHARS / 4L)
+        for (ch in chapters) {
+            val chChars = computeWordCount(ch, prefix)
+            if (chChars <= OVERSIZED_CHAPTER_MAX_CHARS || ch.endLine <= ch.startLine) {
+                result.add(ch)
+                continue
+            }
+            val chStart = ch.startLine.coerceIn(0, lineCharCounts.lastIndex)
+            val chEnd = ch.endLine.coerceIn(chStart, lineCharCounts.lastIndex)
+            val baseChars = if (chStart > 0) prefix[chStart - 1] else 0L
+            val segCount = max(2, ((chChars + UNIFORM_SPLIT_CHARS - 1) / UNIFORM_SPLIT_CHARS).toInt())
+            val splits = mutableListOf(chStart)
+            for (seg in 1 until segCount) {
+                if (splits.last() >= chEnd) break
+                val target = baseChars + (seg.toLong() * chChars) / segCount
+                val lo = max(baseChars, target - window)
+                val hi = min(prefix[chEnd], target + window)
+                val startLine = firstGeq(prefix, lo).coerceIn(splits.last() + 1, chEnd)
+                val endLine = firstGeq(prefix, hi).coerceIn(startLine, chEnd)
+                val best = pickBoundary(lineCharCounts, prefix, startLine, endLine, target)
+                if (best > splits.last() && best <= chEnd) {
+                    splits.add(best)
+                }
+            }
+            val baseName = ch.name.trim()
+            splits.forEachIndexed { idx, sl ->
+                val el = if (idx + 1 < splits.size) splits[idx + 1] - 1 else chEnd
+                val partName = when {
+                    splits.size == 1 -> baseName
+                    baseName.isEmpty() -> "${idx + 1}"
+                    idx == 0 -> baseName
+                    else -> "$baseName (${idx + 1})"
+                }
+                val partEndByte = if (idx + 1 < splits.size) {
+                    lineStartBytes.getOrElse(splits[idx + 1]) { fileSize }
+                } else {
+                    ch.endByte
+                }
+                result.add(
+                    RawChapter(
+                        name = partName,
+                        startByte = lineStartBytes.getOrElse(sl) { ch.startByte },
+                        endByte = partEndByte,
+                        startLine = sl,
+                        endLine = max(sl, el),
+                        isVolume = ch.isVolume && idx == 0,
+                        number = if (idx == 0) ch.number else null
+                    )
+                )
+            }
+        }
+        return result
+    }
+
     internal fun uniformSplit(
         lineCharCounts: List<Int>,
         lineStartBytes: List<Long>,
@@ -1319,15 +1403,17 @@ class ChapterScanner @Inject constructor(
         var acc = 0L
         for (i in lineCharCounts.indices) { acc += lineCharCounts[i]; prefix[i] = acc }
 
-        val segCount = max(1, totalChars / UNIFORM_SPLIT_CHARS)
+        val effectiveTotal = if (totalChars > 0) totalChars.toLong() else prefix.last()
+        val segCount = max(1, ((effectiveTotal + UNIFORM_SPLIT_CHARS - 1) / UNIFORM_SPLIT_CHARS).toInt())
         val splits = mutableListOf(0)
+        val window = min(5000L, UNIFORM_SPLIT_CHARS / 4L)
 
         for (seg in 1 until segCount) {
-            val target = seg.toLong() * UNIFORM_SPLIT_CHARS
-            val lo = max(0, target - 5000)
-            val hi = min(prefix.last(), target + 5000)
+            val target = (seg.toLong() * effectiveTotal) / segCount
+            val lo = max(0L, target - window)
+            val hi = min(prefix.last(), target + window)
             val startLine = firstGeq(prefix, lo)
-            val endLine = firstGeq(prefix, hi)
+            val endLine = max(startLine, firstGeq(prefix, hi))
             val best = pickBoundary(lineCharCounts, prefix, startLine, endLine, target)
             if (best > splits.last() && best < lineCharCounts.size) {
                 splits.add(best)
@@ -1358,15 +1444,24 @@ class ChapterScanner @Inject constructor(
         endLine: Int,
         target: Long
     ): Int {
-        var bestLine = startLine
-        var bestDist = Int.MAX_VALUE
-        for (l in startLine..endLine) {
-            val dist = abs(prefix[l] - target).toInt()
+        val safeStart = startLine.coerceIn(0, lineCharCounts.lastIndex)
+        val safeEnd = endLine.coerceIn(safeStart, lineCharCounts.lastIndex)
+        var bestBlankLine = -1
+        var bestBlankDist = Long.MAX_VALUE
+        var bestLine = safeStart
+        var bestDist = Long.MAX_VALUE
+        for (l in safeStart..safeEnd) {
+            val dist = abs(prefix[l] - target)
+            if (lineCharCounts[l] == 0 && dist < bestBlankDist) {
+                bestBlankDist = dist
+                bestBlankLine = l
+            }
             if (dist < bestDist) {
-                bestDist = dist; bestLine = l
+                bestDist = dist
+                bestLine = l
             }
         }
-        return bestLine
+        return if (bestBlankLine >= 0) bestBlankLine else bestLine
     }
 
     // ── Result build ──

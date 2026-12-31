@@ -177,15 +177,11 @@ class TxtTextParser @Inject constructor(
 
             // 2. 解析 charset 并按 chapterUrl 路由
             val charsetName = resolveCharsetName(bookId, cachedFile)
-            // 注：外层 TextParserImpl.parsedChapterData 已 withContext(Dispatchers.IO)，
-            // 此处的 withContext(IO) 是冗余的二次切换（review §O7）——保留原行为以缩小本次 PR 范围，
-            // 由下迭代 PR-4 P2-3 统一删除。
             val result = withContext(Dispatchers.IO) {
-                readChapterByUrl(cachedFile, chapter, charsetName)
+                readChapterByUrl(bookId, cachedFile, chapter, charsetName)
             }
 
-            // 3. 写入缓存 + LRU 淘汰（仅缓存非空结果——空结果可能是非 b: 格式的临时告警，
-            //    缓存空会让下次打开也命中空，失去重试机会）
+            // 3. 写入缓存 + LRU 淘汰（仅缓存真实内容；若返回空，返回可渲染兜底行避免阅读器无限 loading）
             if (result.isNotEmpty()) {
                 synchronized(bookCache) {
                     bookCache[chapter.chapterIndex] = result
@@ -194,31 +190,51 @@ class TxtTextParser @Inject constructor(
                         if (oldest != null) bookCache.remove(oldest)
                     }
                 }
+                result
+            } else {
+                listOf(ReaderText.Text(line = ""))
             }
-            result
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
         } catch (e: Exception) {
             Logger.e("$TXT_TAG: parsedChapterData failed: ${e.message}")
-            emptyList()
+            listOf(ReaderText.Text(line = ""))
         }
     }
 
     /**
      * 解析 `chapterUrl` 的 `b:` 前缀字节偏移，走 RandomAccessFile.seek（O(1)）。
      *
-     * `chapterUrl` 永远是 `"b:startByte:endByte"` 格式——老书在 `MainReadViewModel` 守卫
-     * 处已被检测到并触发重扫升级（见 [needsRescanForMigration]），到这里的 `chapterUrl`
-     * 必然是 `b:` 格式。若出现非 `b:` 格式（理论上不应发生，除非数据被外部篡改），
-     * 返回 emptyList，上层 [chapterCache] 不缓存空结果，下次打开重试。
+     * 若遇到空/非 `b:` 的脏/老格式 URL，安全触发 [scanWithMemo] 按章节索引定位最新 `b:` 区间；
+     * 若文件为空或极端异常，返回可渲染的兜底内容而不是空列表，避免上层阅读器无限 spinner。
      */
     private suspend fun readChapterByUrl(
+        bookId: Long,
         cachedFile: CachedFile,
         chapter: BookChapter,
         charsetName: String
     ): List<ReaderText> {
-        val url = chapter.chapterUrl ?: return listOf(ReaderText.Text(line = ""))
-        if (!url.startsWith("b:")) {
-            Logger.w("$TXT_TAG: unexpected non-b: chapterUrl: $url, returning empty")
-            return emptyList()
+        var resolvedUrl = chapter.chapterUrl
+        var resolvedCharset = charsetName
+        if (resolvedUrl.isNullOrBlank() || !resolvedUrl.startsWith("b:")) {
+            Logger.w("$TXT_TAG: unexpected non-b: chapterUrl: $resolvedUrl, attempting safe rescan for book=$bookId")
+            val rescanned = runCatching { scanWithMemo(bookId, cachedFile) }.getOrNull()
+            if (rescanned != null && rescanned.chapters.isNotEmpty()) {
+                resolvedCharset = rescanned.charsetName.ifBlank { charsetName }
+                val matched = rescanned.chapters.firstOrNull { it.chapterIndex == chapter.chapterIndex }
+                    ?: rescanned.chapters.getOrNull(chapter.chapterIndex.coerceIn(0, rescanned.chapters.lastIndex))
+                    ?: rescanned.chapters.first()
+                resolvedUrl = matched.chapterUrl
+            }
+        }
+        val url = resolvedUrl
+        if (url.isNullOrBlank() || !url.startsWith("b:")) {
+            Logger.w("$TXT_TAG: unable to resolve b: range for chapter '${chapter.chapterName}', returning fallback")
+            return if (cachedFile.size <= 0L) {
+                listOf(ReaderText.Text(line = ""))
+            } else {
+                readByByteRange(cachedFile, resolvedCharset, 0L, minOf(cachedFile.size, 65_536L), chapter.chapterName)
+            }
         }
         val colonIdx = url.indexOf(':', startIndex = 2)
         val start = if (colonIdx > 2) url.substring(2, colonIdx).toLongOrNull() ?: 0L else 0L
@@ -227,7 +243,7 @@ class TxtTextParser @Inject constructor(
         } else {
             cachedFile.size
         }
-        return readByByteRange(cachedFile, charsetName, start, end, chapter.chapterName)
+        return readByByteRange(cachedFile, resolvedCharset, start, end, chapter.chapterName)
     }
 
     // ── getWordCount / close ──

@@ -41,6 +41,7 @@ import com.wxn.reader.R
 import com.wxn.reader.data.dto.FileType
 import com.wxn.reader.data.dto.FileType.Companion.stringToFileType
 import com.wxn.reader.data.model.RecentToggle
+import com.wxn.reader.navigation.CoverSlotPriority
 import com.wxn.reader.navigation.sharedBookCoverBounds
 import com.wxn.reader.presentation.sharedComponents.BookCover
 
@@ -137,7 +138,7 @@ fun RecentBooksSection(
 private fun RecentBookCover(book: Book, onClick: () -> Unit) {
     val formatLabel = resolveBookFormatLabel(book)
     val showProgress = book.progress >= 1f
-    val coverRectRef = androidx.compose.runtime.remember { object { var rect: androidx.compose.ui.geometry.Rect? = null } }
+    val coverRectRef = androidx.compose.runtime.remember(book.id) { object { var rect: androidx.compose.ui.geometry.Rect? = null } }
     Column(
         modifier = Modifier
             .width(96.dp)
@@ -162,6 +163,7 @@ private fun RecentBookCover(book: Book, onClick: () -> Unit) {
                 .height(144.dp)
                 .sharedBookCoverBounds(
                     bookId = book.id,
+                    slotPriority = CoverSlotPriority.RECENT,
                     onBoundsUpdated = { coverRectRef.rect = it },
                 )
                 .clip(RoundedCornerShape(18.dp))

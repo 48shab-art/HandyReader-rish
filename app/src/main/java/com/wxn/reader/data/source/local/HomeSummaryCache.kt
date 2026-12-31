@@ -98,8 +98,12 @@ object HomeSummaryCache {
         }
     }
 
-    fun recordBookOpenedImmediate(context: Context, openedBook: Book) {
-        val now = System.currentTimeMillis()
+    fun recordBookOpenedImmediate(
+        context: Context,
+        openedBook: Book,
+        timestampMs: Long = System.currentTimeMillis(),
+    ) {
+        val now = timestampMs
         val current = read(context)
         val prevHero = current.hero
         val knownSameBook = when {

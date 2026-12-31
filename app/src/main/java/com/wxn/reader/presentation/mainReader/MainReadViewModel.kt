@@ -1847,6 +1847,7 @@ class MainReadViewModel @Inject constructor(
 
 
         viewModelScope.launch(Dispatchers.IO) {
+            delay(450L)
             translatorPrefsUtil.transilatorPrefsFlow.collect { pref ->
                 _translatorPrefs.value = pref
             }
@@ -1870,22 +1871,22 @@ class MainReadViewModel @Inject constructor(
         }
 
         viewModelScope.launch(Dispatchers.IO) {
+            delay(450L)
             dictionaryPrefsUtil.dictionaryPrefsFlow.collect { prefs ->
                 _dictionaryPrefs.value = prefs
             }
         }
 
         viewModelScope.launch(Dispatchers.IO) {
+            delay(450L)
             getFontsUseCase().collect { list ->
                 _downloadedFonts.value = list.filter { it.isDownloaded }
             }
         }
 
-        viewModelScope.launch {
+        viewModelScope.launch(Dispatchers.IO) {
+            delay(450L)
             _showSearchFabGuide.value = !guidePrefUtil.isSearchFabGuideShown()
-        }
-
-        viewModelScope.launch {
             _showAutoReadFabGuide.value = !guidePrefUtil.isAutoReadFabGuideShown()
         }
 
@@ -2146,7 +2147,17 @@ class MainReadViewModel @Inject constructor(
                 _appPreferences.value?.let { pref ->
                     if (pref.lastBookId != openedBookId) {
                         viewModelScope.launchIO {
-                            appPrefsUtil.updateAppPreferences(pref.copy(lastBookId = openedBookId))
+                            delay(420L)
+                            if (com.wxn.reader.navigation.BookTransitionState.isCloseInFlight ||
+                                (com.wxn.reader.navigation.BookTransitionState.activeBookId > 0L &&
+                                    com.wxn.reader.navigation.BookTransitionState.activeBookId != openedBookId)
+                            ) {
+                                return@launchIO
+                            }
+                            val latestPref = _appPreferences.value ?: pref
+                            if (latestPref.lastBookId != openedBookId) {
+                                appPrefsUtil.updateAppPreferences(latestPref.copy(lastBookId = openedBookId))
+                            }
                         }
                     }
                 }

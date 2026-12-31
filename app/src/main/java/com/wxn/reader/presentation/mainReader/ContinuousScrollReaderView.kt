@@ -257,6 +257,16 @@ fun ContinuousScrollReaderView(viewModel: MainReadViewModel) {
     //加载的页面集合
     val mergedPages by pageProvider.mergedPages.collectAsStateWithLifecycle()
     val showContinuousLoading by viewModel.continuousScrollLoading.collectAsStateWithLifecycle()
+    val screenReaderUiState by viewModel.uiState.collectAsStateWithLifecycle()
+    LaunchedEffect(screenReaderUiState, pageProvider) {
+        if (screenReaderUiState is com.wxn.reader.presentation.bookReader.BookReaderUiState.LOAD_SUCCESS &&
+            pageProvider.mergedPages.value.isEmpty() &&
+            viewModel.pageController.isInitFinish &&
+            viewModel.pageController.curTextChapter != null
+        ) {
+            pageProvider.upContent(relativePosition = 0, resetPageOffset = false)
+        }
+    }
 
     // 阅读信息条：底部条开启时，章节加载条上移避让（条高 + 呼吸间距，规格单一来源 InfoBarSpec）
     val tipPrefs by viewModel.readTipPreferences.collectAsStateWithLifecycle()

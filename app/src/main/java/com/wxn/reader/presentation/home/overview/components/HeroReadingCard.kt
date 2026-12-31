@@ -44,6 +44,7 @@ import com.wxn.reader.R
 import com.wxn.reader.data.dto.FileType
 import com.wxn.reader.data.dto.FileType.Companion.stringToFileType
 import com.wxn.reader.data.dto.ReadingStatus
+import com.wxn.reader.navigation.CoverSlotPriority
 import com.wxn.reader.navigation.sharedBookCoverBounds
 import com.wxn.reader.presentation.sharedComponents.BookCover
 import com.wxn.reader.ui.theme.LocalAmoledBlack
@@ -203,7 +204,7 @@ private fun HeroContent(
         }
     }
 
-    val heroCoverRectRef = androidx.compose.runtime.remember { object { var rect: androidx.compose.ui.geometry.Rect? = null } }
+    val heroCoverRectRef = androidx.compose.runtime.remember(book.id) { object { var rect: androidx.compose.ui.geometry.Rect? = null } }
 
     Row(
         modifier = Modifier
@@ -221,6 +222,7 @@ private fun HeroContent(
                 .height(156.dp)
                 .sharedBookCoverBounds(
                     bookId = book.id,
+                    slotPriority = CoverSlotPriority.HERO,
                     onBoundsUpdated = { heroCoverRectRef.rect = it },
                 )
                 .clip(RoundedCornerShape(16.dp))
