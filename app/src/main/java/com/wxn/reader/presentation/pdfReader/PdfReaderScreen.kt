@@ -154,12 +154,11 @@ import com.wxn.base.bean.TtsPlaybackStatus
 import com.wxn.bookparser.parser.pdf.PdfTextCleaner
 import com.wxn.reader.BuildConfig
 import com.wxn.reader.R
-import com.wxn.reader.navigation.BookCoverHingeOverlay
-import com.wxn.reader.navigation.BookOpenAnimationStyle
+import com.wxn.reader.navigation.BookTransitionContainer
 import com.wxn.reader.navigation.BookTransitionState
 import com.wxn.reader.navigation.LocalNavController
 import com.wxn.reader.navigation.navigateToHome
-import com.wxn.reader.navigation.sharedBookCoverBounds
+import com.wxn.reader.navigation.rememberBookTransitionController
 import com.wxn.reader.presentation.bookReader.components.TtsPlayerContent
 import com.wxn.reader.presentation.bookReader.components.drawers.PdfChaptersDrawer
 import com.wxn.reader.presentation.bookReader.util.TtsPlayerPanelStatus
@@ -501,23 +500,35 @@ fun PdfReaderScreen(
         }
     }
 
-    var isClosingBook by remember { mutableStateOf(false) }
-
-    DisposableEffect(Unit) {
-        onDispose { BookTransitionState.isReturningFromBook = true }
+    val transitionController = rememberBookTransitionController()
+    val appSurfaceColor = MaterialTheme.colorScheme.surface
+    val cardOpeningBackdrop = if (!hasRenderedInitialPage && !isReadingTextMode && appDarkTheme && isLightPageTint) {
+        appSurfaceColor
+    } else {
+        pageBackdropColor
     }
 
     CompositionLocalProvider(LocalIsDarkTheme provides !isLightPageTint) {
         MaterialTheme(colorScheme = pdfColorScheme) {
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .sharedBookCoverBounds(
-                        bookId = book?.id ?: -1L,
-                        drawTransitionBorder = true,
-                    )
-                    .background(pageBackdropColor),
+            BookTransitionContainer(
+                bookId = book?.id ?: BookTransitionState.activeBookId,
+                format = "PDF",
+                opaqueCardBackground = cardOpeningBackdrop,
+                predictiveBackEnabled = !isReadingTextMode && !anyPdfOverlayOpen && !isTtsCardVisible,
+                controller = transitionController,
+                coverPath = book?.coverImage,
+                title = displayTitle,
+                onCloseComplete = {
+                    if (!navController.popBackStack()) {
+                        navigateToHome(navController)
+                    }
+                },
             ) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(cardOpeningBackdrop),
+                ) {
                 // Main Reader Content
                 Box(
                     modifier = Modifier.fillMaxSize(),
@@ -695,7 +706,7 @@ fun PdfReaderScreen(
                             BoxWithConstraints(
                                 modifier = Modifier
                                     .fillMaxSize()
-                                    .background(pageBackdropColor),
+                                    .background(cardOpeningBackdrop),
                             ) {
                                 val viewportWidthPx = constraints.maxWidth.toFloat().coerceAtLeast(1f)
                                 val viewportHeightPx = constraints.maxHeight.toFloat().coerceAtLeast(1f)
@@ -712,7 +723,7 @@ fun PdfReaderScreen(
                                         state = verticalListState,
                                         modifier = Modifier
                                             .fillMaxSize()
-                                            .background(pageBackdropColor)
+                                            .background(cardOpeningBackdrop)
                                             .pointerInput(viewportWidthPx, viewportHeightPx) {
                                                 detectTapGestures(
                                                     onDoubleTap = { tapOffset ->
@@ -820,7 +831,7 @@ fun PdfReaderScreen(
                                         userScrollEnabled = scale <= 1.02f,
                                         modifier = Modifier
                                             .fillMaxSize()
-                                            .background(pageBackdropColor)
+                                            .background(cardOpeningBackdrop)
                                             .pointerInput(viewportWidthPx, viewportHeightPx) {
                                                 detectTapGestures(
                                                     onDoubleTap = {
@@ -953,11 +964,7 @@ fun PdfReaderScreen(
                             if (isReadingTextMode) {
                                 viewModel.exitReadingTextMode()
                             } else {
-                                BookTransitionState.isReturningFromBook = true
-                                if (BookTransitionState.animationStyle == BookOpenAnimationStyle.APPLE_BOOKS_HINGE) {
-                                    isClosingBook = true
-                                }
-                                navController.navigateUp()
+                                transitionController.requestClose("BACK_BUTTON")
                             }
                         },
                         onToggleOriginalOrText = {
@@ -1239,13 +1246,7 @@ fun PdfReaderScreen(
                         onDismiss = { viewModel.dismissTranslateSheet() },
                     )
                 }
-
-                BookCoverHingeOverlay(
-                    bookId = book?.id ?: -1L,
-                    isClosing = isClosingBook,
-                    fallbackCoverPath = book?.coverImage,
-                    fallbackTitle = displayTitle,
-                )
+                }
             }
 
             SetFullScreen(

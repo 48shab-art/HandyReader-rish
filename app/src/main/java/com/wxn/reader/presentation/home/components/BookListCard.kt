@@ -110,6 +110,7 @@ fun BookListCard(
         return sdf.format(Date(timestamp))
     }
 
+    val coverRectRef = remember { object { var rect: androidx.compose.ui.geometry.Rect? = null } }
     Card(
         shape = RoundedCornerShape(16.dp),
         modifier = Modifier
@@ -126,6 +127,14 @@ fun BookListCard(
                             toggleSelection(book)
                             isClicked = false
                         } else if (!isLoading) {
+                            com.wxn.reader.navigation.BookTransitionState.prepareOpen(
+                                bookId = book.id,
+                                coverPath = book.coverImage,
+                                title = book.title,
+                                fileType = book.fileType,
+                                filePath = book.filePath,
+                                sourceRect = coverRectRef.rect,
+                            )
                             isClicked = true
                             delay(100L)
                             updateLastOpened(book)
@@ -173,7 +182,10 @@ fun BookListCard(
                     modifier = Modifier
                         .height(100.dp)
                         .width(70.dp)
-                        .sharedBookCoverBounds(book.id)
+                        .sharedBookCoverBounds(
+                            bookId = book.id,
+                            onBoundsUpdated = { coverRectRef.rect = it },
+                        )
                         .background(MaterialTheme.colorScheme.surfaceVariant)
                 ) {
                     BookCover(

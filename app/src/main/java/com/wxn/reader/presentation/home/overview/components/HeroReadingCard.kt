@@ -203,6 +203,8 @@ private fun HeroContent(
         }
     }
 
+    val heroCoverRectRef = androidx.compose.runtime.remember { object { var rect: androidx.compose.ui.geometry.Rect? = null } }
+
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -217,9 +219,22 @@ private fun HeroContent(
             modifier = Modifier
                 .width(104.dp)
                 .height(156.dp)
-                .sharedBookCoverBounds(book.id)
+                .sharedBookCoverBounds(
+                    bookId = book.id,
+                    onBoundsUpdated = { heroCoverRectRef.rect = it },
+                )
                 .clip(RoundedCornerShape(16.dp))
-                .clickable { onOpenBook(book) },
+                .clickable {
+                    com.wxn.reader.navigation.BookTransitionState.prepareOpen(
+                        bookId = book.id,
+                        coverPath = book.coverImage,
+                        title = book.title,
+                        fileType = book.fileType,
+                        filePath = book.filePath,
+                        sourceRect = heroCoverRectRef.rect,
+                    )
+                    onOpenBook(book)
+                },
             bookSource = book.source,
             shape = RoundedCornerShape(16.dp),
             showText = true,

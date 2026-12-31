@@ -79,6 +79,7 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.layout
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.layout.positionInRoot
@@ -130,7 +131,8 @@ import kotlin.math.roundToInt
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun HomeScreen(
-    viewModel: HomeViewModel = hiltViewModel()
+    isActiveRoute: Boolean = true,
+    viewModel: HomeViewModel = hiltViewModel(),
 ) {
     val purchaseHelper: PurchaseHelper = PurchaseHelperController.current
     val navController = LocalNavController.current
@@ -467,20 +469,20 @@ fun HomeScreen(
     val defaultTab = if ((appPreferences?.lastBookId ?: -1L) > 0L) 0 else 1
 
     // Lowest priority among HomeScreen back handlers: return to default tab before exiting.
-    BackHandler(enabled = selectedTabRow >= 0 && selectedTabRow != defaultTab) {
+    BackHandler(enabled = isActiveRoute && selectedTabRow >= 0 && selectedTabRow != defaultTab) {
         viewModel.updateCurrentTabRow(defaultTab)
     }
 
-    BackHandler(enabled = selectedTabRow == 1 && selectionMode) {
+    BackHandler(enabled = isActiveRoute && selectedTabRow == 1 && selectionMode) {
         viewModel.clearBookSelection()
     }
 
-    BackHandler(enabled = selectedTabRow == 1 && searchMode) {
+    BackHandler(enabled = isActiveRoute && selectedTabRow == 1 && searchMode) {
         searchMode = false
         viewModel.updateSearchQuery("")
     }
 
-    BackHandler(enabled = importProgress !is ImportProgressState.Idle) {
+    BackHandler(enabled = isActiveRoute && importProgress !is ImportProgressState.Idle) {
         when (importProgress) {
             is ImportProgressState.Completed,
             is ImportProgressState.Error -> viewModel.dismissImportDialog()
@@ -489,11 +491,11 @@ fun HomeScreen(
         }
     }
 
-    BackHandler(enabled = fabExpanded) {
+    BackHandler(enabled = isActiveRoute && fabExpanded) {
         fabExpanded = false
     }
 
-    BackHandler(enabled = showLibraryOptionsModal) {
+    BackHandler(enabled = isActiveRoute && showLibraryOptionsModal) {
         viewModel.dismissLibraryOptions()
     }
 
@@ -854,8 +856,19 @@ fun HomeScreen(
                                     val openReaderForBook: (com.wxn.base.bean.Book, Boolean) -> Unit = { book, autoListen ->
                                         if (!isBookOpen) {
                                             isBookOpen = true
-                                            com.wxn.reader.navigation.BookTransitionState.activeCoverPath = book.coverImage
-                                            com.wxn.reader.navigation.BookTransitionState.activeBookTitle = book.title
+                                            val preservedRect = if (com.wxn.reader.navigation.BookTransitionState.activeBookId == book.id) {
+                                                com.wxn.reader.navigation.BookTransitionState.activeSourceRect
+                                            } else {
+                                                null
+                                            }
+                                            com.wxn.reader.navigation.BookTransitionState.prepareOpen(
+                                                bookId = book.id,
+                                                coverPath = book.coverImage,
+                                                title = book.title,
+                                                fileType = book.fileType,
+                                                filePath = book.filePath,
+                                                sourceRect = preservedRect,
+                                            )
                                             viewModel.openBookWithAccessCheckAsync(book) {
                                                 val ft = com.wxn.reader.data.dto.FileType.stringToFileType(book.fileType)
                                                 if (autoListen && ft != com.wxn.reader.data.dto.FileType.PDF && ft != com.wxn.reader.data.dto.FileType.AUDIOBOOK) {
@@ -1439,6 +1452,16 @@ private fun PersistentTabLayer(
     Box(
         modifier = Modifier
             .fillMaxSize()
+            .layout { measurable, constraints ->
+                val placeable = measurable.measure(constraints)
+                if (isActive || alphaAnim.value > 0.001f) {
+                    layout(placeable.width, placeable.height) {
+                        placeable.place(0, 0)
+                    }
+                } else {
+                    layout(0, 0) {}
+                }
+            }
             .zIndex(if (isActive) 1f else 0f)
             .graphicsLayer {
                 alpha = alphaAnim.value

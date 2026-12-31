@@ -85,6 +85,7 @@ fun BookCard(
     val cardHeight = (cardWidth * 1.65f).coerceAtMost(screenHeight * 0.4f)
 
 
+    val coverRectRef = remember { object { var rect: androidx.compose.ui.geometry.Rect? = null } }
     Row(
         modifier = Modifier.fillMaxSize(),
         verticalAlignment = Alignment.Top
@@ -129,6 +130,14 @@ fun BookCard(
                                     }
                                 } else if (!isLoading) {
                                     book.let {
+                                        com.wxn.reader.navigation.BookTransitionState.prepareOpen(
+                                            bookId = it.id,
+                                            coverPath = it.coverImage,
+                                            title = it.title,
+                                            fileType = it.fileType,
+                                            filePath = it.filePath,
+                                            sourceRect = coverRectRef.rect,
+                                        )
                                         isClicked = true
                                         delay(100L)
                                         updateLastOpened(it)
@@ -168,7 +177,10 @@ fun BookCard(
                             modifier = Modifier
                                 .weight(1f)
                                 .fillMaxWidth()
-                                .sharedBookCoverBounds(book.id)
+                                .sharedBookCoverBounds(
+                                    bookId = book.id,
+                                    onBoundsUpdated = { coverRectRef.rect = it },
+                                )
                                 .background(MaterialTheme.colorScheme.surfaceVariant)
                         ) {
                             BookCover(

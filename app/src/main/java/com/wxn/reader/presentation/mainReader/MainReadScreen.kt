@@ -35,9 +35,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
-import androidx.activity.BackEventCompat
 import androidx.activity.compose.BackHandler
-import androidx.activity.compose.PredictiveBackHandler
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
@@ -48,20 +46,16 @@ import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.statusBarsIgnoringVisibility
 import androidx.compose.foundation.layout.union
 import androidx.compose.foundation.layout.windowInsetsPadding
-import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
-import com.wxn.reader.navigation.BookCoverHingeOverlay
-import com.wxn.reader.navigation.BookOpenAnimationStyle
+import com.wxn.reader.navigation.BookTransitionContainer
 import com.wxn.reader.navigation.BookTransitionState
-import com.wxn.reader.navigation.sharedBookCoverBounds
+import com.wxn.reader.navigation.rememberBookTransitionController
+import com.wxn.reader.navigation.resolveBookFormatTag
 import com.wxn.reader.presentation.bookReader.util.TtsPlayerPanelStatus
 import com.wxn.reader.ui.theme.LocalIsDarkTheme
-import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
@@ -253,6 +247,13 @@ fun MainReadScreen(viewModel: MainReadViewModel = hiltViewModel()) {
     }
 
     val currentBookId by viewModel.currentBookId.collectAsStateWithLifecycle()
+    val activeBook by viewModel.book.collectAsStateWithLifecycle()
+    val readerFormat = remember(activeBook?.fileType, activeBook?.filePath) {
+        resolveBookFormatTag(
+            fileType = activeBook?.fileType ?: BookTransitionState.activeBookFormat,
+            filePath = activeBook?.filePath,
+        )
+    }
 
     val isLoading = uiState is BookReaderUiState.Loading
     val isError = uiState is BookReaderUiState.Error
@@ -269,18 +270,44 @@ fun MainReadScreen(viewModel: MainReadViewModel = hiltViewModel()) {
         rawPageBgColor.copy(alpha = 1f)
     }
 
-    var isClosingBook by remember { mutableStateOf(false) }
+    val anyTopBarBlockingOverlay = isDrawerOpen ||
+        showReaderSettings ||
+        showReaderUISettings ||
+        chapterTranslationState.isSheetVisible ||
+        showQuickEdit ||
+        showAutoReadSheet ||
+        showTextToolbar ||
+        showReadBgList ||
+        showNoteDialog ||
+        showTranslatePanel ||
+        showTranslatePicker ||
+        showDictionaryPanel ||
+        showDictionaryPicker ||
+        searchSheetState == SearchSheetState.EXPANDED ||
+        ttsPanelStatus != TtsPlayerPanelStatus.PanelClose
 
-    Box(
-        modifier = Modifier
-            .fillMaxSize()
-            .sharedBookCoverBounds(
-                bookId = currentBookId ?: -1L,
-                drawTransitionBorder = true,
-            )
-            .background(activePageBgColor),
-        contentAlignment = Alignment.Center
+    val transitionController = rememberBookTransitionController()
+
+    BookTransitionContainer(
+        bookId = currentBookId ?: BookTransitionState.activeBookId,
+        format = readerFormat,
+        opaqueCardBackground = activePageBgColor,
+        predictiveBackEnabled = !autoReadActive && !anyTopBarBlockingOverlay,
+        controller = transitionController,
+        coverPath = displayCover,
+        title = displayTitle.orEmpty(),
+        onCloseComplete = {
+            if (!navController.popBackStack()) {
+                navigateToHome(navController)
+            }
+        },
     ) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(activePageBgColor),
+            contentAlignment = Alignment.Center,
+        ) {
 
         ReaderView(viewModel = viewModel)
 
@@ -447,21 +474,6 @@ fun MainReadScreen(viewModel: MainReadViewModel = hiltViewModel()) {
         }
 
         // Intercept TopToolbar back button without altering TopToolbar.kt or blocking edge Predictive Back.
-        val anyTopBarBlockingOverlay = isDrawerOpen ||
-            showReaderSettings ||
-            showReaderUISettings ||
-            chapterTranslationState.isSheetVisible ||
-            showQuickEdit ||
-            showAutoReadSheet ||
-            showTextToolbar ||
-            showReadBgList ||
-            showNoteDialog ||
-            showTranslatePanel ||
-            showTranslatePicker ||
-            showDictionaryPanel ||
-            showDictionaryPicker ||
-            searchSheetState == SearchSheetState.EXPANDED ||
-            ttsPanelStatus != TtsPlayerPanelStatus.PanelClose
         if (showMenu && !anyTopBarBlockingOverlay && !isLoading && !isError) {
             val backLabel = stringResource(R.string.back)
             Box(
@@ -485,23 +497,11 @@ fun MainReadScreen(viewModel: MainReadViewModel = hiltViewModel()) {
                         if (autoReadActive) {
                             viewModel.stopAutoReadByBack()
                         } else {
-                            BookTransitionState.isReturningFromBook = true
-                            if (BookTransitionState.animationStyle == BookOpenAnimationStyle.APPLE_BOOKS_HINGE) {
-                                isClosingBook = true
-                            }
-                            if (!navController.popBackStack()) {
-                                navigateToHome(navController)
-                            }
+                            transitionController.requestClose("BACK_BUTTON")
                         }
                     },
             )
         }
-
-        BookCoverHingeOverlay(
-            bookId = currentBookId ?: -1L,
-            isClosing = isClosingBook,
-            fallbackCoverPath = displayCover,
-            fallbackTitle = displayTitle.orEmpty(),
-        )
+        }
     }
 }

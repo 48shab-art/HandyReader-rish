@@ -279,6 +279,12 @@ fun HomeMainPanel(
     val tweenInAnimationSpec = tween<Float>(durationMillis = 300)
 
     var isBookOpen by remember { mutableStateOf(false) }
+    LaunchedEffect(isBookOpen) {
+        if (isBookOpen) {
+            kotlinx.coroutines.delay(500L)
+            isBookOpen = false
+        }
+    }
     val navController: NavHostController = LocalNavController.current
 
     fun openBook(openedBook: Book) {

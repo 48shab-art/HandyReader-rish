@@ -603,6 +603,18 @@ class MainReadViewModel @Inject constructor(
         }
     }
 
+    private fun sanitizeProgression(
+        raw: Double,
+        chapterIndex: Int,
+        pageIndex: Int,
+        pageSize: Int,
+    ): Double {
+        if (!raw.isFinite() || raw < 0.0 || raw > 1.05) {
+            return computeMdTxtProgression(chapterIndex, pageIndex, pageSize)
+        }
+        return raw.coerceIn(0.0, 1.0)
+    }
+
     data class BatchChapterDownloadState(
         val isDownloading: Boolean = false,
         val isPaused: Boolean = false,
@@ -794,7 +806,7 @@ class MainReadViewModel @Inject constructor(
             chapterName = chapterName.takeIf { it.isNotBlank() },
             chapterIndex = chapterIdx,
             coverPath = currentBook?.coverImage,
-            readingProgress = (_readProgression.value * 100.0).toFloat(),
+            readingProgress = (_readProgression.value.takeIf { it.isFinite() }?.coerceIn(0.0, 1.0)?.times(100.0) ?: 0.0).toFloat(),
             bookFileType = currentBook?.fileType ?: "",
             createdAt = System.currentTimeMillis()
         )
@@ -2303,7 +2315,12 @@ class MainReadViewModel @Inject constructor(
                         }
                     }
                     _showProgressBar.value = true
-                    _readProgression.value = pageController.progression
+                    _readProgression.value = sanitizeProgression(
+                        raw = pageController.progression,
+                        chapterIndex = pageController.durChapterIndex,
+                        pageIndex = pageController.durPageIndex,
+                        pageSize = pageController.curTextChapter?.pageSize ?: 1,
+                    )
                 }
             } finally {
                 // 兜底：calcChaptersWords 后 totalWordCount 仍为 0（纯图片书/空书），
@@ -2618,11 +2635,18 @@ class MainReadViewModel @Inject constructor(
         val curPageInChpaterIndex = pageController.durPageIndex
         Logger.d("MainReadViewModel:onPageChange:chapter.index=${curChapterIndex},page.index=${pageController.durPageIndex}")
         val isMdOrTxt = isMarkdownOrTextBook(_book.value)
-        val newProgression = if (isMdOrTxt && (curChapter?.totalWordCount ?: 0L) <= 0L) {
+        val hasInvalidWordCount = curChapter != null &&
+            (curChapter.totalWordCount <= 0L || curChapter.wordCount > curChapter.totalWordCount)
+        val newProgression = if (isMdOrTxt && hasInvalidWordCount) {
             _showProgressBar.value = true
             computeMdTxtProgression(curChapterIndex, curPageInChpaterIndex, curChapter?.pageSize ?: 1)
         } else {
-            pageController.progression
+            sanitizeProgression(
+                raw = pageController.progression,
+                chapterIndex = curChapterIndex,
+                pageIndex = curPageInChpaterIndex,
+                pageSize = curChapter?.pageSize ?: 1,
+            )
         }
 
         if (curChapter != null) {
@@ -2633,17 +2657,17 @@ class MainReadViewModel @Inject constructor(
                 (curChapter.pages.getOrNull(pageController.durPageIndex)?.bookmarkId ?: -1) > 0
             _enableTts.value = !pageController.currentPage()?.text.isNullOrEmpty()
             refreshInfoBarPage()
-            if (isMdOrTxt && curChapter.totalWordCount <= 0L) {
+            if (isMdOrTxt && hasInvalidWordCount) {
                 val activeBook = _book.value
                 val curBookId = activeBook?.id
                 if (curBookId != null) {
-                    val rawProgress = (newProgression * 100.0).toFloat()
+                    val rawProgress = (newProgression * 100.0).toFloat().coerceIn(0f, 100f)
                     val safeProgress = if (
                         rawProgress <= 0f &&
-                        activeBook.progress > 0f &&
+                        activeBook.progress in 0.01f..100f &&
                         (!pageController.hasFinishedInitialPosition || curChapterIndex > 0 || curPageInChpaterIndex > 0)
                     ) {
-                        activeBook.progress
+                        activeBook.progress.coerceIn(0f, 100f)
                     } else {
                         rawProgress
                     }
@@ -2953,14 +2977,23 @@ class MainReadViewModel @Inject constructor(
 
     fun updateProgressionFromScroll(progression: Double, chapterIndex: Int, pageIndex: Int, chapterTitle: String? = null) {
         val isMdOrTxt = isMarkdownOrTextBook(_book.value)
-        val resolvedProgression = if (isMdOrTxt && (pageController.curTextChapter?.totalWordCount ?: 0L) <= 0L) {
+        val curTextChapter = pageController.curTextChapter
+        val pageSize = pageController.textChapter(0)?.pageSize
+            ?: curTextChapter?.pageSize
+            ?: 1
+        val hasInvalidWordCount = curTextChapter == null ||
+            curTextChapter.totalWordCount <= 0L ||
+            curTextChapter.wordCount > curTextChapter.totalWordCount
+        val resolvedProgression = if (isMdOrTxt && hasInvalidWordCount) {
             _showProgressBar.value = true
-            val pageSize = pageController.textChapter(0)?.pageSize
-                ?: pageController.curTextChapter?.pageSize
-                ?: 1
             computeMdTxtProgression(chapterIndex, pageIndex, pageSize)
         } else {
-            progression
+            sanitizeProgression(
+                raw = progression,
+                chapterIndex = chapterIndex,
+                pageIndex = pageIndex,
+                pageSize = pageSize,
+            )
         }
         _readProgression.value = resolvedProgression
         _curChapterIndex.value = chapterIndex
@@ -2988,7 +3021,7 @@ class MainReadViewModel @Inject constructor(
                 book = activeBook.copy(
                     scrollIndex = chapterIndex,
                     scrollOffset = pageIndex,
-                    progress = (resolvedProgression * 100.0).toFloat(),
+                    progress = (resolvedProgression * 100.0).toFloat().coerceIn(0f, 100f),
                 ),
                 chapters = allChapters,
                 activeChapterIndex = chapterIndex,

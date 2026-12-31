@@ -218,9 +218,9 @@ fun ReadTheme(
                             tonalElevation = 0.dp,
                             shadowElevation = 0.dp,
                             modifier = androidx.compose.ui.Modifier
-                                .align(androidx.compose.ui.Alignment.TopCenter)
+                                .align(androidx.compose.ui.Alignment.TopEnd)
                                 .statusBarsPadding()
-                                .padding(top = 6.dp),
+                                .padding(top = 2.dp, end = 10.dp),
                         ) {
                             androidx.compose.material3.Text(
                                 text = "Start ${coldStartMs}ms · Open ${bookOpenMs}ms",

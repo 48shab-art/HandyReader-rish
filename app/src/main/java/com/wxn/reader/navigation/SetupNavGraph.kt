@@ -2,19 +2,25 @@ package com.wxn.reader.navigation
 
 import androidx.compose.animation.EnterTransition
 import androidx.compose.animation.ExitTransition
-import androidx.compose.animation.ExperimentalSharedTransitionApi
-import androidx.compose.animation.SharedTransitionLayout
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.core.tween
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveableStateHolder
+import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.navigation.NavHostController
 import androidx.navigation.NavType
+import androidx.navigation.compose.LocalOwnersProvider
 import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
+import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.navArgument
 import com.wxn.reader.data.source.local.AppPreferencesUtil
 import kotlinx.coroutines.flow.distinctUntilChanged
@@ -47,7 +53,6 @@ import com.wxn.reader.presentation.opds.OpdsBrowseScreen
 import com.wxn.reader.presentation.opds.OpdsCatalogListScreen
 import com.wxn.reader.ui.theme.M3Motion
 
-@OptIn(ExperimentalSharedTransitionApi::class)
 @Composable
 fun SetupNavGraph(startDestination: String) {
     val navController : NavHostController = LocalNavController.current
@@ -61,48 +66,76 @@ fun SetupNavGraph(startDestination: String) {
                 BookTransitionState.animationStyle = style
             }
     }
-    SharedTransitionLayout {
-        CompositionLocalProvider(LocalSharedTransitionScope provides this) {
-            NavHost(
-                navController = navController,
-                startDestination = startDestination
-            ) {
-                composable(
-                    route = Screens.GettingStartedScreen.route,
-                    exitTransition = { ExitTransition.None }
+    val currentBackStackEntry by navController.currentBackStackEntryAsState()
+    val currentRoute = currentBackStackEntry?.destination?.route.orEmpty()
+    val isHomeRoute = currentRoute == Screens.HomeScreen.route
+    val isReaderRoute = currentRoute.startsWith(Screens.MainReaderScreen.route) ||
+        currentRoute.startsWith(Screens.PdfReaderScreen.route)
+    val homeBackStackEntry = remember(currentBackStackEntry) {
+        runCatching { navController.getBackStackEntry(Screens.HomeScreen.route) }.getOrNull()
+    }
+    val isHomeDirectlyBelowReader = remember(currentBackStackEntry, isReaderRoute) {
+        isReaderRoute &&
+            navController.previousBackStackEntry?.destination?.route == Screens.HomeScreen.route
+    }
+    val homeSaveableStateHolder = rememberSaveableStateHolder()
+
+    Box(modifier = Modifier.fillMaxSize()) {
+        // Keep Home/Library visibly mounted directly behind an active Reader route so 2D
+        // predictive-back drags reveal live covers with zero flicker or black frame drops.
+        if (homeBackStackEntry != null && (isHomeRoute || isHomeDirectlyBelowReader)) {
+            homeBackStackEntry.LocalOwnersProvider(homeSaveableStateHolder) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .then(
+                            if (isHomeDirectlyBelowReader) {
+                                Modifier.clearAndSetSemantics {}
+                            } else {
+                                Modifier
+                            }
+                        ),
                 ) {
-                    GettingStartedScreen()
+                    HomeScreen(isActiveRoute = isHomeRoute)
                 }
-                composable(
-                    route = Screens.HomeScreen.route,
-                    enterTransition = { fadeIn(animationSpec = tween(M3Motion.Duration.SHORT, easing = M3Motion.EmphasizedDecelerate)) },
-                    exitTransition = { ExitTransition.None },
-                    popEnterTransition = { EnterTransition.None },
-                ) {
-                    CompositionLocalProvider(LocalAnimatedContentScope provides this) {
-                        HomeScreen()
-                    }
-                }
-                composable(
-                    route = Screens.MainReaderScreen.route + "/{bookId}/{bookUri}/{coverImage}/{title}/{author}",
-                    enterTransition = { EnterTransition.None },
-                    exitTransition = { ExitTransition.None },
-                    popExitTransition = { ExitTransition.None },
-                ) {
-                    CompositionLocalProvider(LocalAnimatedContentScope provides this) {
-                        MainReadScreen()
-                    }
-                }
-        composable(
-            route = Screens.PdfReaderScreen.route + "/{bookId}/{bookUri}",
-            enterTransition = { EnterTransition.None },
-            exitTransition = { ExitTransition.None },
-            popExitTransition = { ExitTransition.None },
-        ) {
-            CompositionLocalProvider(LocalAnimatedContentScope provides this) {
-                PdfReaderScreen()
             }
         }
+
+        NavHost(
+            navController = navController,
+            startDestination = startDestination
+        ) {
+            composable(
+                route = Screens.GettingStartedScreen.route,
+                exitTransition = { ExitTransition.None }
+            ) {
+                GettingStartedScreen()
+            }
+            composable(
+                route = Screens.HomeScreen.route,
+                enterTransition = { fadeIn(animationSpec = tween(M3Motion.Duration.SHORT, easing = M3Motion.EmphasizedDecelerate)) },
+                exitTransition = { ExitTransition.None },
+                popEnterTransition = { EnterTransition.None },
+            ) {
+                // HomeScreen is rendered persistently in the parent Box behind Reader routes.
+                Spacer(modifier = Modifier.fillMaxSize())
+            }
+            composable(
+                route = Screens.MainReaderScreen.route + "/{bookId}/{bookUri}/{coverImage}/{title}/{author}",
+                enterTransition = { EnterTransition.None },
+                exitTransition = { ExitTransition.None },
+                popExitTransition = { ExitTransition.None },
+            ) {
+                MainReadScreen()
+            }
+            composable(
+                route = Screens.PdfReaderScreen.route + "/{bookId}/{bookUri}",
+                enterTransition = { EnterTransition.None },
+                exitTransition = { ExitTransition.None },
+                popExitTransition = { ExitTransition.None },
+            ) {
+                PdfReaderScreen()
+            }
         composable(
             route = Screens.AudiobookReaderScreen.route + "/{bookId}/{bookUri}",
         ) {
@@ -232,7 +265,6 @@ fun SetupNavGraph(startDestination: String) {
         ) {
             AudioOfflineManagerScreen()
         }
-            }
         }
     }
 }

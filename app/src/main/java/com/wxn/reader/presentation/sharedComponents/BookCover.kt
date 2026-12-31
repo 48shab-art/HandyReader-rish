@@ -95,7 +95,7 @@ fun BookCover(
             val request = remember(coverImage) {
                 ImageRequest.Builder(context)
                     .data(coverImage)
-                    .size(600)
+                    .size(320, 480)
                     .scale(Scale.FILL)
                     .build()
             }

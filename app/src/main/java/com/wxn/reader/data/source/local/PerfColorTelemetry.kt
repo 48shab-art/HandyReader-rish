@@ -74,6 +74,22 @@ object PerfColorTelemetry {
     private var downloadNotifFailedCount: Int = 0
     private var lastDownloadNotifEvent: String = "none"
 
+    private const val MAX_ANIM_ENTRIES = 20
+    private data class AnimationDiagnosticEntry(
+        val timestamp: String,
+        val type: String,
+        val format: String,
+        val trigger: String,
+        val coverMatched: Boolean,
+        val animMs: Long,
+        val framesDrawn: Int,
+        val droppedOver16ms: Int,
+        val maxFrameMs: Double,
+        val swipePeakProgress: Float?,
+        val outcome: String,
+    )
+    private val animationEntries = ArrayDeque<AnimationDiagnosticEntry>(MAX_ANIM_ENTRIES)
+
     private fun stamp(): String =
         SimpleDateFormat("HH:mm:ss.SSS", Locale.US).format(Date())
 
@@ -317,10 +333,12 @@ object PerfColorTelemetry {
         synchronized(lock) {
             if (wasStillLoading || !activeOpenFinished) {
                 val waitedMs = if (activeTapMs > 0L) (now - activeTapMs).coerceAtLeast(0L) else 0L
-                addEventLocked(
-                    "BOOK_ABORTED_STUCK \"$activeBookTitle\" ($activeBookFormat, from=$activeBookSource) | " +
-                        "waited=${waitedMs}ms while still loading"
-                )
+                if (waitedMs > 400L) {
+                    addEventLocked(
+                        "BOOK_ABORTED_STUCK \"$activeBookTitle\" ($activeBookFormat, from=$activeBookSource) | " +
+                            "waited=${waitedMs}ms while still loading"
+                    )
+                }
                 activeOpenFinished = true
             }
         }
@@ -438,9 +456,42 @@ object PerfColorTelemetry {
         }
     }
 
+    fun recordAnimationDiagnostic(
+        type: String,
+        format: String,
+        trigger: String,
+        coverMatched: Boolean,
+        animMs: Long,
+        framesDrawn: Int,
+        droppedOver16ms: Int,
+        maxFrameMs: Double,
+        swipePeakProgress: Float? = null,
+        outcome: String = "COMMITTED",
+    ) {
+        if (!BuildConfig.ENABLE_UI_LAB) return
+        val entry = AnimationDiagnosticEntry(
+            timestamp = stamp(),
+            type = type.uppercase(Locale.US),
+            format = format.uppercase(Locale.US).ifBlank { "UNKNOWN" },
+            trigger = trigger.uppercase(Locale.US),
+            coverMatched = coverMatched,
+            animMs = animMs.coerceAtLeast(0L),
+            framesDrawn = framesDrawn.coerceAtLeast(0),
+            droppedOver16ms = droppedOver16ms.coerceAtLeast(0),
+            maxFrameMs = maxFrameMs.coerceAtLeast(0.0),
+            swipePeakProgress = swipePeakProgress?.coerceIn(0f, 1f),
+            outcome = outcome.uppercase(Locale.US),
+        )
+        synchronized(lock) {
+            if (animationEntries.size >= MAX_ANIM_ENTRIES) animationEntries.removeFirst()
+            animationEntries.addLast(entry)
+        }
+    }
+
     fun resetSession(context: Context) {
         synchronized(lock) {
             events.clear()
+            animationEntries.clear()
             totalFrames = 0L
             slowFrames = 0L
             jankFrames = 0L
@@ -492,6 +543,36 @@ object PerfColorTelemetry {
                         totalFrames, slowFrames, slowPct, jankFrames, jankPct, frozenFrames, maxFrameMs,
                     )
                 )
+                appendLine()
+                appendLine("--- ANIMATION DIAGNOSTICS (last ${animationEntries.size}) ---")
+                if (animationEntries.isEmpty()) {
+                    appendLine("(No book open/close animations recorded yet)")
+                } else {
+                    animationEntries.forEach { a ->
+                        val peakPart = if (a.swipePeakProgress != null) {
+                            String.format(Locale.US, " | swipePeak=%.2f", a.swipePeakProgress)
+                        } else {
+                            ""
+                        }
+                        appendLine(
+                            String.format(
+                                Locale.US,
+                                "[%s] %s | %s | %s | coverMatched=%s | %dms | frames=%d dropped>16ms=%d max=%.1fms%s | %s",
+                                a.timestamp,
+                                a.type,
+                                a.format,
+                                a.trigger,
+                                a.coverMatched,
+                                a.animMs,
+                                a.framesDrawn,
+                                a.droppedOver16ms,
+                                a.maxFrameMs,
+                                peakPart,
+                                a.outcome,
+                            )
+                        )
+                    }
+                }
                 appendLine()
                 appendLine("--- AUDIO / QUOTA / DOWNLOAD DIAGNOSTICS ---")
                 appendLine("Gemini calls: total=$geminiCallCount (ok=$geminiOkCount, 429=$gemini429Count, 400=$gemini400Count, other=$geminiOtherErrCount)")

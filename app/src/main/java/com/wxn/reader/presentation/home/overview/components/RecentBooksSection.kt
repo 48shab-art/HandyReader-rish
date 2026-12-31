@@ -137,11 +137,22 @@ fun RecentBooksSection(
 private fun RecentBookCover(book: Book, onClick: () -> Unit) {
     val formatLabel = resolveBookFormatLabel(book)
     val showProgress = book.progress >= 1f
+    val coverRectRef = androidx.compose.runtime.remember { object { var rect: androidx.compose.ui.geometry.Rect? = null } }
     Column(
         modifier = Modifier
             .width(96.dp)
             .clip(RoundedCornerShape(18.dp))
-            .clickable(onClick = onClick)
+            .clickable(onClick = {
+                com.wxn.reader.navigation.BookTransitionState.prepareOpen(
+                    bookId = book.id,
+                    coverPath = book.coverImage,
+                    title = book.title,
+                    fileType = book.fileType,
+                    filePath = book.filePath,
+                    sourceRect = coverRectRef.rect,
+                )
+                onClick()
+            })
             .padding(bottom = 4.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
@@ -149,7 +160,10 @@ private fun RecentBookCover(book: Book, onClick: () -> Unit) {
             modifier = Modifier
                 .width(96.dp)
                 .height(144.dp)
-                .sharedBookCoverBounds(book.id)
+                .sharedBookCoverBounds(
+                    bookId = book.id,
+                    onBoundsUpdated = { coverRectRef.rect = it },
+                )
                 .clip(RoundedCornerShape(18.dp))
                 .background(MaterialTheme.colorScheme.surfaceVariant),
         ) {

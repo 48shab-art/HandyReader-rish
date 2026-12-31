@@ -130,13 +130,14 @@ fun BottomToolbar(
     }
     val showProgressBar by viewModel.showProgressBar.collectAsStateWithLifecycle()
     val progression by viewModel.readProgression.collectAsStateWithLifecycle()
+    val safeProgression = if (progression.isFinite()) progression.coerceIn(0.0, 1.0) else 0.0
     val translateState by viewModel.chapterTranslationState.collectAsStateWithLifecycle()
-    var sliderPosition by remember { mutableStateOf(progression) }
+    var sliderPosition by remember { mutableStateOf(safeProgression) }
     var isScrubbing by remember { mutableStateOf(false) }
 
-    OnLaunchFlow(emitter = { progression }) {
+    OnLaunchFlow(emitter = { safeProgression }) {
         if (!isScrubbing) {
-            sliderPosition = progression
+            sliderPosition = safeProgression
         }
     }
 
@@ -241,23 +242,25 @@ fun BottomToolbar(
                                 horizontalArrangement = Arrangement.SpaceBetween,
                             ) {
                                 if (showProgressBar) {
+                                    val safeSliderPos = if (sliderPosition.isFinite()) sliderPosition.coerceIn(0.0, 1.0) else 0.0
                                     Text(
-                                        text = "${(sliderPosition * 100).format(1, false)}%",
+                                        text = "${(safeSliderPos * 100.0).format(1, false)}%",
                                         style = MaterialTheme.typography.labelMedium,
                                         fontWeight = FontWeight.SemiBold,
                                         color = MaterialTheme.colorScheme.primary,
                                     )
                                     Slider(
-                                        value = sliderPosition.toFloat(),
+                                        value = safeSliderPos.toFloat(),
                                         onValueChange = { newValue ->
                                             Logger.d("BottomToolbar::onValueChange:newValue=$newValue")
                                             isScrubbing = true
-                                            sliderPosition = newValue.toDouble()
+                                            sliderPosition = if (newValue.isFinite()) newValue.toDouble().coerceIn(0.0, 1.0) else 0.0
                                         },
                                         onValueChangeFinished = {
                                             isScrubbing = false
-                                            if (!viewModel.changePageByProgress(sliderPosition)) {
-                                                sliderPosition = progression
+                                            val clampedTarget = if (sliderPosition.isFinite()) sliderPosition.coerceIn(0.0, 1.0) else 0.0
+                                            if (!viewModel.changePageByProgress(clampedTarget)) {
+                                                sliderPosition = if (progression.isFinite()) progression.coerceIn(0.0, 1.0) else 0.0
                                             }
                                         },
                                         valueRange = 0f..1f,
