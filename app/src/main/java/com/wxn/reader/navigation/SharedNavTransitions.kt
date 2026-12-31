@@ -440,6 +440,7 @@ fun BookTransitionContainer(
         ) {
             controller.isClosingHinge = true
             scope.launch {
+                PerfColorTelemetry.setActiveSurface("Anim_Close")
                 val stats = FrameStatsAccumulator()
                 val tracker = launch {
                     while (true) {
@@ -449,6 +450,7 @@ fun BookTransitionContainer(
                 val coverMatched = BookTransitionState.resolveTargetRect(effectiveBookId) != null
                 delay(260L)
                 tracker.cancel()
+                PerfColorTelemetry.setActiveSurface(PerfColorTelemetry.lastHomeSurface)
                 PerfColorTelemetry.recordAnimationDiagnostic(
                     type = "CLOSE",
                     format = resolvedFormat,
@@ -501,6 +503,7 @@ fun BookTransitionContainer(
         }
 
         scope.launch {
+            PerfColorTelemetry.setActiveSurface("Anim_Close")
             val stats = FrameStatsAccumulator()
             val flight = Animatable(0f)
             var catchTriggered = false
@@ -550,6 +553,7 @@ fun BookTransitionContainer(
                 }
             } finally {
                 tracker.cancel()
+                PerfColorTelemetry.setActiveSurface(PerfColorTelemetry.lastHomeSurface)
                 PerfColorTelemetry.recordAnimationDiagnostic(
                     type = "CLOSE",
                     format = resolvedFormat,
@@ -598,6 +602,7 @@ fun BookTransitionContainer(
                 if (!isDragging && p > 0f) {
                     isDragging = true
                     isAnimating = false
+                    PerfColorTelemetry.setActiveSurface("Anim_Close")
                     // Snap to physical bezel corner radius the exact millisecond drag starts.
                     cardCornerDp = bezelCornerDp
                 }
@@ -677,6 +682,7 @@ fun BookTransitionContainer(
                     cardCornerDp = 0f
                 } finally {
                     isAnimating = false
+                    PerfColorTelemetry.setActiveSurface(if (resolvedFormat == "PDF") "Pdf_Idle" else "Reader_Idle")
                 }
             }
             if (!committed) throw cancel
@@ -710,6 +716,7 @@ fun BookTransitionContainer(
                 cardAlpha = 1f
                 scrimAlpha = 0f
                 borderAlpha = 0f
+                PerfColorTelemetry.setActiveSurface("Anim_Open")
                 val stats = FrameStatsAccumulator()
                 val tracker = launch {
                     while (true) {
@@ -718,6 +725,7 @@ fun BookTransitionContainer(
                 }
                 delay(380L)
                 tracker.cancel()
+                PerfColorTelemetry.setActiveSurface(if (resolvedFormat == "PDF") "Pdf_Idle" else "Reader_Idle")
                 PerfColorTelemetry.recordAnimationDiagnostic(
                     type = "OPEN",
                     format = resolvedFormat,
@@ -746,6 +754,7 @@ fun BookTransitionContainer(
             borderAlpha = 1f
 
             activeMotionJob = launch {
+                PerfColorTelemetry.setActiveSurface("Anim_Open")
                 val stats = FrameStatsAccumulator()
                 val tracker = launch {
                     while (true) {
@@ -778,6 +787,7 @@ fun BookTransitionContainer(
                 } finally {
                     isAnimating = false
                     tracker.cancel()
+                    PerfColorTelemetry.setActiveSurface(if (resolvedFormat == "PDF") "Pdf_Idle" else "Reader_Idle")
                     PerfColorTelemetry.recordAnimationDiagnostic(
                         type = "OPEN",
                         format = resolvedFormat,

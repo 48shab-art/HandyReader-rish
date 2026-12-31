@@ -291,6 +291,13 @@ kotlin {
     }
 }
 
+composeCompiler {
+    if ((project.findProperty("enableComposeReports") as? String)?.equals("true", ignoreCase = true) == true) {
+        reportsDestination.set(layout.buildDirectory.dir("compose_compiler"))
+        metricsDestination.set(layout.buildDirectory.dir("compose_compiler"))
+    }
+}
+
 // ─────────────────────────────────────────────────────────────────────────────
 // 一方原生库调试符号剥离
 // ─────────────────────────────────────────────────────────────────────────────

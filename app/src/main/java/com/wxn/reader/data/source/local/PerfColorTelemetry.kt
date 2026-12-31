@@ -7,6 +7,7 @@ import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.os.Build
+import android.os.Debug
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
@@ -26,14 +27,221 @@ object PerfColorTelemetry {
     private const val MAX_EVENTS = 600
     private val events = ArrayDeque<String>(MAX_EVENTS)
 
+    private const val DEFAULT_DEADLINE_NS = 16_666_667L
+    private const val DOUBLE_JANK_MS = 33.4
+    private const val FROZEN_FRAME_MS = 700.0
+    private const val TAB_SWITCH_WINDOW_MS = 260L
+    private const val MAX_WORST_STALLS = 8
+    // Fixed-bucket latency histogram (zero per-frame allocations):
+    //   [0..99]   : 0.0..50.0ms   (0.5ms step)
+    //   [100..149]: 50.0..100.0ms (1.0ms step)
+    //   [150..179]: 100.0..250.0ms (5.0ms step)
+    //   [180..209]: 250.0..1000.0ms (25.0ms step)
+    //   [210]     : >=1000.0ms overflow
+    private const val HISTOGRAM_BUCKETS = 211
+
+    private val KNOWN_SURFACES = arrayOf(
+        "Home_Idle",
+        "Home_Scroll",
+        "Library_Idle",
+        "Library_Scroll",
+        "Mine_Idle",
+        "Mine_Scroll",
+        "Tab_Switch",
+        "Reader_Idle",
+        "Reader_Scroll",
+        "Pdf_Idle",
+        "Pdf_Scroll",
+        "Anim_Open",
+        "Anim_Close",
+    )
+
+    private class SurfaceBucket {
+        var frames: Long = 0L
+        var jank: Long = 0L
+        var doubleJank: Long = 0L
+        var maxMs: Double = 0.0
+
+        // Slow-frame (>deadline) phase sums for dominant-phase attribution
+        var slowWaitSum: Double = 0.0
+        var slowLayoutSum: Double = 0.0
+        var slowDrawSum: Double = 0.0
+        var slowSyncSum: Double = 0.0
+        var slowGpuSum: Double = 0.0
+
+        // All-frame phase sums fallback when jank == 0
+        var allWaitSum: Double = 0.0
+        var allLayoutSum: Double = 0.0
+        var allDrawSum: Double = 0.0
+        var allSyncSum: Double = 0.0
+        var allGpuSum: Double = 0.0
+
+        fun reset() {
+            frames = 0L
+            jank = 0L
+            doubleJank = 0L
+            maxMs = 0.0
+            slowWaitSum = 0.0
+            slowLayoutSum = 0.0
+            slowDrawSum = 0.0
+            slowSyncSum = 0.0
+            slowGpuSum = 0.0
+            allWaitSum = 0.0
+            allLayoutSum = 0.0
+            allDrawSum = 0.0
+            allSyncSum = 0.0
+            allGpuSum = 0.0
+        }
+
+        fun record(
+            totalMs: Double,
+            isJank: Boolean,
+            isDoubleJank: Boolean,
+            waitMs: Double,
+            layoutMs: Double,
+            drawMs: Double,
+            syncMs: Double,
+            gpuMs: Double,
+        ) {
+            frames++
+            if (isJank) jank++
+            if (isDoubleJank) doubleJank++
+            if (totalMs > maxMs) maxMs = totalMs
+            val safeGpu = if (gpuMs >= 0.0) gpuMs else 0.0
+            allWaitSum += waitMs
+            allLayoutSum += layoutMs
+            allDrawSum += drawMs
+            allSyncSum += syncMs
+            allGpuSum += safeGpu
+            if (isJank) {
+                slowWaitSum += waitMs
+                slowLayoutSum += layoutMs
+                slowDrawSum += drawMs
+                slowSyncSum += syncMs
+                slowGpuSum += safeGpu
+            }
+        }
+
+        fun dominantPhase(): String {
+            if (frames == 0L) return "NONE"
+            val w: Double
+            val l: Double
+            val d: Double
+            val s: Double
+            val g: Double
+            if (jank > 0L) {
+                w = slowWaitSum; l = slowLayoutSum; d = slowDrawSum; s = slowSyncSum; g = slowGpuSum
+            } else {
+                w = allWaitSum; l = allLayoutSum; d = allDrawSum; s = allSyncSum; g = allGpuSum
+            }
+            var bestName = "UNKNOWN_DELAY"
+            var bestVal = w
+            if (l > bestVal) { bestVal = l; bestName = "LAYOUT" }
+            if (d > bestVal) { bestVal = d; bestName = "DRAW" }
+            if (s > bestVal) { bestVal = s; bestName = "SYNC" }
+            if (g > bestVal) { bestVal = g; bestName = "GPU" }
+            return if (bestVal > 0.0) bestName else "NONE"
+        }
+    }
+
+    private class WorstStall {
+        var wallTimeMs: Long = 0L
+        var surface: String = ""
+        var totalMs: Double = 0.0
+        var waitMs: Double = 0.0
+        var inMs: Double = 0.0
+        var animMs: Double = 0.0
+        var layoutMs: Double = 0.0
+        var drawMs: Double = 0.0
+        var syncMs: Double = 0.0
+        var cmdMs: Double = 0.0
+        var gpuMs: Double = -1.0
+
+        fun set(
+            wallTimeMs: Long,
+            surface: String,
+            totalMs: Double,
+            waitMs: Double,
+            inMs: Double,
+            animMs: Double,
+            layoutMs: Double,
+            drawMs: Double,
+            syncMs: Double,
+            cmdMs: Double,
+            gpuMs: Double,
+        ) {
+            this.wallTimeMs = wallTimeMs
+            this.surface = surface
+            this.totalMs = totalMs
+            this.waitMs = waitMs
+            this.inMs = inMs
+            this.animMs = animMs
+            this.layoutMs = layoutMs
+            this.drawMs = drawMs
+            this.syncMs = syncMs
+            this.cmdMs = cmdMs
+            this.gpuMs = gpuMs
+        }
+    }
+
     private var coldStartMs: Long = 0L
 
-    // Frame smoothness (API 24+ hardware FrameMetrics)
+    // Active surface tag (read on FrameMetrics callback thread with zero allocations)
+    @Volatile
+    var activeSurface: String = "Home_Idle"
+        private set
+
+    @Volatile
+    var lastHomeSurface: String = "Home_Idle"
+        private set
+
+    private var tabSwitchUntilMs: Long = 0L
+    private var pendingTabIdleSurface: String = "Home_Idle"
+
+    // Frame smoothness (API 24+ hardware FrameMetrics, steady-state non-first-draw frames)
+    private var firstDrawFrames: Long = 0L
     private var totalFrames: Long = 0L
     private var slowFrames: Long = 0L
     private var jankFrames: Long = 0L
     private var frozenFrames: Long = 0L
     private var maxFrameMs: Double = 0.0
+    private var lastDeadlineMs: Double = DEFAULT_DEADLINE_NS / 1_000_000.0
+    private val frameHistogram = IntArray(HISTOGRAM_BUCKETS)
+
+    // Slow-frame (>deadline) pipeline phase sums
+    private var slowWaitSum: Double = 0.0
+    private var slowInSum: Double = 0.0
+    private var slowAnimSum: Double = 0.0
+    private var slowLayoutSum: Double = 0.0
+    private var slowDrawSum: Double = 0.0
+    private var slowSyncSum: Double = 0.0
+    private var slowCmdSum: Double = 0.0
+    private var slowSwapSum: Double = 0.0
+    private var slowGpuSum: Double = 0.0
+    private var slowGpuCount: Long = 0L
+
+    // Per-screen & state jank buckets (pre-populated to avoid per-frame allocations)
+    private val surfaceBuckets = LinkedHashMap<String, SurfaceBucket>(KNOWN_SURFACES.size * 2).apply {
+        for (name in KNOWN_SURFACES) {
+            put(name, SurfaceBucket())
+        }
+    }
+
+    // Top 8 worst stalls ledger (pre-allocated mutable slots, sorted descending by totalMs)
+    private val worstStalls = Array(MAX_WORST_STALLS) { WorstStall() }
+    private var worstStallsCount: Int = 0
+
+    // ART GC baseline counters (snapshotted at init & resetSession)
+    private var baseGcCount: Long = 0L
+    private var baseGcTimeMs: Long = 0L
+    private var baseBlockingGcCount: Long = 0L
+    private var baseBlockingGcTimeMs: Long = 0L
+    private var baseBytesAllocated: Long = 0L
+    private var baseBytesFreed: Long = 0L
+
+    init {
+        snapshotGcBaselineLocked()
+    }
 
     // Tab tracking
     private var pendingTabFrom: Int = -1
@@ -93,6 +301,135 @@ object PerfColorTelemetry {
     private fun stamp(): String =
         SimpleDateFormat("HH:mm:ss.SSS", Locale.US).format(Date())
 
+    private fun formatStamp(wallTimeMs: Long): String =
+        SimpleDateFormat("HH:mm:ss.SSS", Locale.US).format(Date(wallTimeMs))
+
+    private fun readRuntimeStatLong(key: String): Long =
+        runCatching { Debug.getRuntimeStat(key)?.toLongOrNull() ?: 0L }.getOrDefault(0L)
+
+    private fun snapshotGcBaselineLocked() {
+        baseGcCount = readRuntimeStatLong("art.gc.gc-count")
+        baseGcTimeMs = readRuntimeStatLong("art.gc.gc-time")
+        baseBlockingGcCount = readRuntimeStatLong("art.gc.blocking-gc-count")
+        baseBlockingGcTimeMs = readRuntimeStatLong("art.gc.blocking-gc-time")
+        baseBytesAllocated = readRuntimeStatLong("art.gc.bytes-allocated")
+        baseBytesFreed = readRuntimeStatLong("art.gc.bytes-freed")
+    }
+
+    private fun frameMsToBucket(ms: Double): Int = when {
+        ms < 50.0 -> (ms * 2.0).toInt().coerceIn(0, 99)
+        ms < 100.0 -> 100 + (ms - 50.0).toInt().coerceIn(0, 49)
+        ms < 250.0 -> 150 + ((ms - 100.0) / 5.0).toInt().coerceIn(0, 29)
+        ms < 1000.0 -> 180 + ((ms - 250.0) / 25.0).toInt().coerceIn(0, 29)
+        else -> 210
+    }
+
+    private fun bucketUpperMs(idx: Int): Double = when {
+        idx < 100 -> (idx + 1) * 0.5
+        idx < 150 -> 50.0 + (idx - 99) * 1.0
+        idx < 180 -> 100.0 + (idx - 149) * 5.0
+        idx < 210 -> 250.0 + (idx - 179) * 25.0
+        else -> maxFrameMs
+    }
+
+    private fun percentileLocked(p: Double): Double {
+        if (totalFrames <= 0L) return 0.0
+        val target = kotlin.math.ceil(totalFrames * p).toLong().coerceAtLeast(1L)
+        var cumulative = 0L
+        for (i in 0 until HISTOGRAM_BUCKETS) {
+            cumulative += frameHistogram[i]
+            if (cumulative >= target) {
+                return bucketUpperMs(i).coerceAtMost(maxFrameMs)
+            }
+        }
+        return maxFrameMs
+    }
+
+    private fun recordWorstStallLocked(
+        surface: String,
+        totalMs: Double,
+        waitMs: Double,
+        inMs: Double,
+        animMs: Double,
+        layoutMs: Double,
+        drawMs: Double,
+        syncMs: Double,
+        cmdMs: Double,
+        gpuMs: Double,
+    ) {
+        if (worstStallsCount == MAX_WORST_STALLS && totalMs <= worstStalls[MAX_WORST_STALLS - 1].totalMs) {
+            return
+        }
+        var insertPos = 0
+        while (insertPos < worstStallsCount && worstStalls[insertPos].totalMs >= totalMs) {
+            insertPos++
+        }
+        if (insertPos >= MAX_WORST_STALLS) return
+        val recycled: WorstStall
+        if (worstStallsCount < MAX_WORST_STALLS) {
+            recycled = worstStalls[worstStallsCount]
+            for (i in worstStallsCount downTo insertPos + 1) {
+                worstStalls[i] = worstStalls[i - 1]
+            }
+            worstStallsCount++
+        } else {
+            recycled = worstStalls[MAX_WORST_STALLS - 1]
+            for (i in MAX_WORST_STALLS - 1 downTo insertPos + 1) {
+                worstStalls[i] = worstStalls[i - 1]
+            }
+        }
+        recycled.set(
+            wallTimeMs = System.currentTimeMillis(),
+            surface = surface,
+            totalMs = totalMs,
+            waitMs = waitMs,
+            inMs = inMs,
+            animMs = animMs,
+            layoutMs = layoutMs,
+            drawMs = drawMs,
+            syncMs = syncMs,
+            cmdMs = cmdMs,
+            gpuMs = gpuMs,
+        )
+        worstStalls[insertPos] = recycled
+    }
+
+    private fun tabIdleSurface(idx: Int): String = when (idx) {
+        0 -> "Home_Idle"
+        1 -> "Library_Idle"
+        2 -> "Mine_Idle"
+        else -> "Home_Idle"
+    }
+
+    fun setActiveSurface(name: String) {
+        if (!BuildConfig.ENABLE_UI_LAB || name.isBlank()) return
+        when {
+            name.startsWith("Home_") -> lastHomeSurface = "Home_Idle"
+            name.startsWith("Library_") -> lastHomeSurface = "Library_Idle"
+            name.startsWith("Mine_") -> lastHomeSurface = "Mine_Idle"
+        }
+        if (name != "Tab_Switch" && tabSwitchUntilMs != 0L) {
+            synchronized(lock) {
+                tabSwitchUntilMs = 0L
+            }
+        }
+        activeSurface = name
+    }
+
+    private fun resolveActiveSurfaceLocked(nowElapsedMs: Long): String {
+        val until = tabSwitchUntilMs
+        if (until > 0L) {
+            if (nowElapsedMs <= until) {
+                return "Tab_Switch"
+            }
+            tabSwitchUntilMs = 0L
+            if (activeSurface == "Tab_Switch") {
+                activeSurface = pendingTabIdleSurface
+            }
+        }
+        return activeSurface
+    }
+
     private fun tabName(idx: Int): String = when (idx) {
         0 -> "Home"
         1 -> "Library"
@@ -120,11 +457,17 @@ object PerfColorTelemetry {
 
     fun recordTabTap(fromTab: Int, toTab: Int) {
         if (!BuildConfig.ENABLE_UI_LAB || fromTab == toTab) return
+        val now = SystemClock.elapsedRealtime()
+        val destIdle = tabIdleSurface(toTab)
         synchronized(lock) {
             pendingTabFrom = fromTab
             pendingTabTo = toTab
-            pendingTabTapMs = SystemClock.elapsedRealtime()
+            pendingTabTapMs = now
+            pendingTabIdleSurface = destIdle
+            tabSwitchUntilMs = now + TAB_SWITCH_WINDOW_MS
         }
+        lastHomeSurface = destIdle
+        activeSurface = "Tab_Switch"
     }
 
     fun recordTabSettled(tabIndex: Int, frameMs: Long) {
@@ -380,13 +723,94 @@ object PerfColorTelemetry {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.N) return {}
         val window = activity.window ?: return {}
         val listener = Window.OnFrameMetricsAvailableListener { _, metrics, _ ->
-            val totalMs = metrics.getMetric(FrameMetrics.TOTAL_DURATION) / 1_000_000.0
+            val isFirstDraw = metrics.getMetric(FrameMetrics.FIRST_DRAW_FRAME) == 1L
+            if (isFirstDraw) {
+                synchronized(lock) {
+                    firstDrawFrames++
+                }
+                return@OnFrameMetricsAvailableListener
+            }
+            val totalNs = metrics.getMetric(FrameMetrics.TOTAL_DURATION)
+            if (totalNs <= 0L) return@OnFrameMetricsAvailableListener
+
+            val deadlineNs = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                val raw = metrics.getMetric(FrameMetrics.DEADLINE)
+                if (raw > 0L) raw else DEFAULT_DEADLINE_NS
+            } else {
+                DEFAULT_DEADLINE_NS
+            }
+
+            val totalMs = totalNs / 1_000_000.0
+            val deadlineMs = deadlineNs / 1_000_000.0
+            val waitMs = metrics.getMetric(FrameMetrics.UNKNOWN_DELAY_DURATION).coerceAtLeast(0L) / 1_000_000.0
+            val inMs = metrics.getMetric(FrameMetrics.INPUT_HANDLING_DURATION).coerceAtLeast(0L) / 1_000_000.0
+            val animMs = metrics.getMetric(FrameMetrics.ANIMATION_DURATION).coerceAtLeast(0L) / 1_000_000.0
+            val layoutMs = metrics.getMetric(FrameMetrics.LAYOUT_MEASURE_DURATION).coerceAtLeast(0L) / 1_000_000.0
+            val drawMs = metrics.getMetric(FrameMetrics.DRAW_DURATION).coerceAtLeast(0L) / 1_000_000.0
+            val syncMs = metrics.getMetric(FrameMetrics.SYNC_DURATION).coerceAtLeast(0L) / 1_000_000.0
+            val cmdMs = metrics.getMetric(FrameMetrics.COMMAND_ISSUE_DURATION).coerceAtLeast(0L) / 1_000_000.0
+            val swapMs = metrics.getMetric(FrameMetrics.SWAP_BUFFERS_DURATION).coerceAtLeast(0L) / 1_000_000.0
+            val gpuMs = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                val g = metrics.getMetric(FrameMetrics.GPU_DURATION)
+                if (g >= 0L) g / 1_000_000.0 else -1.0
+            } else {
+                -1.0
+            }
+
+            val isJank = totalNs > deadlineNs
+            val isDoubleJank = totalMs > DOUBLE_JANK_MS
+            val isFrozen = totalMs > FROZEN_FRAME_MS
+            val nowElapsed = SystemClock.elapsedRealtime()
+            val bucketIdx = frameMsToBucket(totalMs)
+
             synchronized(lock) {
                 totalFrames++
-                if (totalMs > 16.7) slowFrames++
-                if (totalMs > 33.4) jankFrames++
-                if (totalMs > 700.0) frozenFrames++
+                lastDeadlineMs = deadlineMs
+                frameHistogram[bucketIdx]++
+                if (isJank) {
+                    slowFrames++
+                    slowWaitSum += waitMs
+                    slowInSum += inMs
+                    slowAnimSum += animMs
+                    slowLayoutSum += layoutMs
+                    slowDrawSum += drawMs
+                    slowSyncSum += syncMs
+                    slowCmdSum += cmdMs
+                    slowSwapSum += swapMs
+                    if (gpuMs >= 0.0) {
+                        slowGpuSum += gpuMs
+                        slowGpuCount++
+                    }
+                }
+                if (isDoubleJank) jankFrames++
+                if (isFrozen) frozenFrames++
                 if (totalMs > maxFrameMs) maxFrameMs = totalMs
+
+                val surface = resolveActiveSurfaceLocked(nowElapsed)
+                val bucket = surfaceBuckets[surface] ?: surfaceBuckets["Home_Idle"]
+                bucket?.record(
+                    totalMs = totalMs,
+                    isJank = isJank,
+                    isDoubleJank = isDoubleJank,
+                    waitMs = waitMs,
+                    layoutMs = layoutMs,
+                    drawMs = drawMs,
+                    syncMs = syncMs,
+                    gpuMs = gpuMs,
+                )
+
+                recordWorstStallLocked(
+                    surface = surface,
+                    totalMs = totalMs,
+                    waitMs = waitMs,
+                    inMs = inMs,
+                    animMs = animMs,
+                    layoutMs = layoutMs,
+                    drawMs = drawMs,
+                    syncMs = syncMs,
+                    cmdMs = cmdMs,
+                    gpuMs = gpuMs,
+                )
             }
         }
         return try {
@@ -492,11 +916,28 @@ object PerfColorTelemetry {
         synchronized(lock) {
             events.clear()
             animationEntries.clear()
+            firstDrawFrames = 0L
             totalFrames = 0L
             slowFrames = 0L
             jankFrames = 0L
             frozenFrames = 0L
             maxFrameMs = 0.0
+            lastDeadlineMs = DEFAULT_DEADLINE_NS / 1_000_000.0
+            frameHistogram.fill(0)
+            slowWaitSum = 0.0
+            slowInSum = 0.0
+            slowAnimSum = 0.0
+            slowLayoutSum = 0.0
+            slowDrawSum = 0.0
+            slowSyncSum = 0.0
+            slowCmdSum = 0.0
+            slowSwapSum = 0.0
+            slowGpuSum = 0.0
+            slowGpuCount = 0L
+            surfaceBuckets.values.forEach { it.reset() }
+            worstStallsCount = 0
+            tabSwitchUntilMs = 0L
+            snapshotGcBaselineLocked()
             geminiCallCount = 0
             geminiOkCount = 0
             gemini429Count = 0
@@ -522,6 +963,17 @@ object PerfColorTelemetry {
         val buildKind = if (BuildConfig.DEBUG) "DEBUG" else "R8_RELTEST"
         val lab = UiLabPreferences.state.value
 
+        val rt = Runtime.getRuntime()
+        val javaUsedMb = (rt.totalMemory() - rt.freeMemory()) / (1024.0 * 1024.0)
+        val javaMaxMb = rt.maxMemory() / (1024.0 * 1024.0)
+        val nativeUsedMb = runCatching { Debug.getNativeHeapAllocatedSize() / (1024.0 * 1024.0) }.getOrDefault(0.0)
+        val curGcCount = readRuntimeStatLong("art.gc.gc-count")
+        val curGcTimeMs = readRuntimeStatLong("art.gc.gc-time")
+        val curBlockingGcCount = readRuntimeStatLong("art.gc.blocking-gc-count")
+        val curBlockingGcTimeMs = readRuntimeStatLong("art.gc.blocking-gc-time")
+        val curBytesAllocated = readRuntimeStatLong("art.gc.bytes-allocated")
+        val curBytesFreed = readRuntimeStatLong("art.gc.bytes-freed")
+
         return synchronized(lock) {
             val slowPct = if (totalFrames > 0L) (slowFrames * 100.0 / totalFrames) else 0.0
             val jankPct = if (totalFrames > 0L) (jankFrames * 100.0 / totalFrames) else 0.0
@@ -530,6 +982,17 @@ object PerfColorTelemetry {
             } else {
                 twoVoiceCounts.entries.joinToString(", ") { "${it.key}=${it.value}" }
             }
+            val p50 = percentileLocked(0.50)
+            val p90 = percentileLocked(0.90)
+            val p95 = percentileLocked(0.95)
+            val p99 = percentileLocked(0.99)
+            val dGcCount = (curGcCount - baseGcCount).coerceAtLeast(0L)
+            val dGcTimeMs = (curGcTimeMs - baseGcTimeMs).coerceAtLeast(0L)
+            val dBlockingGcCount = (curBlockingGcCount - baseBlockingGcCount).coerceAtLeast(0L)
+            val dBlockingGcTimeMs = (curBlockingGcTimeMs - baseBlockingGcTimeMs).coerceAtLeast(0L)
+            val dAllocMb = (curBytesAllocated - baseBytesAllocated).coerceAtLeast(0L) / (1024.0 * 1024.0)
+            val dFreedMb = (curBytesFreed - baseBytesFreed).coerceAtLeast(0L) / (1024.0 * 1024.0)
+
             buildString {
                 appendLine("=== HANDYREADER STAGE-1.5 SPEED & COLOR LOG ===")
                 appendLine("Build: $buildKind | Tag=${BuildConfig.PASS_LABEL} | Ver=${BuildConfig.VERSION_NAME} | Pkg=${BuildConfig.APPLICATION_ID}")
@@ -539,8 +1002,107 @@ object PerfColorTelemetry {
                 appendLine(
                     String.format(
                         Locale.US,
-                        "Frames: total=%d | >16.7ms=%d (%.1f%%) | >33.4ms=%d (%.1f%%) | frozen>700ms=%d | max=%.1fms",
-                        totalFrames, slowFrames, slowPct, jankFrames, jankPct, frozenFrames, maxFrameMs,
+                        "Frames: total=%d (firstDraw=%d excl) | deadline=%.1fms | jank>deadline=%d (%.1f%%) | >33.4ms=%d (%.1f%%) | frozen>700ms=%d | max=%.1fms",
+                        totalFrames, firstDrawFrames, lastDeadlineMs, slowFrames, slowPct, jankFrames, jankPct, frozenFrames, maxFrameMs,
+                    )
+                )
+                appendLine()
+                appendLine("--- FRAME PERCENTILES & PHASE AVERAGES (SLOW FRAMES) ---")
+                appendLine(
+                    String.format(
+                        Locale.US,
+                        "Percentiles: p50=%.1fms | p90=%.1fms | p95=%.1fms | p99=%.1fms | max=%.1fms",
+                        p50, p90, p95, p99, maxFrameMs,
+                    )
+                )
+                if (slowFrames > 0L) {
+                    val n = slowFrames.toDouble()
+                    val gpuAvgStr = if (slowGpuCount > 0L) {
+                        String.format(Locale.US, "%.1fms", slowGpuSum / slowGpuCount)
+                    } else {
+                        "n/a"
+                    }
+                    appendLine(
+                        String.format(
+                            Locale.US,
+                            "Slow avg (n=%d): wait=%.1fms | in=%.1fms | anim=%.1fms | layout=%.1fms | draw=%.1fms | sync=%.1fms | cmd=%.1fms | swap=%.1fms | gpu=%s",
+                            slowFrames,
+                            slowWaitSum / n,
+                            slowInSum / n,
+                            slowAnimSum / n,
+                            slowLayoutSum / n,
+                            slowDrawSum / n,
+                            slowSyncSum / n,
+                            slowCmdSum / n,
+                            slowSwapSum / n,
+                            gpuAvgStr,
+                        )
+                    )
+                } else {
+                    appendLine("Slow avg: (no frames exceeded deadline)")
+                }
+                appendLine()
+                appendLine("--- PER-SCREEN JANK BUCKETS ---")
+                var anyBucket = false
+                for ((name, b) in surfaceBuckets) {
+                    if (b.frames == 0L) continue
+                    anyBucket = true
+                    val bJankPct = b.jank * 100.0 / b.frames
+                    appendLine(
+                        String.format(
+                            Locale.US,
+                            "%-15s frames=%d | jank=%d (%.1f%%) | >33.4=%d | max=%.1fms | dom=%s",
+                            name, b.frames, b.jank, bJankPct, b.doubleJank, b.maxMs, b.dominantPhase(),
+                        )
+                    )
+                }
+                if (!anyBucket) appendLine("(No steady-state frames recorded yet)")
+                appendLine()
+                appendLine("--- TOP 8 WORST STALLS ---")
+                if (worstStallsCount == 0) {
+                    appendLine("(No steady-state frames recorded yet)")
+                } else {
+                    for (i in 0 until worstStallsCount) {
+                        val s = worstStalls[i]
+                        val gpuStr = if (s.gpuMs >= 0.0) {
+                            String.format(Locale.US, "%.1f", s.gpuMs)
+                        } else {
+                            "n/a"
+                        }
+                        appendLine(
+                            String.format(
+                                Locale.US,
+                                "#%d [%s] %-14s total=%.1fms (wait=%.1f in=%.1f anim=%.1f layout=%.1f draw=%.1f sync=%.1f cmd=%.1f gpu=%s)",
+                                i + 1,
+                                formatStamp(s.wallTimeMs),
+                                s.surface,
+                                s.totalMs,
+                                s.waitMs,
+                                s.inMs,
+                                s.animMs,
+                                s.layoutMs,
+                                s.drawMs,
+                                s.syncMs,
+                                s.cmdMs,
+                                gpuStr,
+                            )
+                        )
+                    }
+                }
+                appendLine()
+                appendLine("--- MEMORY & ART GC SNAPSHOT ---")
+                appendLine(
+                    String.format(
+                        Locale.US,
+                        "Heap: Java=%.1fMB/%.1fMB | Native=%.1fMB",
+                        javaUsedMb, javaMaxMb, nativeUsedMb,
+                    )
+                )
+                appendLine(
+                    String.format(
+                        Locale.US,
+                        "ART GC delta: gcCount=%d (%dms) | blockingGc=%d (%dms) | alloc=%.1fMB | freed=%.1fMB",
+                        dGcCount, dGcTimeMs, dBlockingGcCount, dBlockingGcTimeMs, dAllocMb, dFreedMb,
                     )
                 )
                 appendLine()

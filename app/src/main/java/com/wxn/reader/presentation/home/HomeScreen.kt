@@ -604,6 +604,26 @@ fun HomeScreen(
         val libraryGridState = androidx.compose.foundation.lazy.grid.rememberLazyGridState()
         val libraryListState = rememberLazyListState()
         val mineListState = rememberLazyListState()
+        LaunchedEffect(isActiveRoute, selectedTabRow, homeListState, libraryGridState, libraryListState, mineListState, pagerState) {
+            if (!isActiveRoute || selectedTabRow !in 0..2) return@LaunchedEffect
+            androidx.compose.runtime.snapshotFlow {
+                when (selectedTabRow) {
+                    0 -> homeListState.isScrollInProgress
+                    1 -> libraryGridState.isScrollInProgress || libraryListState.isScrollInProgress || pagerState.isScrollInProgress
+                    else -> mineListState.isScrollInProgress
+                }
+            }.collect { scrolling ->
+                val cur = com.wxn.reader.data.source.local.PerfColorTelemetry.activeSurface
+                if (!scrolling && (cur == "Tab_Switch" || cur == "Anim_Open" || cur == "Anim_Close")) return@collect
+                com.wxn.reader.data.source.local.PerfColorTelemetry.setActiveSurface(
+                    when (selectedTabRow) {
+                        0 -> if (scrolling) "Home_Scroll" else "Home_Idle"
+                        1 -> if (scrolling) "Library_Scroll" else "Library_Idle"
+                        else -> if (scrolling) "Mine_Scroll" else "Mine_Idle"
+                    }
+                )
+            }
+        }
         val homeCollapseRangePx = with(density) { 52.dp.toPx() }
         val homeCompactTitleAlpha by remember(homeListState, homeCollapseRangePx) {
             derivedStateOf {

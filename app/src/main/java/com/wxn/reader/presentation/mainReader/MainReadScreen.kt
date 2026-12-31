@@ -64,6 +64,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.RectangleShape
+import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
@@ -288,6 +289,43 @@ fun MainReadScreen(viewModel: MainReadViewModel = hiltViewModel()) {
 
     val transitionController = rememberBookTransitionController()
 
+    val readerScrollActive = remember { kotlinx.coroutines.flow.MutableStateFlow(false) }
+    val readerScrollObserver = remember {
+        var lastScrollMs = 0L
+        object : androidx.compose.ui.input.nestedscroll.NestedScrollConnection {
+            override fun onPostScroll(
+                consumed: androidx.compose.ui.geometry.Offset,
+                available: androidx.compose.ui.geometry.Offset,
+                source: androidx.compose.ui.input.nestedscroll.NestedScrollSource,
+            ): androidx.compose.ui.geometry.Offset {
+                if (consumed.y != 0f || consumed.x != 0f) {
+                    lastScrollMs = android.os.SystemClock.elapsedRealtime()
+                    if (!readerScrollActive.value) readerScrollActive.value = true
+                }
+                return androidx.compose.ui.geometry.Offset.Zero
+            }
+        } to { lastScrollMs }
+    }
+    LaunchedEffect(readerScrollActive) {
+        com.wxn.reader.data.source.local.PerfColorTelemetry.setActiveSurface("Reader_Idle")
+        readerScrollActive.collect { scrolling ->
+            if (scrolling) {
+                com.wxn.reader.data.source.local.PerfColorTelemetry.setActiveSurface("Reader_Scroll")
+                while (readerScrollActive.value) {
+                    delay(200L)
+                    if (android.os.SystemClock.elapsedRealtime() - readerScrollObserver.second() >= 200L) {
+                        readerScrollActive.value = false
+                        val cur = com.wxn.reader.data.source.local.PerfColorTelemetry.activeSurface
+                        if (cur != "Anim_Open" && cur != "Anim_Close") {
+                            com.wxn.reader.data.source.local.PerfColorTelemetry.setActiveSurface("Reader_Idle")
+                        }
+                        break
+                    }
+                }
+            }
+        }
+    }
+
     BookTransitionContainer(
         bookId = currentBookId ?: BookTransitionState.activeBookId,
         format = readerFormat,
@@ -305,7 +343,8 @@ fun MainReadScreen(viewModel: MainReadViewModel = hiltViewModel()) {
         Box(
             modifier = Modifier
                 .fillMaxSize()
-                .background(activePageBgColor),
+                .background(activePageBgColor)
+                .nestedScroll(readerScrollObserver.first),
             contentAlignment = Alignment.Center,
         ) {
 

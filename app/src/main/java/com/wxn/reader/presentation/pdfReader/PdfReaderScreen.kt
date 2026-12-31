@@ -478,6 +478,15 @@ fun PdfReaderScreen(
 
     val horizontalPagerState = rememberPagerState(initialPage = initialPage) { pageCount.coerceAtLeast(1) }
     val verticalListState = rememberLazyListState(initialFirstVisibleItemIndex = initialPage)
+    LaunchedEffect(verticalListState, horizontalPagerState) {
+        snapshotFlow { verticalListState.isScrollInProgress || horizontalPagerState.isScrollInProgress }
+            .collect { scrolling ->
+                val cur = com.wxn.reader.data.source.local.PerfColorTelemetry.activeSurface
+                if (scrolling || (cur != "Anim_Open" && cur != "Anim_Close")) {
+                    com.wxn.reader.data.source.local.PerfColorTelemetry.setActiveSurface(if (scrolling) "Pdf_Scroll" else "Pdf_Idle")
+                }
+            }
+    }
 
     // Sync jump requests from drawer, scrubber, or volume keys to the active original PDF list/pager
     LaunchedEffect(currentPage, scrollMode, isReadingTextMode) {
