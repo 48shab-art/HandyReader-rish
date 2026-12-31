@@ -137,7 +137,6 @@ import com.wxn.bookread.provider.TextSelectionHandler
 import com.wxn.bookread.ui.ListDotRenderer
 import com.wxn.bookread.ui.RenderResources
 import com.wxn.bookread.ui.TextPageFactory
-import com.wxn.reader.presentation.mainReader.models.ScrollSnapshot
 import com.wxn.reader.presentation.mainReader.autoread.AutoReadScrollAdapter
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.FlowPreview
@@ -600,12 +599,15 @@ fun ContinuousScrollContent(
         var lastOffset = lazyListState.firstVisibleItemScrollOffset
         var accumDeltaPx = 0f
         snapshotFlow {
-            Triple(
-                lazyListState.isScrollInProgress,
-                lazyListState.firstVisibleItemIndex,
-                lazyListState.firstVisibleItemScrollOffset,
-            )
-        }.collect { (inProgress, index, offset) ->
+            // Pack (inProgress bit 63 | index bits 32..62 | offset bits 0..31) — zero per-scroll alloc.
+            val inProgressBit = if (lazyListState.isScrollInProgress) Long.MIN_VALUE else 0L
+            inProgressBit or
+                ((lazyListState.firstVisibleItemIndex.toLong() and 0x7FFFFFFFL) shl 32) or
+                (lazyListState.firstVisibleItemScrollOffset.toLong() and 0xFFFFFFFFL)
+        }.collect { packed ->
+            val inProgress = packed < 0L
+            val index = ((packed ushr 32) and 0x7FFFFFFFL).toInt()
+            val offset = (packed and 0xFFFFFFFFL).toInt()
             if (!inProgress || isProgrammaticAutoScroll) {
                 lastIndex = index
                 lastOffset = offset
@@ -669,7 +671,20 @@ fun ContinuousScrollContent(
         )
     }
 
-    var firstRealTextLaidOut by remember(book?.id) { mutableStateOf(false) }
+    val readerUiState by viewModel.uiState.collectAsStateWithLifecycle()
+    val navigationLoading by viewModel.navigationLoading.collectAsStateWithLifecycle()
+    val continuousScrollLoading by viewModel.continuousScrollLoading.collectAsStateWithLifecycle()
+    val targetChapterIndex = pageProvider.pageController.durChapterIndex
+    val hasActiveBookPagesForTarget by remember(book?.id, targetChapterIndex, mergedPages) {
+        derivedStateOf {
+            val activeBookId = book?.id ?: return@derivedStateOf false
+            activeBookId > 0L &&
+                pageProvider.pageController.book?.id == activeBookId &&
+                mergedPages.isNotEmpty() &&
+                mergedPages.any { it.chapterIndex == targetChapterIndex }
+        }
+    }
+    var firstRealTextLaidOut by remember(book?.id, targetChapterIndex) { mutableStateOf(false) }
 
     LaunchedEffect(initialPositionResolved) {
         if (initialPositionResolved) {
@@ -677,12 +692,35 @@ fun ContinuousScrollContent(
         }
     }
 
-    LaunchedEffect(book?.id, initialPositionResolved, firstRealTextLaidOut, mergedPages.isNotEmpty()) {
-        val activeBook = book
-        if (activeBook != null && initialPositionResolved && firstRealTextLaidOut && mergedPages.isNotEmpty()) {
-            // First frame finishes the draw pass after layout; second frame confirms presentation.
+    val isLoadingOverlayClear = readerUiState is com.wxn.reader.presentation.bookReader.BookReaderUiState.LOAD_SUCCESS &&
+        !navigationLoading.isLoading &&
+        !continuousScrollLoading &&
+        !com.wxn.reader.data.source.local.PerfColorTelemetry.isReaderLoadingOverlayActive
+
+    LaunchedEffect(
+        book?.id,
+        targetChapterIndex,
+        hasActiveBookPagesForTarget,
+        initialPositionResolved,
+        firstRealTextLaidOut,
+        isLoadingOverlayClear,
+    ) {
+        val activeBook = book ?: return@LaunchedEffect
+        if (hasActiveBookPagesForTarget &&
+            initialPositionResolved &&
+            firstRealTextLaidOut &&
+            isLoadingOverlayClear
+        ) {
+            // Confirm 2 full frames AFTER all three honesty gates pass so HUD & Speed Log match what user sees.
             androidx.compose.runtime.withFrameNanos { }
             androidx.compose.runtime.withFrameNanos { }
+            val stillClear = viewModel.uiState.value is com.wxn.reader.presentation.bookReader.BookReaderUiState.LOAD_SUCCESS &&
+                !viewModel.navigationLoading.value.isLoading &&
+                !viewModel.continuousScrollLoading.value &&
+                !com.wxn.reader.data.source.local.PerfColorTelemetry.isReaderLoadingOverlayActive &&
+                pageProvider.pageController.book?.id == activeBook.id &&
+                pageProvider.mergedPages.value.any { it.chapterIndex == targetChapterIndex }
+            if (!stillClear) return@LaunchedEffect
             val chIdx = pageProvider.pageController.durChapterIndex
             com.wxn.reader.data.source.local.PerfColorTelemetry.markBookFirstVisiblePaint(
                 bookId = activeBook.id,
@@ -704,13 +742,13 @@ fun ContinuousScrollContent(
         var lastOffset = lazyListState.firstVisibleItemScrollOffset
 
         snapshotFlow {
-            Triple(
-                lazyListState.firstVisibleItemIndex,
-                lazyListState.firstVisibleItemScrollOffset,
-                System.currentTimeMillis()
-            )
+            // Pack (index bits 32..63 | offset bits 0..31) — zero per-scroll alloc.
+            (lazyListState.firstVisibleItemIndex.toLong() shl 32) or
+                (lazyListState.firstVisibleItemScrollOffset.toLong() and 0xFFFFFFFFL)
         }.debounce(100)  // 避免滚动过程中频繁取消
-            .collect { (index, offset, _) ->
+            .collect { packed ->
+                val index = (packed ushr 32).toInt()
+                val offset = (packed and 0xFFFFFFFFL).toInt()
                 if ((index != lastIndex || abs(offset - lastOffset) > 50)
                     && !pageProvider.isSelectionGestureActive
                 ) {
@@ -897,33 +935,38 @@ fun ContinuousScrollContent(
     // 统一滚动状态监听：合并章节检测、阈值预加载、兜底预加载为单一数据流
     LaunchedEffect(lazyListState) {
         snapshotFlow {
-            ScrollSnapshot(
-                firstVisibleIndex = lazyListState.firstVisibleItemIndex,
-                canScrollForward = lazyListState.canScrollForward,
-                canScrollBackward = lazyListState.canScrollBackward,
-                pageCount = mergedPages.size,  // dirty flag: mergedPages 变化时重新触发评估
-                positionResolved = initialPositionResolved  // F3 dirty flag: 定位置位即重发射，写回无迟滞恢复
-            )
+            // Pack (firstVisibleIndex: 28 bits | pageCount: 28 bits | canFwd | canBwd | posResolved) — zero alloc.
+            val firstIdx = lazyListState.firstVisibleItemIndex.coerceIn(0, 0x0FFFFFFF).toLong()
+            val count = mergedPages.size.coerceIn(0, 0x0FFFFFFF).toLong()
+            val fwdBit = if (lazyListState.canScrollForward) (1L shl 56) else 0L
+            val bwdBit = if (lazyListState.canScrollBackward) (1L shl 57) else 0L
+            val resolvedBit = if (initialPositionResolved) (1L shl 58) else 0L
+            firstIdx or (count shl 28) or fwdBit or bwdBit or resolvedBit
         }
             .debounce(100)
-            .collect { snapshot ->
+            .collect { packed ->
                 if (mergedPages.isEmpty()) return@collect
 
-                val currentPageItem = mergedPages.getOrNull(snapshot.firstVisibleIndex)
+                val firstVisibleIndex = (packed and 0x0FFFFFFFL).toInt()
+                val canScrollForward = (packed and (1L shl 56)) != 0L
+                val canScrollBackward = (packed and (1L shl 57)) != 0L
+                val positionResolved = (packed and (1L shl 58)) != 0L
+
+                val currentPageItem = mergedPages.getOrNull(firstVisibleIndex)
                 val newChapterIndex = currentPageItem?.chapterIndex ?: -1
                 val newPageIndex = currentPageItem?.pageIndex ?: -1
-                pageProvider.currentScrollGlobalIndex = snapshot.firstVisibleIndex
-                Logger.d("ContinuousScrollContent: firstVisibleIndex=${snapshot.firstVisibleIndex}, chapter=$newChapterIndex, page=$newPageIndex")
+                pageProvider.currentScrollGlobalIndex = firstVisibleIndex
+                Logger.d("ContinuousScrollContent: firstVisibleIndex=$firstVisibleIndex, chapter=$newChapterIndex, page=$newPageIndex")
 
                 // F3 R2 写回门控：初始定位未完成期间，列表可见位置不代表真实阅读位置——
                 // 禁止覆写 durChapterIndex/durPageIndex（既保护定位目标，又阻断错误 saveRead），
-                // 仅保留预加载评估；定位置位经 ScrollSnapshot.positionResolved 触发重发射后恢复正常逻辑。
+                // 仅保留预加载评估；定位置位经 positionResolved 位触发重发射后恢复正常逻辑。
                 // currentScrollGlobalIndex（上方）保持门控外：它服务 pendingJump 捕获比对，无阅读位置语义
-                if (!snapshot.positionResolved) {
+                if (!positionResolved) {
                     pageProvider.evaluatePreload(
-                        firstVisibleIndex = snapshot.firstVisibleIndex,
-                        canScrollForward = snapshot.canScrollForward,
-                        canScrollBackward = snapshot.canScrollBackward
+                        firstVisibleIndex = firstVisibleIndex,
+                        canScrollForward = canScrollForward,
+                        canScrollBackward = canScrollBackward
                     )
                     return@collect
                 }
@@ -975,9 +1018,9 @@ fun ContinuousScrollContent(
                 }
                 // 预加载评估：不论章节是否变化都执行
                 pageProvider.evaluatePreload(
-                    firstVisibleIndex = snapshot.firstVisibleIndex,
-                    canScrollForward = snapshot.canScrollForward,
-                    canScrollBackward = snapshot.canScrollBackward
+                    firstVisibleIndex = firstVisibleIndex,
+                    canScrollForward = canScrollForward,
+                    canScrollBackward = canScrollBackward
                 )
             }
     }
@@ -1036,7 +1079,10 @@ fun ContinuousScrollContent(
                     pageProvider = pageProvider,
                     context = context,
                     globalPageIndex = index,
-                    onTextContentLaidOut = if (!firstRealTextLaidOut) {
+                    onTextContentLaidOut = if (!firstRealTextLaidOut &&
+                        hasActiveBookPagesForTarget &&
+                        mergedPageItem.chapterIndex == targetChapterIndex
+                    ) {
                         { firstRealTextLaidOut = true }
                     } else {
                         null
@@ -1581,12 +1627,14 @@ internal fun ChapterTranslatedOverlay(
         var lastOffset = listState.firstVisibleItemScrollOffset
         var accumDeltaPx = 0f
         snapshotFlow {
-            Triple(
-                listState.isScrollInProgress,
-                listState.firstVisibleItemIndex,
-                listState.firstVisibleItemScrollOffset,
-            )
-        }.collect { (inProgress, index, offset) ->
+            val inProgressBit = if (listState.isScrollInProgress) Long.MIN_VALUE else 0L
+            inProgressBit or
+                ((listState.firstVisibleItemIndex.toLong() and 0x7FFFFFFFL) shl 32) or
+                (listState.firstVisibleItemScrollOffset.toLong() and 0xFFFFFFFFL)
+        }.collect { packed ->
+            val inProgress = packed < 0L
+            val index = ((packed ushr 32) and 0x7FFFFFFFL).toInt()
+            val offset = (packed and 0xFFFFFFFFL).toInt()
             if (!inProgress || isProgrammaticScroll) {
                 lastIndex = index
                 lastOffset = offset
@@ -2532,11 +2580,14 @@ fun TextPageCanvas(
 
         // Layer 2: 文本内容（中层）
         // 不依赖 revision，选区变化时不重绘（避免昂贵的 drawTextChars）
+        val hasRealBodyText = remember(textPage) {
+            textPage.textLines.any { !it.isImage && !it.isLine && it.text.isNotBlank() }
+        }
         Box(
             modifier = Modifier
                 .fillMaxSize()
                 .then(
-                    if (onTextContentLaidOut != null && textPage.textLines.isNotEmpty()) {
+                    if (onTextContentLaidOut != null && hasRealBodyText) {
                         Modifier.onGloballyPositioned { coords ->
                             if (coords.isAttached && coords.size.width > 0 && coords.size.height > 0) {
                                 onTextContentLaidOut()
@@ -2569,6 +2620,8 @@ fun TextPageCanvas(
                 })
     }
 }
+
+private val scratchDrawImageRect = RectF()
 
 private fun drawSelectionBackgrounds(
     canvas: Canvas,
@@ -2625,7 +2678,9 @@ private fun drawPageContent(
     var cachedInlineStyles: List<InlineStyle>? = null
 
     canvas.withClip(clipLeft, clipTop, clipRight, clipBottom) {
-        textPage.textLines.forEachIndexed { index, textLine ->
+        val textLines = textPage.textLines
+        for (index in 0 until textLines.size) {
+            val textLine = textLines[index]
             val paragraphIndex = textLine.paragraphIndex
             if (lastParagraphIndex != paragraphIndex) {
                 lastParagraphIndex = paragraphIndex
@@ -2633,15 +2688,19 @@ private fun drawPageContent(
                 cachedInlineStyles = (pageFactory?.getReaderText(chapterIndex, paragraphIndex)
                     as? ReaderText.Text)?.inlineStyles
             }
-            val (tags, cssInfo) = pageFactory?.getPagesAnnotation(
+            val annotResult = pageFactory?.getPagesAnnotation(
                 chapterIndex,
                 paragraphIndex,
                 textLine.charStartOffset,
                 textLine.charEndOffset
-            ) ?: (emptyList<TextTag>() to null)
+            )
+            val tags: List<TextTag> = annotResult?.first ?: emptyList()
+            val cssInfo: TextCssInfo? = annotResult?.second
 
             if (textLine.isImage) {
-                textLine.textChars.forEach { ch ->
+                val chars = textLine.textChars
+                for (ci in 0 until chars.size) {
+                    val ch = chars[ci]
                     canvas.drawRect(
                         ch.start,
                         textLine.lineTop,
@@ -2649,15 +2708,15 @@ private fun drawPageContent(
                         textLine.lineBottom,
                         RenderResources.imagePlaceholderPaint
                     )
-                    val rectF = RectF(ch.start, textLine.lineTop, ch.end, textLine.lineBottom)
+                    scratchDrawImageRect.set(ch.start, textLine.lineTop, ch.end, textLine.lineBottom)
                     val bmp = ImageProvider.getImage(
                         imgSrc = ch.charData,
-                        targetWidth = rectF.width().toInt().coerceAtLeast(1),
-                        targetHeight = rectF.height().toInt().coerceAtLeast(1)
+                        targetWidth = scratchDrawImageRect.width().toInt().coerceAtLeast(1),
+                        targetHeight = scratchDrawImageRect.height().toInt().coerceAtLeast(1)
                     )
                     if (bmp != null && !bmp.isRecycled) {
                         try {
-                            canvas.drawBitmap(bmp, null, rectF, null)
+                            canvas.drawBitmap(bmp, null, scratchDrawImageRect, null)
                         } catch (e: RuntimeException) {
                             Logger.e(
                                 "ContinuousScrollReaderView::drawImage(inline) failed bmpSize=${bmp.width}x${bmp.height}",
@@ -2877,15 +2936,15 @@ private fun drawImage(
     lineTop: Float,
     lineBottom: Float
 ) {
-    val rectF = RectF(textChar.start, lineTop, textChar.end, lineBottom)
+    scratchDrawImageRect.set(textChar.start, lineTop, textChar.end, lineBottom)
     val bmp = ImageProvider.getImage(
         imgSrc = textChar.charData,
-        targetWidth = rectF.width().toInt().coerceAtLeast(1),
-        targetHeight = rectF.height().toInt().coerceAtLeast(1)
+        targetWidth = scratchDrawImageRect.width().toInt().coerceAtLeast(1),
+        targetHeight = scratchDrawImageRect.height().toInt().coerceAtLeast(1)
     )
     if (bmp != null && !bmp.isRecycled) {
         try {
-            canvas.drawBitmap(bmp, null, rectF, null)
+            canvas.drawBitmap(bmp, null, scratchDrawImageRect, null)
         } catch (e: RuntimeException) {
             Logger.e(
                 "ContinuousScrollReaderView::drawImage(private) failed bmpSize=${bmp.width}x${bmp.height}",

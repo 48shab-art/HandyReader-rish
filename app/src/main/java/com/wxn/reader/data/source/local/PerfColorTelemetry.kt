@@ -146,7 +146,7 @@ object PerfColorTelemetry {
 
     private class WorstStall {
         var wallTimeMs: Long = 0L
-        var surface: String = ""
+        var surfaceId: Int = 0
         var totalMs: Double = 0.0
         var waitMs: Double = 0.0
         var inMs: Double = 0.0
@@ -159,7 +159,7 @@ object PerfColorTelemetry {
 
         fun set(
             wallTimeMs: Long,
-            surface: String,
+            surfaceId: Int,
             totalMs: Double,
             waitMs: Double,
             inMs: Double,
@@ -171,7 +171,7 @@ object PerfColorTelemetry {
             gpuMs: Double,
         ) {
             this.wallTimeMs = wallTimeMs
-            this.surface = surface
+            this.surfaceId = surfaceId
             this.totalMs = totalMs
             this.waitMs = waitMs
             this.inMs = inMs
@@ -184,6 +184,8 @@ object PerfColorTelemetry {
         }
     }
 
+    private const val TAB_SWITCH_SURFACE_ID = 6
+
     private var coldStartMs: Long = 0L
 
     // Active surface tag (read on FrameMetrics callback thread with zero allocations)
@@ -192,11 +194,19 @@ object PerfColorTelemetry {
         private set
 
     @Volatile
+    private var activeSurfaceId: Int = 0
+
+    @Volatile
     var lastHomeSurface: String = "Home_Idle"
+        private set
+
+    @Volatile
+    var isReaderLoadingOverlayActive: Boolean = false
         private set
 
     private var tabSwitchUntilMs: Long = 0L
     private var pendingTabIdleSurface: String = "Home_Idle"
+    private var pendingTabIdleSurfaceId: Int = 0
 
     // Frame smoothness (API 24+ hardware FrameMetrics, steady-state non-first-draw frames)
     private var firstDrawFrames: Long = 0L
@@ -220,10 +230,11 @@ object PerfColorTelemetry {
     private var slowGpuSum: Double = 0.0
     private var slowGpuCount: Long = 0L
 
-    // Per-screen & state jank buckets (pre-populated to avoid per-frame allocations)
-    private val surfaceBuckets = LinkedHashMap<String, SurfaceBucket>(KNOWN_SURFACES.size * 2).apply {
-        for (name in KNOWN_SURFACES) {
-            put(name, SurfaceBucket())
+    // Per-screen & state jank buckets (pre-allocated array for zero-alloc FrameMetrics hot path)
+    private val surfaceBucketsArray = Array(KNOWN_SURFACES.size) { SurfaceBucket() }
+    private val surfaceNameToId = HashMap<String, Int>(KNOWN_SURFACES.size * 2).apply {
+        for (i in KNOWN_SURFACES.indices) {
+            put(KNOWN_SURFACES[i], i)
         }
     }
 
@@ -346,7 +357,7 @@ object PerfColorTelemetry {
     }
 
     private fun recordWorstStallLocked(
-        surface: String,
+        surfaceId: Int,
         totalMs: Double,
         waitMs: Double,
         inMs: Double,
@@ -380,7 +391,7 @@ object PerfColorTelemetry {
         }
         recycled.set(
             wallTimeMs = System.currentTimeMillis(),
-            surface = surface,
+            surfaceId = surfaceId,
             totalMs = totalMs,
             waitMs = waitMs,
             inMs = inMs,
@@ -401,6 +412,17 @@ object PerfColorTelemetry {
         else -> "Home_Idle"
     }
 
+    private fun tabIdleSurfaceId(idx: Int): Int = when (idx) {
+        0 -> 0
+        1 -> 2
+        2 -> 4
+        else -> 0
+    }
+
+    fun setReaderLoadingOverlayActive(active: Boolean) {
+        isReaderLoadingOverlayActive = active
+    }
+
     fun setActiveSurface(name: String) {
         if (!BuildConfig.ENABLE_UI_LAB || name.isBlank()) return
         when {
@@ -414,20 +436,22 @@ object PerfColorTelemetry {
             }
         }
         activeSurface = name
+        activeSurfaceId = surfaceNameToId[name] ?: 0
     }
 
-    private fun resolveActiveSurfaceLocked(nowElapsedMs: Long): String {
+    private fun resolveActiveSurfaceIdLocked(nowElapsedMs: Long): Int {
         val until = tabSwitchUntilMs
         if (until > 0L) {
             if (nowElapsedMs <= until) {
-                return "Tab_Switch"
+                return TAB_SWITCH_SURFACE_ID
             }
             tabSwitchUntilMs = 0L
-            if (activeSurface == "Tab_Switch") {
+            if (activeSurfaceId == TAB_SWITCH_SURFACE_ID) {
                 activeSurface = pendingTabIdleSurface
+                activeSurfaceId = pendingTabIdleSurfaceId
             }
         }
-        return activeSurface
+        return activeSurfaceId
     }
 
     private fun tabName(idx: Int): String = when (idx) {
@@ -459,15 +483,18 @@ object PerfColorTelemetry {
         if (!BuildConfig.ENABLE_UI_LAB || fromTab == toTab) return
         val now = SystemClock.elapsedRealtime()
         val destIdle = tabIdleSurface(toTab)
+        val destIdleId = tabIdleSurfaceId(toTab)
         synchronized(lock) {
             pendingTabFrom = fromTab
             pendingTabTo = toTab
             pendingTabTapMs = now
             pendingTabIdleSurface = destIdle
+            pendingTabIdleSurfaceId = destIdleId
             tabSwitchUntilMs = now + TAB_SWITCH_WINDOW_MS
         }
         lastHomeSurface = destIdle
         activeSurface = "Tab_Switch"
+        activeSurfaceId = TAB_SWITCH_SURFACE_ID
     }
 
     fun recordTabSettled(tabIndex: Int, frameMs: Long) {
@@ -585,9 +612,13 @@ object PerfColorTelemetry {
         chapterName: String,
         chaptersCount: Int,
     ): Long {
-        if (!BuildConfig.ENABLE_UI_LAB) return 0L
+        if (!BuildConfig.ENABLE_UI_LAB || bookId <= 0L) return 0L
+        if (isReaderLoadingOverlayActive) return 0L
         val now = SystemClock.elapsedRealtime()
         val totalVisibleMs: Long = synchronized(lock) {
+            if (!activeOpenFinished && activeBookId > 0L && activeBookId != bookId) {
+                return 0L
+            }
             if (activeFirstPaintLogged && activeBookId == bookId && activeOpenFinished) {
                 return 0L
             }
@@ -786,9 +817,9 @@ object PerfColorTelemetry {
                 if (isFrozen) frozenFrames++
                 if (totalMs > maxFrameMs) maxFrameMs = totalMs
 
-                val surface = resolveActiveSurfaceLocked(nowElapsed)
-                val bucket = surfaceBuckets[surface] ?: surfaceBuckets["Home_Idle"]
-                bucket?.record(
+                val surfaceId = resolveActiveSurfaceIdLocked(nowElapsed)
+                val bucket = surfaceBucketsArray[surfaceId]
+                bucket.record(
                     totalMs = totalMs,
                     isJank = isJank,
                     isDoubleJank = isDoubleJank,
@@ -800,7 +831,7 @@ object PerfColorTelemetry {
                 )
 
                 recordWorstStallLocked(
-                    surface = surface,
+                    surfaceId = surfaceId,
                     totalMs = totalMs,
                     waitMs = waitMs,
                     inMs = inMs,
@@ -934,9 +965,12 @@ object PerfColorTelemetry {
             slowSwapSum = 0.0
             slowGpuSum = 0.0
             slowGpuCount = 0L
-            surfaceBuckets.values.forEach { it.reset() }
+            for (i in surfaceBucketsArray.indices) {
+                surfaceBucketsArray[i].reset()
+            }
             worstStallsCount = 0
             tabSwitchUntilMs = 0L
+            isReaderLoadingOverlayActive = false
             snapshotGcBaselineLocked()
             geminiCallCount = 0
             geminiOkCount = 0
@@ -1044,9 +1078,11 @@ object PerfColorTelemetry {
                 appendLine()
                 appendLine("--- PER-SCREEN JANK BUCKETS ---")
                 var anyBucket = false
-                for ((name, b) in surfaceBuckets) {
+                for (i in KNOWN_SURFACES.indices) {
+                    val b = surfaceBucketsArray[i]
                     if (b.frames == 0L) continue
                     anyBucket = true
+                    val name = KNOWN_SURFACES[i]
                     val bJankPct = b.jank * 100.0 / b.frames
                     appendLine(
                         String.format(
@@ -1064,6 +1100,7 @@ object PerfColorTelemetry {
                 } else {
                     for (i in 0 until worstStallsCount) {
                         val s = worstStalls[i]
+                        val surfaceName = KNOWN_SURFACES.getOrElse(s.surfaceId) { "Home_Idle" }
                         val gpuStr = if (s.gpuMs >= 0.0) {
                             String.format(Locale.US, "%.1f", s.gpuMs)
                         } else {
@@ -1075,7 +1112,7 @@ object PerfColorTelemetry {
                                 "#%d [%s] %-14s total=%.1fms (wait=%.1f in=%.1f anim=%.1f layout=%.1f draw=%.1f sync=%.1f cmd=%.1f gpu=%s)",
                                 i + 1,
                                 formatStamp(s.wallTimeMs),
-                                s.surface,
+                                surfaceName,
                                 s.totalMs,
                                 s.waitMs,
                                 s.inMs,

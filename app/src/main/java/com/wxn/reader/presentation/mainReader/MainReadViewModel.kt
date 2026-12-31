@@ -1846,19 +1846,19 @@ class MainReadViewModel @Inject constructor(
         }.launchIn(viewModelScope)
 
 
-        viewModelScope.launch {
-            translatorPrefsUtil.transilatorPrefsFlow.stateIn(viewModelScope).collect { pref ->
+        viewModelScope.launch(Dispatchers.IO) {
+            translatorPrefsUtil.transilatorPrefsFlow.collect { pref ->
                 _translatorPrefs.value = pref
             }
         }
-        viewModelScope.launch {
-            appPrefsUtil.appPrefsFlow.stateIn(viewModelScope).collect { pref ->
+        viewModelScope.launch(Dispatchers.IO) {
+            appPrefsUtil.appPrefsFlow.collect { pref ->
                 _appPreferences.value = pref
             }
         }
 
-        viewModelScope.launch {
-            ttsPreferencesUtil.ttsPreferencesFlow.stateIn(viewModelScope).collect { pref ->
+        viewModelScope.launch(Dispatchers.IO) {
+            ttsPreferencesUtil.ttsPreferencesFlow.collect { pref ->
                 _ttsPitch.value = pref.pitch
                 _ttsSpeed.value = pref.speed
                 _ttsLanguage.value = LanguageInfo.fromCode(pref.localeCode)
@@ -1869,13 +1869,13 @@ class MainReadViewModel @Inject constructor(
             }
         }
 
-        viewModelScope.launch {
-            dictionaryPrefsUtil.dictionaryPrefsFlow.stateIn(viewModelScope).collect { prefs ->
+        viewModelScope.launch(Dispatchers.IO) {
+            dictionaryPrefsUtil.dictionaryPrefsFlow.collect { prefs ->
                 _dictionaryPrefs.value = prefs
             }
         }
 
-        viewModelScope.launch {
+        viewModelScope.launch(Dispatchers.IO) {
             getFontsUseCase().collect { list ->
                 _downloadedFonts.value = list.filter { it.isDownloaded }
             }
@@ -2145,7 +2145,7 @@ class MainReadViewModel @Inject constructor(
             if (openedBookId >= 0) {
                 _appPreferences.value?.let { pref ->
                     if (pref.lastBookId != openedBookId) {
-                        viewModelScope.launch {
+                        viewModelScope.launchIO {
                             appPrefsUtil.updateAppPreferences(pref.copy(lastBookId = openedBookId))
                         }
                     }
@@ -2204,19 +2204,24 @@ class MainReadViewModel @Inject constructor(
                     consumePendingAutoListen(loadedBook.id)
                     consumePendingAutoEdit(loadedBook.id)
 
-                    pageController.curTextChapter?.let { loadedChapter ->
-                        BookOpenMemoryCache.put(
-                            book = loadedBook,
-                            chapters = allChapters,
-                            activeChapterIndex = pageController.durChapterIndex,
-                            activeTextChapter = loadedChapter,
-                            styleVersion = ChapterProvider.styleVersion.get(),
-                            layoutWidth = ChapterProvider.viewWidth,
-                            layoutHeight = ChapterProvider.viewHeight,
-                        )
-                    }
+                    val snapshotChapter = pageController.curTextChapter
+                    val snapshotChapterIdx = pageController.durChapterIndex
+                    val snapshotStyleVersion = ChapterProvider.styleVersion.get()
+                    val snapshotW = ChapterProvider.viewWidth
+                    val snapshotH = ChapterProvider.viewHeight
 
                     viewModelScope.launchIO {
+                        if (snapshotChapter != null) {
+                            BookOpenMemoryCache.put(
+                                book = loadedBook,
+                                chapters = allChapters,
+                                activeChapterIndex = snapshotChapterIdx,
+                                activeTextChapter = snapshotChapter,
+                                styleVersion = snapshotStyleVersion,
+                                layoutWidth = snapshotW,
+                                layoutHeight = snapshotH,
+                            )
+                        }
                         delay(380L)
                         pageController.loadAdjacentChaptersInBackground()
                         pageController.loadUserOverlaysInBackground(loadedBook.id)
@@ -2694,7 +2699,7 @@ class MainReadViewModel @Inject constructor(
 
         _selectionVisibleOnPage.value = pageController.isSelectionOnCurrentPage()
 
-        viewModelScope.launch {
+        viewModelScope.launchIO {
             if (isReadingSessionActive) {
                 updateReadingTime()
             } else {
@@ -2716,7 +2721,7 @@ class MainReadViewModel @Inject constructor(
                 }
             }
 
-            var curBook = _book.value ?: return@launch
+            var curBook = _book.value ?: return@launchIO
             val readingStatus = curBook.readingStatus ?: 0
 
             //更新阅读状态
@@ -2975,6 +2980,10 @@ class MainReadViewModel @Inject constructor(
         incrementReadingActivityTimeUseCase(currentDate, sessionDuration)
     }
 
+    private var lastCachedScrollBookId: Long = -1L
+    private var lastCachedScrollChapter: Int = -1
+    private var lastCachedScrollPage: Int = -1
+
     fun updateProgressionFromScroll(progression: Double, chapterIndex: Int, pageIndex: Int, chapterTitle: String? = null) {
         val isMdOrTxt = isMarkdownOrTextBook(_book.value)
         val curTextChapter = pageController.curTextChapter
@@ -2985,7 +2994,7 @@ class MainReadViewModel @Inject constructor(
             curTextChapter.totalWordCount <= 0L ||
             curTextChapter.wordCount > curTextChapter.totalWordCount
         val resolvedProgression = if (isMdOrTxt && hasInvalidWordCount) {
-            _showProgressBar.value = true
+            if (!_showProgressBar.value) _showProgressBar.value = true
             computeMdTxtProgression(chapterIndex, pageIndex, pageSize)
         } else {
             sanitizeProgression(
@@ -2995,41 +3004,64 @@ class MainReadViewModel @Inject constructor(
                 pageSize = pageSize,
             )
         }
-        _readProgression.value = resolvedProgression
-        _curChapterIndex.value = chapterIndex
+        if (_readProgression.value != resolvedProgression) {
+            _readProgression.value = resolvedProgression
+        }
+        if (_curChapterIndex.value != chapterIndex) {
+            _curChapterIndex.value = chapterIndex
+        }
+        val activeBook = _book.value
+        val resolvedChapterName = chapterTitle ?: getChapterName(chapterIndex)
         com.wxn.reader.data.source.local.PerfColorTelemetry.onChapterDisplayed(
-            bookId = _book.value?.id ?: -1L,
+            bookId = activeBook?.id ?: -1L,
             chapterIndex = chapterIndex,
-            chapterName = chapterTitle ?: getChapterName(chapterIndex),
+            chapterName = resolvedChapterName,
         )
         if (chapterTitle != null) {
-            _curChapterName.value = chapterTitle
+            if (_curChapterName.value != chapterTitle) _curChapterName.value = chapterTitle
         } else {
             val chapter = pageController.textChapter(0)
-            if (chapter != null) {
+            if (chapter != null && _curChapterName.value != chapter.title) {
                 _curChapterName.value = chapter.title
             }
         }
         val chapter = pageController.textChapter(0)
         if (chapter != null && chapter.position == chapterIndex) {
-            _isBookmarked.value = (chapter.pages?.getOrNull(pageIndex)?.bookmarkId ?: -1) > 0
+            val bookmarked = (chapter.pages?.getOrNull(pageIndex)?.bookmarkId ?: -1) > 0
+            if (_isBookmarked.value != bookmarked) _isBookmarked.value = bookmarked
         }
-        val activeBook = _book.value
+        val activeBookId = activeBook?.id ?: -1L
         val activeTextChapter = pageController.getCachedChapter(chapterIndex) ?: pageController.curTextChapter
-        if (activeBook != null && activeTextChapter != null && allChapters.isNotEmpty() && activeTextChapter.pages.isNotEmpty()) {
-            BookOpenMemoryCache.put(
-                book = activeBook.copy(
-                    scrollIndex = chapterIndex,
-                    scrollOffset = pageIndex,
-                    progress = (resolvedProgression * 100.0).toFloat().coerceIn(0f, 100f),
-                ),
-                chapters = allChapters,
-                activeChapterIndex = chapterIndex,
-                activeTextChapter = activeTextChapter,
-                styleVersion = ChapterProvider.styleVersion.get(),
-                layoutWidth = ChapterProvider.viewWidth,
-                layoutHeight = ChapterProvider.viewHeight,
-            )
+        if (activeBook != null &&
+            activeTextChapter != null &&
+            allChapters.isNotEmpty() &&
+            activeTextChapter.pages.isNotEmpty() &&
+            (activeBookId != lastCachedScrollBookId ||
+                chapterIndex != lastCachedScrollChapter ||
+                pageIndex != lastCachedScrollPage)
+        ) {
+            lastCachedScrollBookId = activeBookId
+            lastCachedScrollChapter = chapterIndex
+            lastCachedScrollPage = pageIndex
+            val snapshotChapters = allChapters.toList()
+            val styleVer = ChapterProvider.styleVersion.get()
+            val w = ChapterProvider.viewWidth
+            val h = ChapterProvider.viewHeight
+            viewModelScope.launch(Dispatchers.Default) {
+                BookOpenMemoryCache.put(
+                    book = activeBook.copy(
+                        scrollIndex = chapterIndex,
+                        scrollOffset = pageIndex,
+                        progress = (resolvedProgression * 100.0).toFloat().coerceIn(0f, 100f),
+                    ),
+                    chapters = snapshotChapters,
+                    activeChapterIndex = chapterIndex,
+                    activeTextChapter = activeTextChapter,
+                    styleVersion = styleVer,
+                    layoutWidth = w,
+                    layoutHeight = h,
+                )
+            }
         }
     }
 
@@ -3271,7 +3303,7 @@ class MainReadViewModel @Inject constructor(
      */
     private fun loadNotes(bookId: Long) {
         notesJob?.cancel()
-        notesJob = viewModelScope.launch {
+        notesJob = viewModelScope.launch(Dispatchers.IO) {
             getNotesForBookUseCase(bookId).collect { updatedNotes ->
                 _notes.value = updatedNotes.reversed()
             }
@@ -3283,7 +3315,7 @@ class MainReadViewModel @Inject constructor(
      */
     private fun loadBookmarks(bookId: Long) {
         bookmarksJob?.cancel()
-        bookmarksJob = viewModelScope.launch {
+        bookmarksJob = viewModelScope.launch(Dispatchers.IO) {
             getBookmarksForBookUseCase(bookId).collect { bookmarks ->
                 _bookmarks.value = bookmarks.reversed()
             }
@@ -3349,7 +3381,7 @@ class MainReadViewModel @Inject constructor(
      */
     private fun loadAnnotations(bookId: Long) {
         annotationsJob?.cancel()
-        annotationsJob = viewModelScope.launch {
+        annotationsJob = viewModelScope.launch(Dispatchers.IO) {
             getAnnotationsUseCase(bookId).collect { annotationsList ->
                 _annotations.value = annotationsList
                 updateHighlinesAndUnderlines()

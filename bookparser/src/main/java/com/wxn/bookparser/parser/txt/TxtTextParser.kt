@@ -207,19 +207,23 @@ class TxtTextParser @Inject constructor(
      * 必然是 `b:` 格式。若出现非 `b:` 格式（理论上不应发生，除非数据被外部篡改），
      * 返回 emptyList，上层 [chapterCache] 不缓存空结果，下次打开重试。
      */
-    private fun readChapterByUrl(
+    private suspend fun readChapterByUrl(
         cachedFile: CachedFile,
         chapter: BookChapter,
         charsetName: String
     ): List<ReaderText> {
-        val url = chapter.chapterUrl ?: return emptyList()
+        val url = chapter.chapterUrl ?: return listOf(ReaderText.Text(line = ""))
         if (!url.startsWith("b:")) {
             Logger.w("$TXT_TAG: unexpected non-b: chapterUrl: $url, returning empty")
             return emptyList()
         }
-        val parts = url.removePrefix("b:").split(":")
-        val start = parts.getOrNull(0)?.toLongOrNull() ?: 0L
-        val end = parts.getOrNull(1)?.toLongOrNull() ?: cachedFile.size
+        val colonIdx = url.indexOf(':', startIndex = 2)
+        val start = if (colonIdx > 2) url.substring(2, colonIdx).toLongOrNull() ?: 0L else 0L
+        val end = if (colonIdx >= 0 && colonIdx + 1 < url.length) {
+            url.substring(colonIdx + 1).toLongOrNull() ?: cachedFile.size
+        } else {
+            cachedFile.size
+        }
         return readByByteRange(cachedFile, charsetName, start, end, chapter.chapterName)
     }
 
@@ -293,14 +297,18 @@ class TxtTextParser @Inject constructor(
 
     // ── §3.3.1 字节偏移读取 ──
 
-    private fun readByByteRange(
+    private suspend fun readByByteRange(
         cachedFile: CachedFile,
         charsetName: String,
         startByte: Long,
         endByte: Long,
         chapterName: String
     ): List<ReaderText> {
-        if (startByte < 0 || endByte <= startByte) return emptyList()
+        if (startByte < 0) return emptyList()
+        if (endByte <= startByte) {
+            // Empty / newly created untitled TXT file: return a blank renderable entry instead of stalling.
+            return if (startByte == 0L) listOf(ReaderText.Text(line = "")) else emptyList()
+        }
         val charset = Charset.forName(charsetName)
 
         val bytes = cachedFile.rawFile?.let { rawFile ->
@@ -311,6 +319,9 @@ class TxtTextParser @Inject constructor(
             RandomAccessFile(rawFile, "r").use { raf ->
                 val actualEnd = endByte.coerceAtMost(raf.length())
                 if (actualEnd <= startByte) {
+                    if (raf.length() == 0L && startByte == 0L) {
+                        return listOf(ReaderText.Text(line = ""))
+                    }
                     Logger.w("$TXT_TAG: file truncated, chapter '$chapterName' out of range " +
                         "(startByte=$startByte, fileLength=${raf.length()})")
                     return emptyList()
@@ -370,20 +381,75 @@ class TxtTextParser @Inject constructor(
         return parseContent(content, chapterName)
     }
 
-    private fun parseContent(content: String, chapterName: String): List<ReaderText> {
+    private fun cleanForTitleMatch(rawLine: String): String {
+        for (i in 0 until rawLine.length) {
+            val c = rawLine[i]
+            if (c == '_' || c == '*' || c == '#') {
+                return rawLine.clearAllMarkdown().trim()
+            }
+        }
+        return rawLine.trim()
+    }
+
+    /**
+     * Avoid running CommonMark AST parsing on plain TXT lines or pathological lines with many
+     * delimiter characters (e.g. snake_case telemetry logs or `*****` rules that trigger quadratic
+     * backtracking and hundreds of MB of GC churn).
+     */
+    private fun shouldParseInlineMarkdown(line: String): Boolean {
+        val len = line.length
+        if (len < 3 || len > 4096) return false
+        var starCount = 0
+        var underscoreCount = 0
+        var hasOpenBracket = false
+        var hasCloseBracketParen = false
+        for (i in 0 until len) {
+            val c = line[i]
+            when (c) {
+                '*' -> {
+                    starCount++
+                    if (starCount > 20) return false
+                }
+                '_' -> {
+                    underscoreCount++
+                    if (underscoreCount > 20) return false
+                }
+                '[' -> hasOpenBracket = true
+                ']' -> if (hasOpenBracket && i + 1 < len && line[i + 1] == '(') {
+                    hasCloseBracketParen = true
+                }
+            }
+        }
+        return starCount >= 2 || hasCloseBracketParen || (underscoreCount == 2)
+    }
+
+    private suspend fun parseContent(content: String, chapterName: String): List<ReaderText> {
         val result = mutableListOf<ReaderText>()
         var titleAdded = false
+        var lineStart = 0
+        val totalLen = content.length
+        var lineCounter = 0
 
-        for (rawLine in content.lines()) {
+        while (lineStart <= totalLen) {
+            if (++lineCounter and 0x1FF == 0) {
+                currentCoroutineContext().ensureActive()
+                yield()
+            }
+            val nl = content.indexOf('\n', lineStart)
+            val lineEnd = if (nl >= 0) nl else totalLen
+            val rawEnd = if (lineEnd > lineStart && content[lineEnd - 1] == '\r') lineEnd - 1 else lineEnd
+            val rawLine = content.substring(lineStart, rawEnd)
+            lineStart = if (nl >= 0) nl + 1 else totalLen + 1
+
             val trimmed = rawLine.trim()
             if (trimmed.isEmpty()) continue
             when {
                 isSeparator(trimmed) -> result.add(ReaderText.Separator)
-                !titleAdded && rawLine.clearAllMarkdown().trim() == chapterName -> {
-                    result.add(ReaderText.Chapter(title = rawLine.clearAllMarkdown().trim(), nested = false))
+                !titleAdded && cleanForTitleMatch(rawLine) == chapterName -> {
+                    result.add(ReaderText.Chapter(title = cleanForTitleMatch(rawLine), nested = false))
                     titleAdded = true
                 }
-                else -> {
+                trimmed[0] == '#' -> {
                     val heading = markdownParser.parseAtxHeading(trimmed)
                     if (heading != null) {
                         val (level, cleanTitle) = heading
@@ -400,13 +466,24 @@ class TxtTextParser @Inject constructor(
                                 )
                             )
                         )
-                    } else {
+                    } else if (shouldParseInlineMarkdown(rawLine)) {
                         result.add(ReaderText.Text(line = markdownParser.parse(rawLine).toString()))
+                    } else {
+                        result.add(ReaderText.Text(line = trimmed))
                     }
+                }
+                shouldParseInlineMarkdown(rawLine) -> {
+                    result.add(ReaderText.Text(line = markdownParser.parse(rawLine).toString()))
+                }
+                else -> {
+                    result.add(ReaderText.Text(line = trimmed))
                 }
             }
         }
 
+        if (result.isEmpty()) {
+            result.add(ReaderText.Text(line = ""))
+        }
         return result
     }
 
@@ -414,7 +491,11 @@ class TxtTextParser @Inject constructor(
         val t = line.trim()
         if (t.length < 3) return false
         val first = t[0]
-        if (first !in setOf('*', '-', '\u2014', '=')) return false
-        return t.all { it == first || it == ' ' }
+        if (first != '*' && first != '-' && first != '\u2014' && first != '=') return false
+        for (i in 1 until t.length) {
+            val c = t[i]
+            if (c != first && c != ' ') return false
+        }
+        return true
     }
 }

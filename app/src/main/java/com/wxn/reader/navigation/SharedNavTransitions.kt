@@ -30,8 +30,10 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.Stable
+import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
@@ -60,6 +62,7 @@ import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.boundsInRoot
+import androidx.compose.ui.layout.findRootCoordinates
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
@@ -105,9 +108,16 @@ private val CloseFlightDecelerate = CubicBezierEasing(0.18f, 0.88f, 0.24f, 1.0f)
 private const val DEFAULT_BEZEL_CORNER_DP = 28f
 private const val CLOSE_FLIGHT_DURATION_MS = 335
 private const val CLOSE_ARC_LIFT_DP = 42f
-private const val PDF_CLOSE_FADE_MS = 30f
-private const val DEFAULT_CLOSE_FADE_MS = 52f
 private const val CATCH_SHIFT_DP = 8f
+
+enum class CoverSlotPriority(val rank: Int) {
+    SHELF(1),
+    RECENT(2),
+    HERO(3),
+}
+
+val LocalCoverSlotPriority = compositionLocalOf { CoverSlotPriority.SHELF }
+val LocalIsCoverTabActive = compositionLocalOf { true }
 
 private fun cachedRoundedShape(radiusDp: Float): RoundedCornerShape {
     val idx = radiusDp.roundToInt().coerceIn(0, CachedRoundedShapes.lastIndex)
@@ -174,6 +184,18 @@ object BookTransitionState {
 
     val coverBoundsByBookId: MutableMap<Long, Rect> = ConcurrentHashMap()
 
+    private class LiveCoverEntry(
+        val token: Any,
+        val rect: Rect,
+        val priority: Int,
+        val isOnActiveTab: Boolean,
+        val updatedSeq: Long,
+    )
+
+    private val slotsLock = Any()
+    private val liveSlotsByBookId = HashMap<Long, MutableList<LiveCoverEntry>>()
+    private var slotSeq: Long = 0L
+
     var catchingBookId: Long by mutableLongStateOf(-1L)
         private set
 
@@ -188,10 +210,101 @@ object BookTransitionState {
 
     var animationStyle: BookOpenAnimationStyle by mutableStateOf(BookOpenAnimationStyle.ORIGIN_ZOOM)
 
+    private fun isValidRect(rect: Rect?): Boolean =
+        rect != null &&
+            rect.width > 1f &&
+            rect.height > 1f &&
+            rect.left.isFinite() &&
+            rect.top.isFinite() &&
+            rect.right.isFinite() &&
+            rect.bottom.isFinite()
+
+    private fun pickBestLocked(entries: List<LiveCoverEntry>?): LiveCoverEntry? {
+        if (entries.isNullOrEmpty()) return null
+        var best = entries[0]
+        for (i in 1 until entries.size) {
+            val e = entries[i]
+            val better = when {
+                e.isOnActiveTab != best.isOnActiveTab -> e.isOnActiveTab
+                e.priority != best.priority -> e.priority > best.priority
+                else -> e.updatedSeq > best.updatedSeq
+            }
+            if (better) best = e
+        }
+        return best
+    }
+
     fun registerCoverBounds(bookId: Long, rect: Rect) {
+        registerLiveCoverBounds(
+            bookId = bookId,
+            rect = rect,
+            token = DEFAULT_SLOT_TOKEN,
+            priority = CoverSlotPriority.SHELF,
+            isOnActiveTab = true,
+        )
+    }
+
+    private val DEFAULT_SLOT_TOKEN = Any()
+
+    fun registerLiveCoverBounds(
+        bookId: Long,
+        rect: Rect,
+        token: Any,
+        priority: CoverSlotPriority,
+        isOnActiveTab: Boolean,
+    ) {
+        if (bookId <= 0L || !isValidRect(rect)) return
+        val bestRect: Rect?
+        synchronized(slotsLock) {
+            val list = liveSlotsByBookId.getOrPut(bookId) { ArrayList(2) }
+            val seq = ++slotSeq
+            val newEntry = LiveCoverEntry(
+                token = token,
+                rect = rect,
+                priority = priority.rank,
+                isOnActiveTab = isOnActiveTab,
+                updatedSeq = seq,
+            )
+            var replaced = false
+            for (i in 0 until list.size) {
+                if (list[i].token === token) {
+                    list[i] = newEntry
+                    replaced = true
+                    break
+                }
+            }
+            if (!replaced) list.add(newEntry)
+            bestRect = pickBestLocked(list)?.rect
+        }
+        if (bestRect != null) {
+            coverBoundsByBookId[bookId] = bestRect
+        }
+    }
+
+    fun unregisterLiveCoverBounds(bookId: Long, token: Any) {
         if (bookId <= 0L) return
-        if (rect.width > 1f && rect.height > 1f && rect.left.isFinite() && rect.top.isFinite()) {
-            coverBoundsByBookId[bookId] = rect
+        val bestRect: Rect?
+        val removeBook: Boolean
+        synchronized(slotsLock) {
+            val list = liveSlotsByBookId[bookId] ?: return
+            for (i in list.lastIndex downTo 0) {
+                if (list[i].token === token) {
+                    list.removeAt(i)
+                }
+            }
+            if (list.isEmpty()) {
+                liveSlotsByBookId.remove(bookId)
+                bestRect = null
+                removeBook = true
+            } else {
+                bestRect = pickBestLocked(list)?.rect
+                removeBook = false
+            }
+        }
+        if (removeBook) {
+            coverBoundsByBookId.remove(bookId)
+        } else if (bestRect != null) {
+            coverBoundsByBookId[bookId] = bestRect
         }
     }
 
@@ -208,26 +321,64 @@ object BookTransitionState {
         activeCoverPath = coverPath
         activeBookTitle = title
         activeBookFormat = resolveBookFormatTag(fileType, filePath)
-        val resolvedRect = sourceRect?.takeIf { it.width > 1f && it.height > 1f }
-            ?: coverBoundsByBookId[bookId]?.takeIf { it.width > 1f && it.height > 1f }
+        val resolvedRect = sourceRect?.takeIf { isValidRect(it) }
+            ?: coverBoundsByBookId[bookId]?.takeIf { isValidRect(it) }
         activeSourceRect = resolvedRect
-        if (resolvedRect != null && bookId > 0L) {
-            coverBoundsByBookId[bookId] = resolvedRect
-        }
     }
 
+    /**
+     * Used when opening a book: prefers live cover bounds, falls back to the tapped sourceRect.
+     */
     fun resolveTargetRect(bookId: Long): Rect? {
         if (bookId > 0L) {
-            val liveRect = coverBoundsByBookId[bookId]
-            if (liveRect != null && liveRect.width > 1f && liveRect.height > 1f) {
+            val liveRect = synchronized(slotsLock) {
+                pickBestLocked(liveSlotsByBookId[bookId])?.rect
+            } ?: coverBoundsByBookId[bookId]
+            if (isValidRect(liveRect)) {
                 return liveRect
             }
         }
         val fallback = activeSourceRect
-        return if (bookId > 0L && bookId == activeBookId && fallback != null && fallback.width > 1f && fallback.height > 1f) {
+        return if (bookId > 0L && bookId == activeBookId && isValidRect(fallback)) {
             fallback
         } else {
             null
+        }
+    }
+
+    /**
+     * Used exclusively when closing a book (tap-back or edge-swipe):
+     * queries ONLY currently live, mounted, on-screen cover bounds for [bookId] with slot priority
+     * (`HERO > RECENT > SHELF` on the active tab). NEVER falls back to stale tap-time `activeSourceRect`.
+     */
+    fun resolveLiveCloseTargetRect(
+        bookId: Long,
+        viewportW: Float,
+        viewportH: Float,
+    ): Rect? {
+        if (bookId <= 0L) return null
+        val safeW = viewportW.coerceAtLeast(1f)
+        val safeH = viewportH.coerceAtLeast(1f)
+        synchronized(slotsLock) {
+            val entries = liveSlotsByBookId[bookId] ?: return null
+            var best: LiveCoverEntry? = null
+            for (i in 0 until entries.size) {
+                val e = entries[i]
+                val r = e.rect
+                if (!isValidRect(r)) continue
+                val onScreen = r.right > 1f && r.left < safeW - 1f &&
+                    r.bottom > 1f && r.top < safeH - 1f
+                if (!onScreen) continue
+                val prev = best
+                if (prev == null ||
+                    (e.isOnActiveTab && !prev.isOnActiveTab) ||
+                    (e.isOnActiveTab == prev.isOnActiveTab && e.priority > prev.priority) ||
+                    (e.isOnActiveTab == prev.isOnActiveTab && e.priority == prev.priority && e.updatedSeq > prev.updatedSeq)
+                ) {
+                    best = e
+                }
+            }
+            return best?.rect
         }
     }
 
@@ -245,16 +396,27 @@ object BookTransitionState {
 }
 
 /**
- * Registers a visible Home/Library cover tile's root bounds and plays a directional receiving-cover
- * catch motion (shifts ~6-10dp toward the incoming book and scales `1.0f -> 1.14f -> 1.0f` on a
- * snappy spring) when a closing reader card lands in its slot.
+ * Registers a visible Home/Library cover tile's root bounds with slot priority and plays a
+ * directional receiving-cover catch motion when a closing reader card lands in its slot.
+ * Clears bounds immediately when leaving composition or scrolling off-screen.
  */
 fun Modifier.sharedBookCoverBounds(
     bookId: Long,
     onBoundsUpdated: ((Rect) -> Unit)? = null,
+    slotPriority: CoverSlotPriority? = null,
 ): Modifier = composed {
     if (bookId <= 0L) return@composed this
     val density = LocalDensity.current.density
+    val defaultPriority = LocalCoverSlotPriority.current
+    val isTabActive = LocalIsCoverTabActive.current
+    val slotToken = remember(bookId) { Any() }
+    val lastValidRef = remember(bookId, slotToken) {
+        object {
+            var rect: Rect? = null
+            var priority: CoverSlotPriority = slotPriority ?: defaultPriority
+        }
+    }
+
     val catchScale = remember(bookId) { Animatable(1f) }
     val catchTx = remember(bookId) { Animatable(0f) }
     val catchTy = remember(bookId) { Animatable(0f) }
@@ -263,6 +425,25 @@ fun Modifier.sharedBookCoverBounds(
     }
     val targetBookId = BookTransitionState.catchingBookId
     val currentSeq = BookTransitionState.catchTriggerSeq
+
+    DisposableEffect(bookId, slotToken) {
+        onDispose {
+            BookTransitionState.unregisterLiveCoverBounds(bookId, slotToken)
+        }
+    }
+
+    LaunchedEffect(isTabActive) {
+        val r = lastValidRef.rect
+        if (r != null) {
+            BookTransitionState.registerLiveCoverBounds(
+                bookId = bookId,
+                rect = r,
+                token = slotToken,
+                priority = slotPriority ?: lastValidRef.priority,
+                isOnActiveTab = isTabActive,
+            )
+        }
+    }
 
     LaunchedEffect(currentSeq, targetBookId) {
         if (currentSeq > lastHandledSeq) {
@@ -296,12 +477,42 @@ fun Modifier.sharedBookCoverBounds(
 
     this
         .onGloballyPositioned { coords ->
-            if (coords.isAttached) {
-                val rect = coords.boundsInRoot()
-                if (rect.width > 1f && rect.height > 1f && rect.left.isFinite() && rect.top.isFinite()) {
-                    BookTransitionState.registerCoverBounds(bookId, rect)
-                    onBoundsUpdated?.invoke(rect)
+            if (!coords.isAttached) {
+                lastValidRef.rect = null
+                BookTransitionState.unregisterLiveCoverBounds(bookId, slotToken)
+                return@onGloballyPositioned
+            }
+            val rect = coords.boundsInRoot()
+            val rootSize = coords.findRootCoordinates().size
+            val rootW = rootSize.width.toFloat()
+            val rootH = rootSize.height.toFloat()
+            val validSize = rect.width > 1f && rect.height > 1f && rect.left.isFinite() && rect.top.isFinite()
+            val onScreen = validSize &&
+                (rootW <= 1f || (rect.right > 1f && rect.left < rootW - 1f)) &&
+                (rootH <= 1f || (rect.bottom > 1f && rect.top < rootH - 1f))
+            if (onScreen) {
+                val resolvedPriority = slotPriority ?: run {
+                    val wDp = if (density > 0f) rect.width / density else 0f
+                    val hDp = if (density > 0f) rect.height / density else 0f
+                    when {
+                        wDp in 100f..108f && hDp in 152f..160f -> CoverSlotPriority.HERO
+                        wDp in 92f..100f && hDp in 140f..148f -> CoverSlotPriority.RECENT
+                        else -> defaultPriority
+                    }
                 }
+                lastValidRef.rect = rect
+                lastValidRef.priority = resolvedPriority
+                BookTransitionState.registerLiveCoverBounds(
+                    bookId = bookId,
+                    rect = rect,
+                    token = slotToken,
+                    priority = resolvedPriority,
+                    isOnActiveTab = isTabActive,
+                )
+                onBoundsUpdated?.invoke(rect)
+            } else {
+                lastValidRef.rect = null
+                BookTransitionState.unregisterLiveCoverBounds(bookId, slotToken)
             }
         }
         .graphicsLayer {
@@ -447,7 +658,11 @@ fun BookTransitionContainer(
                         withFrameNanos { stats.onFrame(it) }
                     }
                 }
-                val coverMatched = BookTransitionState.resolveTargetRect(effectiveBookId) != null
+                val coverMatched = BookTransitionState.resolveLiveCloseTargetRect(
+                    effectiveBookId,
+                    viewportW,
+                    viewportH,
+                ) != null
                 delay(260L)
                 tracker.cancel()
                 PerfColorTelemetry.setActiveSurface(PerfColorTelemetry.lastHomeSurface)
@@ -468,7 +683,13 @@ fun BookTransitionContainer(
             return
         }
 
-        val targetRect = BookTransitionState.resolveTargetRect(effectiveBookId)
+        // Re-query LIVE currently mounted on-screen bounds for bookId at the exact moment close starts.
+        // Never fall back to stale tap-time activeSourceRect (fixes empty-slot collision after Hero promotion).
+        val targetRect = BookTransitionState.resolveLiveCloseTargetRect(
+            effectiveBookId,
+            viewportW,
+            viewportH,
+        )
         val coverMatched = targetRect != null
         val (endTx, endTy, endScale) = computeCoverPose(targetRect, viewportW, viewportH)
         val bezelCornerDp = currentBezelCornerDp()
@@ -476,14 +697,8 @@ fun BookTransitionContainer(
         val startTy = cardTy
         val startScale = cardScale
         val startRot = cardRotationZ
-        val startCorner = if (cardCornerDp > 0.5f) cardCornerDp else bezelCornerDp
         val startScrim = scrimAlpha
-        val startAlpha = cardAlpha
-        val isPdf = resolvedFormat == "PDF"
         val arcLiftPx = CLOSE_ARC_LIFT_DP * density
-        val fadeMs = if (isPdf) PDF_CLOSE_FADE_MS else DEFAULT_CLOSE_FADE_MS
-        val fadeStart = (1f - (fadeMs / CLOSE_FLIGHT_DURATION_MS.toFloat())).coerceIn(0.80f, 0.94f)
-        val fadeSpan = (1f - fadeStart).coerceAtLeast(0.05f)
 
         val dirDx = startTx - endTx
         val dirDy = startTy - endTy
@@ -495,12 +710,10 @@ fun BookTransitionContainer(
             0f to -(6f * density)
         }
 
-        // Immediately match physical display bezel corner radius on Frame 0 (zero square flash).
-        cardCornerDp = startCorner
+        // Hold physical display bezel corner radius & full opacity (alpha = 1f) throughout close flight.
+        cardCornerDp = bezelCornerDp
+        cardAlpha = 1f
         borderAlpha = 1f
-        if (isPdf) {
-            cardAlpha = 1f
-        }
 
         scope.launch {
             PerfColorTelemetry.setActiveSurface("Anim_Close")
@@ -526,15 +739,8 @@ fun BookTransitionContainer(
                     cardTy = lerp(startTy, endTy, t) + arcOffsetY
                     cardScale = lerp(startScale, endScale, t)
                     cardRotationZ = lerp(startRot, 0f, t)
-                    cardCornerDp = maxOf(bezelCornerDp, lerp(startCorner, bezelCornerDp, t))
                     scrimAlpha = lerp(startScrim, 0f, (t * 1.4f).coerceIn(0f, 1f))
-                    // PDF stays 100% solid down to its thumbnail, fading cleanly over the final ~30ms.
-                    cardAlpha = if (t < fadeStart) {
-                        if (isPdf) 1f else startAlpha
-                    } else {
-                        lerp(if (isPdf) 1f else startAlpha, 0f, (t - fadeStart) / fadeSpan)
-                    }
-                    borderAlpha = if (t < fadeStart) 1f else lerp(1f, 0f, (t - fadeStart) / fadeSpan)
+                    // Solid slide: stay 100% opaque (alpha = 1f) all the way to landing (no ghosting / saveLayer).
                     if (!catchTriggered && t >= 0.85f) {
                         catchTriggered = true
                         BookTransitionState.triggerCoverCatch(
@@ -605,6 +811,7 @@ fun BookTransitionContainer(
                     PerfColorTelemetry.setActiveSurface("Anim_Close")
                     // Snap to physical bezel corner radius the exact millisecond drag starts.
                     cardCornerDp = bezelCornerDp
+                    cardAlpha = 1f
                 }
                 val rawDx = event.touchX - startTouchX
                 val rawDy = event.touchY - startTouchY
@@ -621,9 +828,7 @@ fun BookTransitionContainer(
                 cardTx = rawDx * 0.42f + edgePush
                 cardTy = rawDy * 0.48f
                 cardScale = lerp(1.0f, 0.78f, p)
-                cardCornerDp = bezelCornerDp
                 cardRotationZ = tiltSign * p * 2.2f
-                cardAlpha = 1f
                 scrimAlpha = lerp(0.18f, 0.04f, p)
                 borderAlpha = (p * 3f).coerceIn(0f, 1f)
             }
@@ -638,7 +843,11 @@ fun BookTransitionContainer(
                 type = "CLOSE",
                 format = resolvedFormat,
                 trigger = "EDGE_SWIPE",
-                coverMatched = BookTransitionState.resolveTargetRect(effectiveBookId) != null,
+                coverMatched = BookTransitionState.resolveLiveCloseTargetRect(
+                    effectiveBookId,
+                    viewportW,
+                    viewportH,
+                ) != null,
                 animMs = stats.elapsedMs(),
                 framesDrawn = stats.framesDrawn,
                 droppedOver16ms = stats.droppedOver16ms,
@@ -829,6 +1038,12 @@ fun BookTransitionContainer(
                 ),
         )
 
+        // Pre-allocate border drawing primitives outside the per-frame draw loop.
+        val solidCardBg = remember(opaqueCardBackground) { opaqueCardBackground.copy(alpha = 1f) }
+        val hairlineStrokePx = with(LocalDensity.current) { 1.dp.toPx() }
+        val hairlineStroke = remember(hairlineStrokePx) { Stroke(width = hairlineStrokePx) }
+        val hairlineInset = remember(hairlineStrokePx) { Offset(hairlineStrokePx / 2f, hairlineStrokePx / 2f) }
+
         // Single solid GPU-transformed reader card with opaque theme/reader background from Frame 1.
         Box(
             modifier = Modifier
@@ -841,34 +1056,35 @@ fun BookTransitionContainer(
                     scaleX = cardScale
                     scaleY = cardScale
                     rotationZ = cardRotationZ
-                    alpha = cardAlpha
+                    // Always solid opaque (1f) — eliminates full-screen offscreen alpha saveLayer on HWUI.
+                    alpha = 1f
                     transformOrigin = TransformOrigin.Center
                     if (!settledFullScreen) {
-                        shape = cachedRoundedShape(activeCornerDp)
+                        val targetShape = cachedRoundedShape(activeCornerDp)
+                        if (shape !== targetShape) shape = targetShape
                         clip = true
                     } else {
                         clip = false
                     }
                 }
-                .background(opaqueCardBackground.copy(alpha = 1f))
+                .background(solidCardBg)
                 .drawWithContent {
                     drawContent()
                     val bAlpha = borderAlpha
                     val settledFullScreen = cardScale >= 0.9999f && !isAnimating && !isDragging && !controller.closeInProgress
                     val cDp = if (cardCornerDp > 0.5f) cardCornerDp else initialBezelCornerDp
                     if (bAlpha > 0.01f && !settledFullScreen && cDp > 0.5f) {
-                        val strokePx = 1.dp.toPx()
-                        val inset = strokePx / 2f
                         val rPx = cDp.dp.toPx()
                         drawRoundRect(
-                            color = hairlineColor.copy(alpha = hairlineColor.alpha * bAlpha),
-                            topLeft = Offset(inset, inset),
+                            color = hairlineColor,
+                            topLeft = hairlineInset,
                             size = Size(
-                                width = (size.width - strokePx).coerceAtLeast(0f),
-                                height = (size.height - strokePx).coerceAtLeast(0f),
+                                width = (size.width - hairlineStrokePx).coerceAtLeast(0f),
+                                height = (size.height - hairlineStrokePx).coerceAtLeast(0f),
                             ),
                             cornerRadius = CornerRadius(rPx, rPx),
-                            style = Stroke(width = strokePx),
+                            alpha = bAlpha,
+                            style = hairlineStroke,
                         )
                     }
                 },

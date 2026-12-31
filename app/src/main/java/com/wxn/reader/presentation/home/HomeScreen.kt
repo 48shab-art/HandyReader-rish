@@ -449,7 +449,7 @@ fun HomeScreen(
     var showShelfPickerDialog by rememberSaveable { mutableStateOf(false) }
     var showDeleteConfirmDialog by rememberSaveable { mutableStateOf(false) }
 
-    val shouldShowGuide = showFabGuide == true && !fabExpanded
+    val shouldShowGuide = isActiveRoute && showFabGuide == true && !fabExpanded
     var guideFading by remember { mutableStateOf(false) }
 
     val guideAlpha by animateFloatAsState(
@@ -506,7 +506,8 @@ fun HomeScreen(
         selectionFabExpanded = selectionMode
     }
 
-    LaunchedEffect(selectedTabRow) {
+    LaunchedEffect(selectedTabRow, isActiveRoute) {
+        if (!isActiveRoute) return@LaunchedEffect
         if (selectedTabRow >= 0) {
             val t0 = android.os.SystemClock.elapsedRealtime()
             androidx.compose.runtime.withFrameNanos { }
@@ -542,7 +543,8 @@ fun HomeScreen(
             }
         }
 
-    LaunchedEffect(selectedTab) {
+    LaunchedEffect(selectedTab, isActiveRoute) {
+        if (!isActiveRoute) return@LaunchedEffect
         pagerState.animateScrollToPage(selectedTab)
         viewModel.clearBookSelection()
         if (selectedTab == 0) {
@@ -554,8 +556,8 @@ fun HomeScreen(
         }
     }
 
-    LaunchedEffect(pagerState.currentPage, pagerState.isScrollInProgress) {
-        if (!pagerState.isScrollInProgress) {
+    LaunchedEffect(pagerState.currentPage, pagerState.isScrollInProgress, isActiveRoute) {
+        if (isActiveRoute && !pagerState.isScrollInProgress) {
             selectedTab = pagerState.currentPage
         }
     }
@@ -672,7 +674,9 @@ fun HomeScreen(
                     rootSize = size
                 },
         ) {
-            PageBackground(viewModel)
+            if (selectedTabRow !in 0..2) {
+                PageBackground(viewModel)
+            }
 
             Scaffold(
                 topBar = {
@@ -877,6 +881,7 @@ fun HomeScreen(
                                     selectedTabRow = selectedTabRow,
                                     previousTabRow = previousTabRow,
                                     transitionDirection = transitionDirection,
+                                    isActiveRoute = isActiveRoute,
                                 ) {
                                     var isBookOpen by rememberSaveable { mutableStateOf(false) }
                                     LaunchedEffect(isBookOpen) {
@@ -888,18 +893,14 @@ fun HomeScreen(
                                     val openReaderForBook: (com.wxn.base.bean.Book, Boolean) -> Unit = { book, autoListen ->
                                         if (!isBookOpen) {
                                             isBookOpen = true
-                                            val preservedRect = if (com.wxn.reader.navigation.BookTransitionState.activeBookId == book.id) {
-                                                com.wxn.reader.navigation.BookTransitionState.activeSourceRect
-                                            } else {
-                                                null
-                                            }
+                                            val liveRect = com.wxn.reader.navigation.BookTransitionState.resolveTargetRect(book.id)
                                             com.wxn.reader.navigation.BookTransitionState.prepareOpen(
                                                 bookId = book.id,
                                                 coverPath = book.coverImage,
                                                 title = book.title,
                                                 fileType = book.fileType,
                                                 filePath = book.filePath,
-                                                sourceRect = preservedRect,
+                                                sourceRect = liveRect,
                                             )
                                             viewModel.openBookWithAccessCheckAsync(book) {
                                                 val ft = com.wxn.reader.data.dto.FileType.stringToFileType(book.fileType)
@@ -956,6 +957,7 @@ fun HomeScreen(
                                     selectedTabRow = selectedTabRow,
                                     previousTabRow = previousTabRow,
                                     transitionDirection = transitionDirection,
+                                    isActiveRoute = isActiveRoute,
                                 ) {
                                     HomeShelfsPanel(
                                         innerPadding = innerPadding,
@@ -976,6 +978,7 @@ fun HomeScreen(
                                     selectedTabRow = selectedTabRow,
                                     previousTabRow = previousTabRow,
                                     transitionDirection = transitionDirection,
+                                    isActiveRoute = isActiveRoute,
                                 ) {
                                     HomeMinePanel(
                                         innerPadding = innerPadding,
@@ -988,7 +991,7 @@ fun HomeScreen(
                         }
                     }
                     val scrimAlpha by animateFloatAsState(
-                        targetValue = if (fabExpanded || showLibraryOptionsModal) 0.16f else 0f,
+                        targetValue = if (isActiveRoute && (fabExpanded || showLibraryOptionsModal)) 0.16f else 0f,
                         animationSpec = tween(durationMillis = 300),
                         label = "scrimAlpha"
                     )
@@ -1409,7 +1412,7 @@ private fun FabGuideTooltip(
                 .graphicsLayer { this.alpha = alpha },
             shape = RoundedCornerShape(12.dp),
             color = MaterialTheme.colorScheme.inverseSurface,
-            shadowElevation = 8.dp,
+            shadowElevation = if (alpha > 0.01f) 8.dp else 0.dp,
             tonalElevation = 2.dp,
         ) {
             Column(
@@ -1470,18 +1473,28 @@ private fun PersistentTabLayer(
     selectedTabRow: Int,
     previousTabRow: Int,
     transitionDirection: Float,
+    isActiveRoute: Boolean,
     content: @Composable () -> Unit,
 ) {
     val isActive = selectedTabRow == tabIndex
-    val isActualSwitch = previousTabRow in 0..2 && selectedTabRow in 0..2 && previousTabRow != selectedTabRow
+    val isActualSwitch = isActiveRoute &&
+        previousTabRow in 0..2 &&
+        selectedTabRow in 0..2 &&
+        previousTabRow != selectedTabRow
     val isOutgoing = isActualSwitch && tabIndex == previousTabRow
     val slideProgress = remember {
         Animatable(if (isActive && !isActualSwitch) 1f else 0f)
     }
+    var isOutgoingVisible by remember { mutableStateOf(false) }
 
-    LaunchedEffect(selectedTabRow) {
+    LaunchedEffect(selectedTabRow, isActiveRoute) {
         when {
+            !isActiveRoute -> {
+                isOutgoingVisible = false
+                slideProgress.snapTo(if (isActive) 1f else 0f)
+            }
             isActive && isActualSwitch -> {
+                isOutgoingVisible = false
                 slideProgress.snapTo(0f)
                 slideProgress.animateTo(
                     targetValue = 1f,
@@ -1489,29 +1502,39 @@ private fun PersistentTabLayer(
                 )
             }
             isActive -> {
+                isOutgoingVisible = false
                 slideProgress.snapTo(1f)
             }
             isOutgoing -> {
+                isOutgoingVisible = true
                 if (slideProgress.value < 0.01f) {
                     slideProgress.snapTo(1f)
                 }
-                slideProgress.animateTo(
-                    targetValue = 0f,
-                    animationSpec = tween(durationMillis = 220, easing = M3Motion.EmphasizedDecelerate),
-                )
+                try {
+                    slideProgress.animateTo(
+                        targetValue = 0f,
+                        animationSpec = tween(durationMillis = 220, easing = M3Motion.EmphasizedDecelerate),
+                    )
+                } finally {
+                    isOutgoingVisible = false
+                }
             }
             else -> {
+                isOutgoingVisible = false
                 slideProgress.snapTo(0f)
             }
         }
     }
+
+    val shouldRender = isActive || isOutgoingVisible
+    val bgColor = MaterialTheme.colorScheme.background
 
     Box(
         modifier = Modifier
             .fillMaxSize()
             .layout { measurable, constraints ->
                 val placeable = measurable.measure(constraints)
-                if (isActive || (isOutgoing && slideProgress.value > 0.001f)) {
+                if (shouldRender) {
                     layout(placeable.width, placeable.height) {
                         placeable.place(0, 0)
                     }
@@ -1522,32 +1545,31 @@ private fun PersistentTabLayer(
             .zIndex(
                 when {
                     isActive -> 2f
-                    isOutgoing && slideProgress.value > 0.001f -> 1f
+                    isOutgoingVisible -> 1f
                     else -> 0f
                 }
             )
             .graphicsLayer {
+                if (!shouldRender) {
+                    alpha = 0f
+                    translationX = 0f
+                    return@graphicsLayer
+                }
                 val p = slideProgress.value.coerceIn(0f, 1f)
-                if (isActive) {
-                    alpha = 1f
-                    translationX = (1f - p) * transitionDirection * 32f * density
-                    scaleX = 1f
-                    scaleY = 1f
+                alpha = 1f
+                translationX = if (isActive) {
+                    (1f - p) * transitionDirection * 32f * density
                 } else {
-                    val outP = 1f - p
-                    alpha = 1f
-                    translationX = -outP * transitionDirection * 16f * density
-                    val s = 1f - outP * 0.015f
-                    scaleX = s
-                    scaleY = s
+                    -(1f - p) * transitionDirection * 16f * density
                 }
             }
-            .background(MaterialTheme.colorScheme.background)
-            .drawWithContent {
-                if (isActive || (isOutgoing && slideProgress.value > 0.001f)) {
-                    drawContent()
+            .then(
+                if (shouldRender) {
+                    Modifier.background(bgColor)
+                } else {
+                    Modifier
                 }
-            }
+            )
             .then(
                 if (!isActive) {
                     Modifier
@@ -1564,6 +1586,10 @@ private fun PersistentTabLayer(
                 }
             ),
     ) {
-        content()
+        androidx.compose.runtime.CompositionLocalProvider(
+            com.wxn.reader.navigation.LocalIsCoverTabActive provides isActive,
+        ) {
+            content()
+        }
     }
 }

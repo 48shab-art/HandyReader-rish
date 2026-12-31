@@ -135,22 +135,26 @@ fun HomeShelfsPanel(
                 )
         ) {
             val isAddingBook by viewModel.isAddingBooks.collectAsState()
-            HorizontalPager(
-                userScrollEnabled = !isAddingBook,
-                state = pagerState,
-                modifier = Modifier.fillMaxSize()
-            ) { index ->
-                Logger.d("HomeScreen:index=$index")
-                Box(modifier = Modifier.fillMaxSize()) {
-                    when (index) {
-                        else -> {
-                            HomeMainPanel(
-                                viewModel = viewModel,
-                                topPadding = restHeaderHeight,
-                                bottomPadding = bottomInsetPadding,
-                                gridState = gridState,
-                                listState = listState,
-                            )
+            androidx.compose.runtime.CompositionLocalProvider(
+                com.wxn.reader.navigation.LocalCoverSlotPriority provides com.wxn.reader.navigation.CoverSlotPriority.SHELF,
+            ) {
+                HorizontalPager(
+                    userScrollEnabled = !isAddingBook,
+                    state = pagerState,
+                    modifier = Modifier.fillMaxSize()
+                ) { index ->
+                    Logger.d("HomeScreen:index=$index")
+                    Box(modifier = Modifier.fillMaxSize()) {
+                        when (index) {
+                            else -> {
+                                HomeMainPanel(
+                                    viewModel = viewModel,
+                                    topPadding = restHeaderHeight,
+                                    bottomPadding = bottomInsetPadding,
+                                    gridState = gridState,
+                                    listState = listState,
+                                )
+                            }
                         }
                     }
                 }

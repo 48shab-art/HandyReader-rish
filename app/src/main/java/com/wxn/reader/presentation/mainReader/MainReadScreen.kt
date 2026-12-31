@@ -394,15 +394,8 @@ fun MainReadScreen(viewModel: MainReadViewModel = hiltViewModel()) {
             onOpenExternal = { viewModel.openCurrentBookInExternalEditor(context) },
         )
 
-        val latestLoading by androidx.compose.runtime.rememberUpdatedState(isLoading)
-        androidx.compose.runtime.DisposableEffect(Unit) {
-            com.wxn.reader.presentation.bookReader.BookOpenPreWarmer.isReaderActive = true
-            onDispose {
-                com.wxn.reader.presentation.bookReader.BookOpenPreWarmer.isReaderActive = false
-                com.wxn.reader.navigation.BookTransitionState.isReturningFromBook = true
-                com.wxn.reader.data.source.local.PerfColorTelemetry.markReaderClosed(latestLoading)
-            }
-        }
+        val navigationLoading by viewModel.navigationLoading.collectAsStateWithLifecycle()
+        val continuousScrollLoading by viewModel.continuousScrollLoading.collectAsStateWithLifecycle()
         var showSlowLoadingSkeleton by remember { mutableStateOf(false) }
         LaunchedEffect(isLoading) {
             if (isLoading) {
@@ -410,6 +403,25 @@ fun MainReadScreen(viewModel: MainReadViewModel = hiltViewModel()) {
                 showSlowLoadingSkeleton = true
             } else {
                 showSlowLoadingSkeleton = false
+            }
+        }
+        val isAnyLoadingOverlayVisible = isLoading ||
+            navigationLoading.isLoading ||
+            continuousScrollLoading ||
+            (isLoading && showSlowLoadingSkeleton)
+        androidx.compose.runtime.SideEffect {
+            com.wxn.reader.data.source.local.PerfColorTelemetry.setReaderLoadingOverlayActive(
+                isAnyLoadingOverlayVisible
+            )
+        }
+        val latestLoading by androidx.compose.runtime.rememberUpdatedState(isAnyLoadingOverlayVisible)
+        androidx.compose.runtime.DisposableEffect(Unit) {
+            com.wxn.reader.presentation.bookReader.BookOpenPreWarmer.isReaderActive = true
+            onDispose {
+                com.wxn.reader.presentation.bookReader.BookOpenPreWarmer.isReaderActive = false
+                com.wxn.reader.navigation.BookTransitionState.isReturningFromBook = true
+                com.wxn.reader.data.source.local.PerfColorTelemetry.setReaderLoadingOverlayActive(false)
+                com.wxn.reader.data.source.local.PerfColorTelemetry.markReaderClosed(latestLoading)
             }
         }
 

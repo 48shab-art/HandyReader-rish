@@ -7,6 +7,8 @@ import com.wxn.base.util.numReplacer.ZhNumberReplacer
 import com.wxn.bookparser.domain.file.CachedFile
 import com.wxn.bookparser.exts.clearAllMarkdown
 import com.wxn.mobi.inative.NativeLib
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.yield
 import java.io.ByteArrayOutputStream
 import java.nio.charset.Charset
@@ -130,16 +132,17 @@ private val RE_ROMAN = Regex("(?<![A-Za-z])[IVXLCDM]+(?![A-Za-z])")
  */
 internal fun extractNumberSegment(title: String): String? {
     val ascii = RE_ASCII_DIGIT.find(title)?.value
-    val cjk = RE_CJK_DIGIT.find(title)?.value
-    val roman = RE_ROMAN.find(title)?.value
-
-    return when {
-        ascii != null && cjk != null -> null          // 混合数字降级
-        ascii != null -> ascii
-        cjk != null -> cjk
-        roman != null -> roman
-        else -> null
+    val hasCjkDigitChar = title.any {
+        it == '零' || it == '一' || it == '二' || it == '三' || it == '四' ||
+            it == '五' || it == '六' || it == '七' || it == '八' || it == '九' ||
+            it == '十' || it == '百' || it == '千' || it == '万' || it == '两'
     }
+    val cjk = if (hasCjkDigitChar) RE_CJK_DIGIT.find(title)?.value else null
+
+    if (ascii != null && cjk != null) return null          // 混合数字降级
+    if (ascii != null) return ascii
+    if (cjk != null) return cjk
+    return RE_ROMAN.find(title)?.value
 }
 
 private fun sanitizeChapterNumber(n: Int): Int? =
@@ -295,7 +298,7 @@ internal fun isTocLikeLine(line: String): Boolean {
  * 不做语义归一（不调 normalizeChapterName），保留原文以供字面比较。
  */
 internal fun normalizeForExactMatch(name: String): String =
-    name.replace('\u3000', ' ').trim()
+    if (name.indexOf('\u3000') >= 0) name.replace('\u3000', ' ').trim() else name.trim()
 
 /**
  * 检测文件中所有「子目录块」（sub-TOC）。
@@ -450,20 +453,55 @@ internal fun applyModeA(
     val entries = block.entries
     if (entries.size < TOC_MODE_MIN_ENTRIES) return null
 
-    // 预排序短行 lineIdx，避免每条 entry 都 sort 一次
-    val sortedShortLineIdxs = shortLineTexts.keys.sorted()
+    // Pre-sort and pre-normalize short lines ONCE (eliminates O(E*N) replace/trim churn).
+    val sortedShortLineIdxs = shortLineTexts.keys.sorted().toIntArray()
+    val normalizedTexts = Array(sortedShortLineIdxs.size) { i ->
+        normalizeForExactMatch(shortLineTexts[sortedShortLineIdxs[i]] ?: "")
+    }
+    val exactIndex = HashMap<String, MutableList<Int>>(sortedShortLineIdxs.size)
+    for (pos in sortedShortLineIdxs.indices) {
+        val norm = normalizedTexts[pos]
+        if (norm.isNotEmpty()) {
+            exactIndex.getOrPut(norm) { ArrayList(2) }.add(sortedShortLineIdxs[pos])
+        }
+    }
+
+    fun firstGreaterThan(arr: IntArray, target: Int): Int {
+        var lo = 0
+        var hi = arr.size
+        while (lo < hi) {
+            val mid = (lo + hi) ushr 1
+            if (arr[mid] <= target) lo = mid + 1 else hi = mid
+        }
+        return lo
+    }
+
+    fun firstGreaterInList(list: List<Int>, target: Int): Int {
+        var lo = 0
+        var hi = list.size
+        while (lo < hi) {
+            val mid = (lo + hi) ushr 1
+            if (list[mid] <= target) lo = mid + 1 else hi = mid
+        }
+        return if (lo < list.size) list[lo] else -1
+    }
 
     val matches = mutableListOf<Pair<TocEntry, Int>>()   // (entry, matchLineIdx)
     for (entry in entries) {
         val target = normalizeForExactMatch(entry.name)
         if (target.isEmpty()) continue
-        var foundLineIdx = -1
-        // 从 entry.lineIdx+1 扫描到文件末尾，找首个同名短行（startsWith 覆盖正文带后缀的情况）
-        for (lineIdx in sortedShortLineIdxs) {
-            if (lineIdx <= entry.lineIdx) continue
-            val lineText = shortLineTexts[lineIdx] ?: ""
-            val normalized = normalizeForExactMatch(lineText)
-            if (normalized == target || normalized.startsWith(target)) {
+        var foundLineIdx = exactIndex[target]?.let { firstGreaterInList(it, entry.lineIdx) } ?: -1
+        // Fallback prefix match starting strictly after entry.lineIdx (matches "标题 副标题" forms).
+        val firstPrefixIdx = firstGreaterThan(sortedShortLineIdxs, entry.lineIdx)
+        val upperBound = if (foundLineIdx >= 0) foundLineIdx else Int.MAX_VALUE
+        val targetFirst = target[0]
+        for (pos in firstPrefixIdx until sortedShortLineIdxs.size) {
+            val lineIdx = sortedShortLineIdxs[pos]
+            if (lineIdx >= upperBound) break
+            val normalized = normalizedTexts[pos]
+            if (normalized.isNotEmpty() && normalized[0] == targetFirst &&
+                normalized.length >= target.length && normalized.startsWith(target)
+            ) {
                 foundLineIdx = lineIdx
                 break
             }

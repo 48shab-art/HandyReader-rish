@@ -113,7 +113,7 @@ fun SetupNavGraph(startDestination: String) {
             }
             composable(
                 route = Screens.HomeScreen.route,
-                enterTransition = { fadeIn(animationSpec = tween(M3Motion.Duration.SHORT, easing = M3Motion.EmphasizedDecelerate)) },
+                enterTransition = { EnterTransition.None },
                 exitTransition = { ExitTransition.None },
                 popEnterTransition = { EnterTransition.None },
             ) {
