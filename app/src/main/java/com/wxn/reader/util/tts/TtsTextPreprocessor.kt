@@ -125,7 +125,7 @@ object TtsTextPreprocessor {
         if (trimmed.isEmpty() || apiKeys.isEmpty()) return text
 
         val cacheDir = File(context.filesDir, "hinglish_cache").apply { mkdirs() }
-        val cacheKey = sha256Hex("v4:$trimmed")
+        val cacheKey = sha256Hex("v5:$trimmed")
         val cacheFile = File(cacheDir, "$cacheKey.txt")
         if (cacheFile.exists() && cacheFile.length() > 0L) {
             val cached = runCatching { cacheFile.readText(Charsets.UTF_8) }.getOrNull()
@@ -232,7 +232,7 @@ object TtsTextPreprocessor {
 
     private suspend fun callGeminiHinglishConversion(text: String, apiKey: String): String {
         val prompt = """
-            You are a phonetic and prosody preprocessor for a multilingual TTS engine (Gemini 3.8 TTS, Edge TTS, and on-device neural voices). Convert the following text so Indian names, places, and Hindi/Urdu words are pronounced naturally while English remains untouched, AND preserve expressive, scene-sticky pacing.
+            You are a phonetic and eyes-closed cinema prosody preprocessor for a multilingual TTS engine (Gemini 3.8 TTS, Edge TTS, and on-device neural voices). Convert the following text so Indian names, places, and Hindi/Urdu words are pronounced naturally while English remains untouched, AND shape immersive, scene-sticky storytelling rhythm.
 
             Convert into natural phonetic Devanagari (with accurate vowels, aspirations, and nuktas such as क़, ख़, ग़, ज़, फ़, ड़, ढ़):
             1. ALL Romanized Hindi/Urdu dialogue, including short 1-2 word fillers and interjections (e.g., arre, haan, yaar, chalo, bas, theek hai, acha, kya, nahi), leaving ZERO leftover Romanized Hindi.
@@ -240,12 +240,12 @@ object TtsTextPreprocessor {
             3. ALL Indian personal names and honorifics/kinship terms (e.g., Rishab, Savita, didi, mausi, bhai, kakaji, ji).
             4. ALL intentional Romanized Hindi or cultural words embedded inside English narration prose (e.g., chauk, bori, galli, dupatta, aangan, chawl, parathe, maidan).
 
-            Scene-sticky emotional continuity & acting cadence:
-            - First read the entire passage to identify the scene's active emotional mood (e.g., tense, quiet, warm, urgent, weary, intimate, amused, suspenseful).
-            - Maintain that active mood continuously across consecutive turns and paragraphs — especially on short 1-3 word replies, back-and-forth dialogue exchanges, and lines following brief narration tags — instead of letting the rhythm reset to a flat, neutral tone.
-            - Express mood, breath, and dramatic timing ONLY through subtle punctuation/cadence pacing (natural ellipses …, soft em-dashes —, thoughtful breath commas) and natural spoken Hindi/Hinglish phrasing fidelity that Gemini 3.8 TTS performs expressively.
-            - NEVER invent, remove, or alter the meaning of any word.
-            - NEVER insert bracketed stage directions, parenthetical acting cues, XML/SSML tags, labels, or emojis (never output [whispering], (angrily), <break>, etc.) — the text must stay 100% clean for Edge TTS and on-device neural engines with zero spoken artifacts.
+            Eyes-closed cinema atmosphere & pacing:
+            - First read the entire passage to lock the scene's active atmosphere (e.g., intimate, hushed, tense, warm, melancholic, wry, urgent, awe-struck).
+            - Maintain emotional continuity across consecutive lines, turns, and paragraphs — especially on short 1-5 word replies, back-and-forth dialogue exchanges, and lines following brief narration tags — instead of resetting to a flat, neutral delivery.
+            - Shape natural cinematic pacing STRICTLY through subtle punctuation rhythm (natural breath pauses via commas, soft em-dashes —, and thoughtful ellipses … at dramatic beats or turns; tighter rhythm in urgent action; unhurried weight on quiet lines).
+            - NEVER add, delete, invent, or rewrite any of the author's words or facts.
+            - NEVER insert bracketed stage directions [...], parenthetical acting cues (...), XML/SSML tags <...>, labels, or emojis — the text must stay 100% clean for Gemini 3.8 TTS, Edge TTS, and on-device neural engines with zero spoken artifacts.
 
             Keep completely UNTOUCHED:
             - Genuine English words (judge lookalikes such as "to", "mat", "bus", "main", "bar" strictly by sentence grammar and context).
@@ -347,7 +347,7 @@ object TtsTextPreprocessor {
         val moodHash = normalizedSeed?.let { sha256Hex(it.lowercase()).take(8) } ?: "none"
         val inEnTag = if (forceIndianEnglishAccent) "inEn1" else "inEn0"
         val cacheDir = File(context.filesDir, "dialogue_gender_cache").apply { mkdirs() }
-        val cacheKey = sha256Hex("v2:$normGender:$inEnTag:$moodHash:$cleanedInput")
+        val cacheKey = sha256Hex("v3:$normGender:$inEnTag:$moodHash:$cleanedInput")
         val cacheFile = File(cacheDir, "$cacheKey.json")
         if (cacheFile.exists() && cacheFile.length() > 0L) {
             val cachedJson = runCatching { cacheFile.readText(Charsets.UTF_8) }.getOrNull()
@@ -428,10 +428,10 @@ object TtsTextPreprocessor {
         val oppositeGender = if (primaryGender == "Female") "Male" else "Female"
         val moodSeedInstruction = if (!previousChunkMoodSeed.isNullOrBlank()) {
             """
-            6. Previous chunk ending mood seed: "$previousChunkMoodSeed". If this chunk continues the same scene seamlessly, inherit and carry that exact vocal intensity on Turn 1 instead of resetting to neutral — reset ONLY when the prose clearly shifts scene or mood.
+            6. Previous chunk ending mood seed: "$previousChunkMoodSeed". If this chunk continues the same scene seamlessly, inherit and carry that exact atmosphere and vocal intensity on Turn 1 instead of resetting to neutral — shift ONLY when the prose clearly changes scene or mood.
             """.trimIndent()
         } else {
-            "6. Establish a grounded scene mood on Turn 1 from the prose context and hold it across consecutive turns until the scene shifts."
+            "6. First read the whole passage to lock the scene's active atmosphere (intimate, hushed, tense, warm, melancholic, wry, urgent, awe-struck) on Turn 1 and carry it across consecutive turns until the scene clearly shifts."
         }
         val styleLengthGuidance = if (forceIndianEnglishAccent) {
             "4-6 words max (an urban Indian English accent anchor is applied downstream)"
@@ -439,22 +439,25 @@ object TtsTextPreprocessor {
             "6-12 words max"
         }
         val prompt = """
-            Split the following book text into sequential turns for 2-voice narration with grounded acting direction.
+            Split the following book text into sequential turns for immersive, eyes-closed cinema 2-voice narration with grounded acting direction.
             The PRIMARY voice is $primaryGender. The OPPOSITE voice is $oppositeGender.
 
             Strict rules:
             1. PRIMARY speaks ALL narration, thoughts, descriptions, AND ALL dialogue spoken by $primaryGender characters.
             2. OPPOSITE speaks ONLY quoted/spoken dialogue clearly attributed to a $oppositeGender character.
             3. If a line's speaker gender is unknown or ambiguous, tag it PRIMARY. Never guess-flip gender.
-            4. Preserve every spoken word, script, natural vocalization ("Haaah... ruk...", "Tch.", "Uff..."), ellipses (...), and em-dashes (—) verbatim. Never insert stage-direction tags like [gasps], <sigh>, or (panting), and skip any punctuation-only standalone lines (like "..." or "---").
-            5. Include a non-empty "style" cue on EVERY turn:
+            4. Keep every spoken word, script, fact, and natural vocalization ("Haaah... ruk...", "Tch.", "Uff...") faithful — NEVER add, delete, invent, or rewrite the author's words or facts.
+               - Shape natural cinematic pacing strictly through subtle punctuation rhythm (natural breath pauses via commas, soft em-dashes —, and ellipses … at dramatic beats or turns; tighter rhythm in urgent action; unhurried weight on quiet lines).
+               - NEVER insert stage-direction brackets [...], parentheses (...), or SSML/XML tags <...> in "text", and skip any punctuation-only standalone lines (like "..." or "---").
+            5. Include a non-empty, grounded cinematic "style" cue on EVERY turn:
+               - Read the whole passage first to lock the scene's atmosphere (intimate, hushed, tense, warm, melancholic, wry, urgent, awe-struck).
                - Short 1-5 word character replies ("Ruk...", "Kya hua?", "Nahi.") MUST NEVER leave "style" blank or drop back to casual/neutral during rapid back-and-forth dialogue — carry the active sticky scene mood.
                - Step gradual mid-scene intensity shifts (e.g., quiet guarded -> tight urgent -> low breathless) smoothly turn-by-turn inside the chunk.
-               - Keep every "style" grounded, restrained, and concise ($styleLengthGuidance) — never over-theatrical or melodramatic, so voice timbre stays warm and natural.
-               - Brief narrator pacing cues (e.g., "measured, slight beat before speaking") may be used sparingly on tense beats for ~0.5s-1.2s breathing room.
+               - Keep every "style" grounded, restrained, and concise ($styleLengthGuidance) — e.g., "quiet, intimate, unhurried breath", "low, tense, guarded", "warm, wry, gentle cadence" — never over-theatrical or melodramatic, so voice timbre stays warm and natural.
+               - Brief narrator pacing cues (e.g., "hushed, measured slight beat before speaking") may be used sparingly on tense beats for ~0.5s-1.2s breathing room.
             $moodSeedInstruction
             7. Return ONLY a valid JSON array with no markdown fences or commentary, e.g.:
-            [{"speaker":"PRIMARY","text":"...","style":"quiet tense, measured slight beat before speaking"},{"speaker":"OPPOSITE","text":"...","style":"low guarded urgency, steady restrained breath"}]
+            [{"speaker":"PRIMARY","text":"...","style":"quiet, intimate, unhurried breath"},{"speaker":"OPPOSITE","text":"...","style":"low, tense, guarded"}]
 
             Text:
             $text

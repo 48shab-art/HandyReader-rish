@@ -208,6 +208,10 @@ object BookTransitionState {
     var catchTriggerSeq: Int by mutableIntStateOf(0)
         private set
 
+    @Volatile
+    var catchTriggerTimestampMs: Long = 0L
+        private set
+
     var animationStyle: BookOpenAnimationStyle by mutableStateOf(BookOpenAnimationStyle.ORIGIN_ZOOM)
 
     private fun isValidRect(rect: Rect?): Boolean =
@@ -392,6 +396,7 @@ object BookTransitionState {
         catchIncomingOffsetX = incomingOffsetX
         catchIncomingOffsetY = incomingOffsetY
         catchingBookId = bookId
+        catchTriggerTimestampMs = SystemClock.elapsedRealtime()
         catchTriggerSeq++
     }
 }
@@ -421,8 +426,13 @@ fun Modifier.sharedBookCoverBounds(
     val catchScale = remember(bookId) { Animatable(1f) }
     val catchTx = remember(bookId) { Animatable(0f) }
     val catchTy = remember(bookId) { Animatable(0f) }
-    var lastHandledSeq by remember(bookId) {
-        mutableIntStateOf(BookTransitionState.catchTriggerSeq)
+    var consumedCatchSeq by remember(bookId) {
+        val pendingForThisBook = BookTransitionState.catchingBookId == bookId &&
+            (SystemClock.elapsedRealtime() - BookTransitionState.catchTriggerTimestampMs) in 0L..200L
+        mutableIntStateOf(
+            if (pendingForThisBook) (BookTransitionState.catchTriggerSeq - 1).coerceAtLeast(0)
+            else BookTransitionState.catchTriggerSeq
+        )
     }
     val targetBookId = BookTransitionState.catchingBookId
     val currentSeq = BookTransitionState.catchTriggerSeq
@@ -447,31 +457,44 @@ fun Modifier.sharedBookCoverBounds(
     }
 
     LaunchedEffect(currentSeq, targetBookId) {
-        if (currentSeq > lastHandledSeq) {
-            lastHandledSeq = currentSeq
-            if (targetBookId == bookId) {
-                val maxShiftPx = 10f * density
-                val rawX = BookTransitionState.catchIncomingOffsetX
-                val rawY = BookTransitionState.catchIncomingOffsetY
-                val shiftX = rawX.coerceIn(-maxShiftPx, maxShiftPx)
-                val shiftY = rawY.coerceIn(-maxShiftPx, maxShiftPx)
-                val stepSpec = tween<Float>(durationMillis = 75, easing = FastOutSlowInEasing)
-                val settleSpec = spring<Float>(dampingRatio = 0.56f, stiffness = 480f)
+        if (currentSeq > consumedCatchSeq) {
+            consumedCatchSeq = currentSeq
+            if (targetBookId == bookId && isTabActive) {
+                val ageMs = SystemClock.elapsedRealtime() - BookTransitionState.catchTriggerTimestampMs
+                if (ageMs in 0L..500L) {
+                    val maxShiftPx = 9f * density
+                    val rawX = BookTransitionState.catchIncomingOffsetX
+                    val rawY = BookTransitionState.catchIncomingOffsetY
+                    val shiftX = rawX.coerceIn(-maxShiftPx, maxShiftPx)
+                    val shiftY = rawY.coerceIn(-maxShiftPx, maxShiftPx)
+                    val impactSpec = tween<Float>(durationMillis = 45, easing = FastOutSlowInEasing)
+                    val reboundSpec = tween<Float>(durationMillis = 85, easing = FastOutSlowInEasing)
+                    val settleSpec = spring<Float>(dampingRatio = 0.52f, stiffness = 420f)
 
-                catchScale.snapTo(1f)
-                catchTx.snapTo(0f)
-                catchTy.snapTo(0f)
+                    catchScale.snapTo(1f)
+                    catchTx.snapTo(0f)
+                    catchTy.snapTo(0f)
 
-                val stepScale = launch { catchScale.animateTo(1.14f, stepSpec) }
-                val stepX = launch { catchTx.animateTo(shiftX, stepSpec) }
-                val stepY = launch { catchTy.animateTo(shiftY, stepSpec) }
-                stepScale.join()
-                stepX.join()
-                stepY.join()
+                    // Phase 1: absorb incoming momentum with brief impact cushion (1.0 -> 0.94).
+                    val impactScale = launch { catchScale.animateTo(0.94f, impactSpec) }
+                    val impactX = launch { catchTx.animateTo(shiftX, impactSpec) }
+                    val impactY = launch { catchTy.animateTo(shiftY, impactSpec) }
+                    impactScale.join()
+                    impactX.join()
+                    impactY.join()
 
-                launch { catchScale.animateTo(1f, settleSpec) }
-                launch { catchTx.animateTo(0f, settleSpec) }
-                launch { catchTy.animateTo(0f, settleSpec) }
+                    // Phase 2: rebound pop (0.94 -> 1.12) while translation springs back toward rest.
+                    val reboundScale = launch { catchScale.animateTo(1.12f, reboundSpec) }
+                    val settleX = launch { catchTx.animateTo(0f, settleSpec) }
+                    val settleY = launch { catchTy.animateTo(0f, settleSpec) }
+                    reboundScale.join()
+
+                    // Phase 3: settle smoothly back to 1.0f with lively ball-catch spring.
+                    val settleScale = launch { catchScale.animateTo(1f, settleSpec) }
+                    settleScale.join()
+                    settleX.join()
+                    settleY.join()
+                }
             }
         }
     }
@@ -697,14 +720,14 @@ fun BookTransitionContainer(
         val startRot = cardRotationZ
         val arcLiftPx = CLOSE_ARC_LIFT_DP * density
 
-        val dirDx = startTx - endTx
-        val dirDy = startTy - endTy
+        val dirDx = endTx - startTx
+        val dirDy = endTy - startTy
         val dirLen = hypot(dirDx, dirDy)
         val catchShiftPx = CATCH_SHIFT_DP * density
         val (catchOffsetX, catchOffsetY) = if (dirLen > 1f) {
             (dirDx / dirLen) * catchShiftPx to (dirDy / dirLen) * catchShiftPx
         } else {
-            0f to -(6f * density)
+            0f to (6f * density)
         }
 
         // Hold physical display bezel corner radius and drop scrim/border overdraw during close flight.
@@ -736,7 +759,8 @@ fun BookTransitionContainer(
                     cardScale = lerp(startScale, endScale, t)
                     cardRotationZ = lerp(startRot, 0f, t)
                     // Solid slide: stay 100% opaque all the way to landing (zero saveLayer / scrim overdraw).
-                    if (!catchTriggered && t >= 0.85f) {
+                    // Fire catch right at handoff (t >= 0.96f) so bounce plays visibly as the cover is revealed.
+                    if (!catchTriggered && t >= 0.96f) {
                         catchTriggered = true
                         BookTransitionState.triggerCoverCatch(
                             bookId = effectiveBookId,
@@ -781,8 +805,8 @@ fun BookTransitionContainer(
         if (controller.closeInProgress) return@PredictiveBackHandler
         activeMotionJob?.cancel()
         val bezelCornerDp = currentBezelCornerDp()
-        val maxDragTxPx = 28f * density
-        val maxDragTyPx = 42f * density
+        val maxDragTxPx = 68f * density
+        val maxDragTyPx = 92f * density
         var startTouchX = Float.NaN
         var startTouchY = Float.NaN
         var swipeEdge = 0
@@ -812,10 +836,12 @@ fun BookTransitionContainer(
                     // Snap to physical bezel corner radius the exact millisecond drag starts.
                     cardCornerDp = bezelCornerDp
                 }
-                // Straight centered zoom-in on back swipe: zero sideways shift and zero tilt.
-                cardTx = 0f
-                cardTy = 0f
-                cardScale = lerp(1.0f, 0.90f, p)
+                val rawDx = event.touchX - startTouchX
+                val rawDy = event.touchY - startTouchY
+                // Responsive 2D thumb tracking with zero forced sideways bias and zero tilt.
+                cardTx = (rawDx * 0.32f).coerceIn(-maxDragTxPx, maxDragTxPx)
+                cardTy = (rawDy * 0.38f).coerceIn(-maxDragTyPx, maxDragTyPx)
+                cardScale = lerp(1.0f, 0.85f, p)
                 cardRotationZ = 0f
                 scrimAlpha = lerp(0.12f, 0.02f, p)
             }

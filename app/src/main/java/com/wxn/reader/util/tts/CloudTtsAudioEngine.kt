@@ -1598,6 +1598,7 @@ class CloudTtsAudioEngine(
 
                 var speakerVoices: Map<String, String>? = null
                 var structuredTurns: List<GeminiTtsClient.StructuredSpeechTurn>? = null
+                var effectiveChunkStyle = effectiveStyle
                 if (config.dualVoiceHindiDialogue) {
                     val ctx = chunkCache?.context
                     val primaryGender = TtsVoiceCatalog.findGeminiVoice(primaryCoreVoice).gender
@@ -1618,6 +1619,13 @@ class CloudTtsAudioEngine(
                         previousChunkMoodSeed = endingMoodSeed
                         lastMoodSeedChapterIndex = chapterIndex
                         lastMoodSeedChunkIndex = chunk.chunkIndex
+                    }
+                    val chunkStyleSeed = taggedTurns
+                        ?.firstOrNull { !it.style.isNullOrBlank() }
+                        ?.style?.trim()?.takeIf { it.isNotEmpty() }
+                        ?: endingMoodSeed
+                    if (chunkStyleSeed != null) {
+                        effectiveChunkStyle = chunkStyleSeed
                     }
                     val hasBoth = taggedTurns != null &&
                         taggedTurns.any { !it.useOppositeVoice } &&
@@ -1646,7 +1654,7 @@ class CloudTtsAudioEngine(
                     apiKeys = keys,
                     model = config.geminiModel,
                     voice = config.geminiVoice,
-                    stylePrompt = effectiveStyle,
+                    stylePrompt = effectiveChunkStyle,
                     alternateModel = true,
                     speakerVoices = speakerVoices,
                     turns = structuredTurns,

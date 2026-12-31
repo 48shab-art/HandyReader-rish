@@ -44,6 +44,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.hilt.navigation.compose.hiltViewModel
+import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.wxn.base.bean.Book
 import com.wxn.reader.R
@@ -72,17 +73,21 @@ fun HomeOverviewPanel(
     showGreeting: Boolean = false,
     viewModel: HomeOverviewViewModel = hiltViewModel(),
 ) {
-    val heroBook by viewModel.heroBook.collectAsStateWithLifecycle()
-    val recentBooks by viewModel.recentBooks.collectAsStateWithLifecycle()
-    val recentToggle by viewModel.recentToggle.collectAsStateWithLifecycle()
+    val heroBook by viewModel.heroBook.collectAsStateWithLifecycle(minActiveState = Lifecycle.State.CREATED)
+    val recentBooks by viewModel.recentBooks.collectAsStateWithLifecycle(minActiveState = Lifecycle.State.CREATED)
+    val recentToggle by viewModel.recentToggle.collectAsStateWithLifecycle(minActiveState = Lifecycle.State.CREATED)
     val heatmapData by viewModel.heatmapData.collectAsStateWithLifecycle()
-    val isInitialLoading by viewModel.isInitialLoading.collectAsStateWithLifecycle()
+    val isInitialLoading by viewModel.isInitialLoading.collectAsStateWithLifecycle(minActiveState = Lifecycle.State.CREATED)
     val layoutDirection = LocalLayoutDirection.current
     val density = LocalDensity.current
     val isAmoled = LocalAmoledBlack.current
     val navBarBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
-    val statusBarTop = WindowInsets.statusBars.union(WindowInsets.displayCutout)
-        .asPaddingValues().calculateTopPadding()
+    val statusBarInsets = WindowInsets.statusBars
+    val displayCutoutInsets = WindowInsets.displayCutout
+    val topInsets = remember(statusBarInsets, displayCutoutInsets) {
+        statusBarInsets.union(displayCutoutInsets)
+    }
+    val statusBarTop = topInsets.asPaddingValues().calculateTopPadding()
     val headerTop = contentPadding.calculateTopPadding().coerceAtLeast(statusBarTop + 64.dp)
     val bottomContentPadding = (contentPadding.calculateBottomPadding() + 48.dp)
         .coerceAtLeast(156.dp + navBarBottom) + extraBottomPadding
@@ -208,14 +213,16 @@ fun HomeOverviewPanel(
             }
         }
 
-        TopHeaderScrollFade(
-            fadeHeight = headerTop + 10.dp,
-            modifier = Modifier
-                .align(Alignment.TopCenter)
-                .graphicsLayer {
-                    alpha = if (isInitialLoading) 0f else scrollFadeAlpha
-                },
-        )
+        if (!isInitialLoading && scrollFadeAlpha > 0.001f) {
+            TopHeaderScrollFade(
+                fadeHeight = headerTop + 10.dp,
+                modifier = Modifier
+                    .align(Alignment.TopCenter)
+                    .graphicsLayer {
+                        alpha = scrollFadeAlpha
+                    },
+            )
+        }
     }
 }
 

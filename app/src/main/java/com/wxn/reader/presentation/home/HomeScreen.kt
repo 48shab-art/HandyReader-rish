@@ -139,11 +139,11 @@ fun HomeScreen(
     val purchaseHelper: PurchaseHelper = PurchaseHelperController.current
     val navController = LocalNavController.current
 
-    val appPreferences by viewModel.appPreferences.collectAsStateWithLifecycle()
-    val shelves by viewModel.shelves.collectAsStateWithLifecycle()
+    val appPreferences by viewModel.appPreferences.collectAsStateWithLifecycle(minActiveState = androidx.lifecycle.Lifecycle.State.CREATED)
+    val shelves by viewModel.shelves.collectAsStateWithLifecycle(minActiveState = androidx.lifecycle.Lifecycle.State.CREATED)
     val searchQuery by viewModel.searchQuery.collectAsStateWithLifecycle()
-    val booksInShelf by viewModel.booksInShelfSet.collectAsStateWithLifecycle()
-    val books by viewModel.books.collectAsStateWithLifecycle()
+    val booksInShelf by viewModel.booksInShelfSet.collectAsStateWithLifecycle(minActiveState = androidx.lifecycle.Lifecycle.State.CREATED)
+    val books by viewModel.books.collectAsStateWithLifecycle(minActiveState = androidx.lifecycle.Lifecycle.State.CREATED)
 
     val importProgress by viewModel.importProgressState.collectAsStateWithLifecycle()
     val snackbarHostState = remember { SnackbarHostState() }
@@ -867,12 +867,12 @@ fun HomeScreen(
                         }
                     } else {
                         Box(modifier = Modifier.fillMaxSize()) {
-                            var previousTabRow by remember { mutableIntStateOf(selectedTabRow) }
-                            var trackedTabRow by remember { mutableIntStateOf(selectedTabRow) }
-                            if (selectedTabRow != trackedTabRow) {
-                                previousTabRow = trackedTabRow
-                                trackedTabRow = selectedTabRow
+                            val tabTrack = remember { intArrayOf(selectedTabRow, selectedTabRow) }
+                            if (selectedTabRow != tabTrack[1]) {
+                                tabTrack[0] = tabTrack[1]
+                                tabTrack[1] = selectedTabRow
                             }
+                            val previousTabRow = tabTrack[0]
                             val transitionDirection = if (selectedTabRow >= previousTabRow) 1f else -1f
 
                             if (0 in effectiveVisitedTabs) {
@@ -1446,20 +1446,22 @@ private fun FabGuideTooltip(
                 .alpha(0.7f),
             contentScale = ContentScale.Crop
         )
+        val bgColor = MaterialTheme.colorScheme.background
+        val gradientBrush = remember(bgColor) {
+            Brush.verticalGradient(
+                colors = listOf(
+                    Color.Transparent,
+                    bgColor.copy(alpha = 0.5f),
+                    bgColor
+                ),
+                startY = 0f,
+                endY = 2000f
+            )
+        }
         // Gradient overlay
         Box(                    //默认背景
             modifier = Modifier.fillMaxSize()
-                .background(
-                    brush = Brush.verticalGradient(
-                        colors = listOf(
-                            Color.Transparent,
-                            MaterialTheme.colorScheme.background.copy(alpha = 0.5f),
-                            MaterialTheme.colorScheme.background
-                        ),
-                        startY = 0f,
-                        endY = 2000f
-                    )
-                )
+                .background(brush = gradientBrush)
         )
     } else {
         //默认纯色背景

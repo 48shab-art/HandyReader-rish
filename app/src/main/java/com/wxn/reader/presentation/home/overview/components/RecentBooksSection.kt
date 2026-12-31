@@ -134,6 +134,13 @@ fun RecentBooksSection(
     }
 }
 
+private val RecentCoverBottomScrimBrush = Brush.verticalGradient(
+    colors = listOf(
+        Color.Transparent,
+        Color.Black.copy(alpha = 0.58f),
+    )
+)
+
 @Composable
 private fun RecentBookCover(book: Book, onClick: () -> Unit) {
     val formatLabel = resolveBookFormatLabel(book)
@@ -142,7 +149,6 @@ private fun RecentBookCover(book: Book, onClick: () -> Unit) {
     Column(
         modifier = Modifier
             .width(96.dp)
-            .clip(RoundedCornerShape(18.dp))
             .clickable(onClick = {
                 com.wxn.reader.navigation.BookTransitionState.prepareOpen(
                     bookId = book.id,
@@ -183,14 +189,7 @@ private fun RecentBookCover(book: Book, onClick: () -> Unit) {
                     .align(Alignment.BottomCenter)
                     .fillMaxWidth()
                     .height(44.dp)
-                    .background(
-                        Brush.verticalGradient(
-                            colors = listOf(
-                                Color.Transparent,
-                                Color.Black.copy(alpha = 0.58f),
-                            )
-                        )
-                    ),
+                    .background(RecentCoverBottomScrimBrush),
             )
             Row(
                 modifier = Modifier
