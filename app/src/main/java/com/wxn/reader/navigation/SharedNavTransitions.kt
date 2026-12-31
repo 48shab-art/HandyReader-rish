@@ -812,24 +812,12 @@ fun BookTransitionContainer(
                     // Snap to physical bezel corner radius the exact millisecond drag starts.
                     cardCornerDp = bezelCornerDp
                 }
-                val rawDx = event.touchX - startTouchX
-                val rawDy = event.touchY - startTouchY
-                val edgeBiasPx = when (swipeEdge) {
-                    BackEventCompat.EDGE_LEFT -> p * 12f * density
-                    BackEventCompat.EDGE_RIGHT -> -p * 12f * density
-                    else -> 0f
-                }
-                val tiltSign = when (swipeEdge) {
-                    BackEventCompat.EDGE_LEFT -> 1f
-                    BackEventCompat.EDGE_RIGHT -> -1f
-                    else -> 0f
-                }
-                // Compact inward-scaled drag avoids shoving the page far right before flying left into a cover.
-                cardTx = (rawDx * 0.14f + edgeBiasPx).coerceIn(-maxDragTxPx, maxDragTxPx)
-                cardTy = (rawDy * 0.24f).coerceIn(-maxDragTyPx, maxDragTyPx)
-                cardScale = lerp(1.0f, 0.84f, p)
-                cardRotationZ = tiltSign * p * 1.1f
-                scrimAlpha = lerp(0.14f, 0.03f, p)
+                // Straight centered zoom-in on back swipe: zero sideways shift and zero tilt.
+                cardTx = 0f
+                cardTy = 0f
+                cardScale = lerp(1.0f, 0.90f, p)
+                cardRotationZ = 0f
+                scrimAlpha = lerp(0.12f, 0.02f, p)
             }
             if (controller.closeInProgress) {
                 tracker.cancel()

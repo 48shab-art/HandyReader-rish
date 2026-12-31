@@ -157,6 +157,10 @@ fun FloatingPillNavigationBar(
     val tabHeight = if (compactMode) 46.dp else 54.dp
 
     LaunchedEffect(selectedTabRow) {
+        var leftJob: kotlinx.coroutines.Job? = null
+        var widthJob: kotlinx.coroutines.Job? = null
+        var lastTargetLeft = Float.NaN
+        var lastTargetWidth = Float.NaN
         snapshotFlow {
             val idx = selectedTabRow.coerceIn(0, tabs.lastIndex)
             tabLefts[idx] to tabWidths[idx]
@@ -164,12 +168,22 @@ fun FloatingPillNavigationBar(
             if (isDraggingPill || targetWidth <= 1f) return@collect
             if (!hasInitializedPill) {
                 hasInitializedPill = true
+                lastTargetLeft = targetLeft
+                lastTargetWidth = targetWidth
                 pillLeftPx.snapTo(targetLeft)
                 pillWidthPx.snapTo(targetWidth)
-            } else {
-                val settleSpec = spring<Float>(dampingRatio = 0.80f, stiffness = 480f)
-                launch { pillLeftPx.animateTo(targetLeft, settleSpec) }
-                launch { pillWidthPx.animateTo(targetWidth, settleSpec) }
+            } else if (
+                lastTargetLeft.isNaN() ||
+                abs(targetLeft - lastTargetLeft) > 1f ||
+                abs(targetWidth - lastTargetWidth) > 1f
+            ) {
+                lastTargetLeft = targetLeft
+                lastTargetWidth = targetWidth
+                val settleSpec = spring<Float>(dampingRatio = 0.90f, stiffness = 850f)
+                leftJob?.cancel()
+                widthJob?.cancel()
+                leftJob = launch { pillLeftPx.animateTo(targetLeft, settleSpec) }
+                widthJob = launch { pillWidthPx.animateTo(targetWidth, settleSpec) }
             }
         }
     }
@@ -327,8 +341,8 @@ fun FloatingPillNavigationBar(
                         Row(
                             modifier = Modifier.animateContentSize(
                                 animationSpec = spring(
-                                    dampingRatio = Spring.DampingRatioMediumBouncy,
-                                    stiffness = Spring.StiffnessMediumLow,
+                                    dampingRatio = 0.95f,
+                                    stiffness = 850f,
                                 )
                             ),
                             horizontalArrangement = Arrangement.spacedBy(if (compactMode) 6.dp else 4.dp),
@@ -342,8 +356,8 @@ fun FloatingPillNavigationBar(
                                             val left = coords.positionInParent().x
                                             val width = coords.size.width.toFloat()
                                             if (width > 1f) {
-                                                tabLefts[idx] = left
-                                                tabWidths[idx] = width
+                                                if (abs(tabLefts[idx] - left) > 0.5f) tabLefts[idx] = left
+                                                if (abs(tabWidths[idx] - width) > 0.5f) tabWidths[idx] = width
                                             }
                                         }
                                         if (idx == 1) {

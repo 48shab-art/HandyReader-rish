@@ -280,7 +280,7 @@ class TxtTextParser @Inject constructor(
     // ── §3.3.4 老书迁移触发 ──
 
     override fun needsRescanForMigration(chapters: List<BookChapter>): Boolean =
-        // 转发到顶层 fun——纯函数（不读实例字段），让纯 JVM 单元测试可直接调用顶层实现，
+        (// 转发到顶层 fun——纯函数（不读实例字段），让纯 JVM 单元测试可直接调用顶层实现，) || chapters.any { it.wordCount > 55_000L }
         // 避免 TxtTextParserMigrationTest 用"镜像纯逻辑"反模式（详见
         // docs/reviews/2026-07-18-txt-chapter-scanner-review-of-review.md §D2）。
         com.wxn.bookparser.parser.txt.needsRescanForMigration(chapters)

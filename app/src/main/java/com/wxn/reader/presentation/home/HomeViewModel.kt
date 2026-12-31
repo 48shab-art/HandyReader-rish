@@ -1630,10 +1630,9 @@ class HomeViewModel
             // Wait until the ~360ms open flight finishes and the opaque reader covers Home.
             // Super-fast closes (<420ms) land cleanly on the original Recently Added slot;
             // closes after ~0.5s+ glide straight into the already-updated Hero Card.
-            delay(420L)
+            delay(380L)
             if (heroPromotionSeq.get() != openToken) return@launch
-            if (!com.wxn.reader.presentation.bookReader.BookOpenPreWarmer.isReaderActive ||
-                com.wxn.reader.navigation.BookTransitionState.isCloseInFlight ||
+            if (com.wxn.reader.navigation.BookTransitionState.isCloseInFlight ||
                 (com.wxn.reader.navigation.BookTransitionState.activeBookId > 0L &&
                     com.wxn.reader.navigation.BookTransitionState.activeBookId != openedBook.id)
             ) {
