@@ -7,6 +7,7 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkVertically
 import androidx.compose.animation.slideInVertically
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -18,6 +19,7 @@ import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.displayCutout
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
@@ -41,6 +43,8 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
@@ -63,7 +67,6 @@ import com.wxn.reader.navigation.buildReaderRoute
 import com.wxn.reader.presentation.bookDetails.components.EditMetadataModal
 import com.wxn.reader.presentation.home.components.GridLayout
 import com.wxn.reader.presentation.home.components.ListLayout
-import com.wxn.reader.presentation.home.components.TopHeaderScrollFade
 import com.wxn.reader.presentation.sharedComponents.Shelves
 import com.wxn.reader.presentation.sharedComponents.dialogs.AddShelfDialog
 import kotlin.math.roundToInt
@@ -160,81 +163,92 @@ fun HomeShelfsPanel(
                 }
             }
 
-            TopHeaderScrollFade(
-                fadeHeight = if (selectionMode) headerTop + 10.dp else headerRowHeightDp + shelvesHeightDp + 16.dp,
-                modifier = Modifier
-                    .align(Alignment.TopCenter)
-                    .graphicsLayer { alpha = scrollFadeAlpha },
-            )
-
-            // Non-overlapping vertical header column: the title slot always reserves at least
-            // headerTop height so the Shelves chip strip stays cleanly below both the large
-            // and collapsed compact "Library" titles at every scroll offset and font scale.
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
                     .align(Alignment.TopCenter),
             ) {
-                Box(
+                Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .defaultMinSize(minHeight = headerTop)
-                        .onSizeChanged { headerRowHeightPx = it.height }
-                        .padding(
-                            start = 20.dp,
-                            end = 20.dp,
-                            top = statusBarTop + 6.dp,
-                            bottom = 10.dp,
-                        ),
-                    contentAlignment = Alignment.CenterStart,
+                        .background(MaterialTheme.colorScheme.background),
                 ) {
-                    if (!selectionMode) {
-                        Text(
-                            text = stringResource(R.string.library),
-                            style = MaterialTheme.typography.displaySmall.copy(
-                                fontSize = 32.sp,
-                                lineHeight = 38.sp,
-                                fontWeight = FontWeight.Bold,
-                                letterSpacing = (-0.5).sp,
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .defaultMinSize(minHeight = headerTop)
+                            .onSizeChanged { headerRowHeightPx = it.height }
+                            .padding(
+                                start = 20.dp,
+                                end = 20.dp,
+                                top = statusBarTop + 6.dp,
+                                bottom = 10.dp,
                             ),
-                            color = MaterialTheme.colorScheme.onBackground,
-                            maxLines = 1,
-                            modifier = Modifier
-                                .defaultMinSize(minHeight = largeHeadingHeightDp)
-                                .graphicsLayer {
-                                    // Fade out completely before CustomTopAppBar's compact title starts fading in (0.35f).
-                                    alpha = (1f - effectiveCollapse * 2.5f).coerceIn(0f, 1f)
-                                    translationY = -effectiveCollapse * 8.dp.toPx()
-                                },
+                        contentAlignment = Alignment.CenterStart,
+                    ) {
+                        if (!selectionMode) {
+                            Text(
+                                text = stringResource(R.string.library),
+                                style = MaterialTheme.typography.displaySmall.copy(
+                                    fontSize = 32.sp,
+                                    lineHeight = 38.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    letterSpacing = (-0.5).sp,
+                                ),
+                                color = MaterialTheme.colorScheme.onBackground,
+                                maxLines = 1,
+                                modifier = Modifier
+                                    .defaultMinSize(minHeight = largeHeadingHeightDp)
+                                    .graphicsLayer {
+                                        // Fade out completely before CustomTopAppBar's compact title starts fading in (0.35f).
+                                        alpha = (1f - effectiveCollapse * 2.5f).coerceIn(0f, 1f)
+                                        translationY = -effectiveCollapse * 8.dp.toPx()
+                                    },
+                            )
+                        }
+                    }
+
+                    androidx.compose.animation.AnimatedVisibility(
+                        visible = !selectionMode,
+                        enter = fadeIn(tween(180)) + expandVertically(tween(200)),
+                        exit = fadeOut(tween(140)) + shrinkVertically(tween(160)),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .onSizeChanged { shelvesHeightPx = it.height },
+                    ) {
+                        Shelves(
+                            appPreferences = appPreferences!!,
+                            shelves = shelves,
+                            selectedTab = selectedTab,
+                            activeQuickFilter = activeQuickFilter,
+                            onQuickFilterSelected = { filter ->
+                                viewModel.selectFormatFilter(filter)
+                            },
+                            onTabSelected = { index ->
+                                selectedTab = index
+                            },
+                            onShowAddShelfDialog = {
+                                viewModel.clearBookSelection()
+                                showAddShelfDialog = true
+                            }
                         )
                     }
                 }
 
-                androidx.compose.animation.AnimatedVisibility(
-                    visible = !selectionMode,
-                    enter = fadeIn(tween(180)) + expandVertically(tween(200)),
-                    exit = fadeOut(tween(140)) + shrinkVertically(tween(160)),
+                Box(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .onSizeChanged { shelvesHeightPx = it.height },
-                ) {
-                    Shelves(
-                        appPreferences = appPreferences!!,
-                        shelves = shelves,
-                        selectedTab = selectedTab,
-                        activeQuickFilter = activeQuickFilter,
-                        onQuickFilterSelected = { filter ->
-                            viewModel.selectFormatFilter(filter)
-                        },
-                        onTabSelected = { index ->
-                            selectedTab = index
-                        },
-                        onShowAddShelfDialog = {
-                            viewModel.clearBookSelection()
-                            showAddShelfDialog = true
-                        }
-                    )
-                }
+                        .height(14.dp)
+                        .graphicsLayer { alpha = scrollFadeAlpha }
+                        .background(
+                            Brush.verticalGradient(
+                                colors = listOf(
+                                    MaterialTheme.colorScheme.background,
+                                    Color.Transparent,
+                                )
+                            )
+                        ),
+                )
             }
         }
 

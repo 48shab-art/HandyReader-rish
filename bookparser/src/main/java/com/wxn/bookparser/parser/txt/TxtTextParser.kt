@@ -147,6 +147,7 @@ class TxtTextParser @Inject constructor(
 
     override suspend fun parseChapterInfo(bookId: Long, cachedFile: CachedFile): List<BookChapter> {
         return try {
+            chapterCaches.remove(bookId)
             scanWithMemo(bookId, cachedFile).chapters
         } catch (e: NotTextFileException) {
             // ★ 二进制守卫命中：明确上抛，让 MainReadViewModel 映射到 BookReaderUiState.Error
@@ -216,8 +217,12 @@ class TxtTextParser @Inject constructor(
     ): List<ReaderText> {
         var resolvedUrl = chapter.chapterUrl
         var resolvedCharset = charsetName
-        if (resolvedUrl.isNullOrBlank() || !resolvedUrl.startsWith("b:")) {
-            Logger.w("$TXT_TAG: unexpected non-b: chapterUrl: $resolvedUrl, attempting safe rescan for book=$bookId")
+        val parsedRange = parseByteRange(resolvedUrl, cachedFile.size)
+        val hasStaleByteRange = parsedRange != null &&
+            cachedFile.size > 0L &&
+            (parsedRange.first < 0L || parsedRange.first >= cachedFile.size || parsedRange.second <= parsedRange.first)
+        if (resolvedUrl.isNullOrBlank() || !resolvedUrl.startsWith("b:") || hasStaleByteRange) {
+            Logger.w("$TXT_TAG: invalid/stale chapterUrl ($resolvedUrl), attempting safe rescan for book=$bookId")
             val rescanned = runCatching { scanWithMemo(bookId, cachedFile) }.getOrNull()
             if (rescanned != null && rescanned.chapters.isNotEmpty()) {
                 resolvedCharset = rescanned.charsetName.ifBlank { charsetName }
@@ -227,8 +232,8 @@ class TxtTextParser @Inject constructor(
                 resolvedUrl = matched.chapterUrl
             }
         }
-        val url = resolvedUrl
-        if (url.isNullOrBlank() || !url.startsWith("b:")) {
+        val finalRange = parseByteRange(resolvedUrl, cachedFile.size)
+        if (finalRange == null) {
             Logger.w("$TXT_TAG: unable to resolve b: range for chapter '${chapter.chapterName}', returning fallback")
             return if (cachedFile.size <= 0L) {
                 listOf(ReaderText.Text(line = ""))
@@ -236,14 +241,19 @@ class TxtTextParser @Inject constructor(
                 readByByteRange(cachedFile, resolvedCharset, 0L, minOf(cachedFile.size, 65_536L), chapter.chapterName)
             }
         }
+        return readByByteRange(cachedFile, resolvedCharset, finalRange.first, finalRange.second, chapter.chapterName)
+    }
+
+    private fun parseByteRange(url: String?, fileSize: Long): Pair<Long, Long>? {
+        if (url.isNullOrBlank() || !url.startsWith("b:")) return null
         val colonIdx = url.indexOf(':', startIndex = 2)
-        val start = if (colonIdx > 2) url.substring(2, colonIdx).toLongOrNull() ?: 0L else 0L
+        val start = if (colonIdx > 2) url.substring(2, colonIdx).toLongOrNull() ?: return null else return null
         val end = if (colonIdx >= 0 && colonIdx + 1 < url.length) {
-            url.substring(colonIdx + 1).toLongOrNull() ?: cachedFile.size
+            url.substring(colonIdx + 1).toLongOrNull() ?: fileSize
         } else {
-            cachedFile.size
+            fileSize
         }
-        return readByByteRange(cachedFile, resolvedCharset, start, end, chapter.chapterName)
+        return start to end
     }
 
     // ── getWordCount / close ──

@@ -1,9 +1,11 @@
 package com.wxn.reader.presentation.home.components
 
+import android.os.SystemClock
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
@@ -91,7 +93,7 @@ private data class FloatingNavTab(
 
 /**
  * Material 3 Expressive detached floating pill navigation capsule (Pixel Music style).
- * Active tab expands to show icon + label with bouncy spring physics; swiping up on
+ * Active tab expands to show icon + label with crisp motion; swiping up on
  * the Library pill opens the unified Sort | Filter | Layout options sheet.
  */
 @Composable
@@ -146,6 +148,7 @@ fun FloatingPillNavigationBar(
     val pillLeftPx = remember { Animatable(0f) }
     val pillWidthPx = remember { Animatable(0f) }
     var hasInitializedPill by remember { mutableStateOf(false) }
+    var settledTabRow by remember { mutableIntStateOf(selectedTabRow) }
     var isDraggingPill by remember { mutableStateOf(false) }
     var dragHoveredTab by remember { mutableIntStateOf(-1) }
 
@@ -161,6 +164,8 @@ fun FloatingPillNavigationBar(
         var widthJob: kotlinx.coroutines.Job? = null
         var lastTargetLeft = Float.NaN
         var lastTargetWidth = Float.NaN
+        val slideStartMs = SystemClock.elapsedRealtime()
+        var slideComplete = settledTabRow == selectedTabRow
         snapshotFlow {
             val idx = selectedTabRow.coerceIn(0, tabs.lastIndex)
             tabLefts[idx] to tabWidths[idx]
@@ -168,22 +173,37 @@ fun FloatingPillNavigationBar(
             if (isDraggingPill || targetWidth <= 1f) return@collect
             if (!hasInitializedPill) {
                 hasInitializedPill = true
+                settledTabRow = selectedTabRow
+                slideComplete = true
                 lastTargetLeft = targetLeft
                 lastTargetWidth = targetWidth
                 pillLeftPx.snapTo(targetLeft)
                 pillWidthPx.snapTo(targetWidth)
             } else if (
                 lastTargetLeft.isNaN() ||
-                abs(targetLeft - lastTargetLeft) > 1f ||
-                abs(targetWidth - lastTargetWidth) > 1f
+                abs(targetLeft - lastTargetLeft) > 0.5f ||
+                abs(targetWidth - lastTargetWidth) > 0.5f
             ) {
                 lastTargetLeft = targetLeft
                 lastTargetWidth = targetWidth
-                val settleSpec = spring<Float>(dampingRatio = 0.90f, stiffness = 850f)
-                leftJob?.cancel()
-                widthJob?.cancel()
-                leftJob = launch { pillLeftPx.animateTo(targetLeft, settleSpec) }
-                widthJob = launch { pillWidthPx.animateTo(targetWidth, settleSpec) }
+                if (!slideComplete && settledTabRow != selectedTabRow) {
+                    val elapsedMs = (SystemClock.elapsedRealtime() - slideStartMs).toInt()
+                    val remainingMs = (180 - elapsedMs).coerceAtLeast(16)
+                    val slideSpec = tween<Float>(durationMillis = remainingMs, easing = FastOutSlowInEasing)
+                    leftJob?.cancel()
+                    widthJob?.cancel()
+                    leftJob = launch { pillLeftPx.animateTo(targetLeft, slideSpec) }
+                    widthJob = launch {
+                        pillWidthPx.animateTo(targetWidth, slideSpec)
+                        slideComplete = true
+                        settledTabRow = selectedTabRow
+                    }
+                } else {
+                    leftJob?.cancel()
+                    widthJob?.cancel()
+                    pillLeftPx.snapTo(targetLeft)
+                    pillWidthPx.snapTo(targetWidth)
+                }
             }
         }
     }
@@ -549,12 +569,6 @@ private fun FloatingPillTabItem(
                         isSelected -> 16.dp
                         else -> 13.dp
                     },
-                )
-                .animateContentSize(
-                    animationSpec = spring(
-                        dampingRatio = Spring.DampingRatioMediumBouncy,
-                        stiffness = Spring.StiffnessMediumLow,
-                    )
                 ),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.Center,
@@ -572,16 +586,13 @@ private fun FloatingPillTabItem(
             )
             AnimatedVisibility(
                 visible = isSelected && !compactMode,
-                enter = fadeIn(tween(150)) + expandHorizontally(
-                    animationSpec = spring(
-                        dampingRatio = Spring.DampingRatioMediumBouncy,
-                        stiffness = Spring.StiffnessMediumLow,
-                    ),
+                enter = fadeIn(tween(120)) + expandHorizontally(
+                    animationSpec = tween(120, easing = FastOutSlowInEasing),
                     expandFrom = Alignment.Start,
                     clip = false,
                 ),
                 exit = fadeOut(tween(100)) + shrinkHorizontally(
-                    animationSpec = tween(140),
+                    animationSpec = tween(120, easing = FastOutSlowInEasing),
                     shrinkTowards = Alignment.Start,
                     clip = false,
                 ),

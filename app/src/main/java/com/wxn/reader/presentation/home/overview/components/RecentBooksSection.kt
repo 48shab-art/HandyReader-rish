@@ -144,7 +144,9 @@ private val RecentCoverBottomScrimBrush = Brush.verticalGradient(
 @Composable
 private fun RecentBookCover(book: Book, onClick: () -> Unit) {
     val formatLabel = resolveBookFormatLabel(book)
-    val showProgress = book.progress >= 1f
+    val normalizedFraction = (book.progress.takeIf { it.isFinite() } ?: 0f).div(100f).coerceIn(0f, 1f)
+    val progressPercent = (normalizedFraction * 100f).toInt().coerceIn(0, 100)
+    val showProgress = progressPercent >= 1
     val coverRectRef = androidx.compose.runtime.remember(book.id) { object { var rect: androidx.compose.ui.geometry.Rect? = null } }
     Column(
         modifier = Modifier
@@ -222,7 +224,7 @@ private fun RecentBookCover(book: Book, onClick: () -> Unit) {
                         contentColor = Color.White,
                     ) {
                         Text(
-                            text = "${book.progress.toInt()}%",
+                            text = "${progressPercent}%",
                             style = MaterialTheme.typography.labelSmall.copy(
                                 fontSize = 9.sp,
                                 fontWeight = FontWeight.SemiBold,

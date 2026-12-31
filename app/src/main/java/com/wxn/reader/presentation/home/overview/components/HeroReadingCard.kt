@@ -170,6 +170,8 @@ private fun HeroContent(
     val isFinished = book.readingStatus == ReadingStatus.FINISHED.ordinal
     val isAudiobook = stringToFileType(book.fileType) == FileType.AUDIOBOOK
     val readingTimeText = formatCompactReadingTime(book.readingTime)
+    val normalizedFraction = (book.progress.takeIf { it.isFinite() } ?: 0f).div(100f).coerceIn(0f, 1f)
+    val progressPercent = (normalizedFraction * 100f).toInt().coerceIn(0, 100)
 
     val metadataText = buildString {
         append(formatLabel)
@@ -185,7 +187,7 @@ private fun HeroContent(
                 append(durationText)
             } else {
                 append(" · ")
-                append("${book.progress.toInt()}%")
+                append("${progressPercent}%")
             }
         } else if (isFinished) {
             append(" · ")
@@ -196,7 +198,7 @@ private fun HeroContent(
             }
         } else {
             append(" · ")
-            append("${book.progress.toInt()}%")
+            append("${progressPercent}%")
             if (readingTimeText.isNotEmpty()) {
                 append(" · ")
                 append(readingTimeText)
@@ -311,7 +313,7 @@ private fun HeroProgressSection(book: Book) {
         return
     }
 
-    val fraction = (book.progress / 100f).coerceIn(0f, 1f)
+    val fraction = (book.progress.takeIf { it.isFinite() } ?: 0f).div(100f).coerceIn(0f, 1f)
     Box(
         modifier = Modifier
             .fillMaxWidth()

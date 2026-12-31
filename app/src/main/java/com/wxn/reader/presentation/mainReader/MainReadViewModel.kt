@@ -2023,29 +2023,21 @@ class MainReadViewModel @Inject constructor(
             val memoryChapters = BookMemoryCache.getChapters(bookId, bookUri)
             val chapters = memoryChapters ?: getChaptersByBookIdUserCase.invoke(bookId).firstOrNull().orEmpty()
             allChapters.addAll(chapters)
-            // 说明：旧版本 DB 章节没有 type 字段，Migration_7_8 已用 DEFAULT 0 补齐。
-            // type=0 的章节走原始全量解析路径，与升级前行为一致，不会更差。
-            // 虚拟切分（type=1）只对"新导入/重新解析的书"生效，采用渐进式策略。
-            //
-            // 自动失效：当 DB 为空，或章节索引非法（负值/重复/断号 —— 旧 vsplit bug 的
-            // 典型特征：54 个虚拟章 chapterIndex 全为 -1）时，先从书文件重新解析，再原子替换。
-            // 先解析后删写：解析失败则保留旧数据，绝不丢书。
-            //
-            // ★ v12 新增 TXT 格式迁移触发（详见 plan-txt-unify-byte-offset.md §3.3.4）：
-            // 老版本写的 chapterUrl 是行偏移格式 "startLine:endLine"，本版本统一为字节偏移 "b:startByte:endByte"。
-            // 检测到老格式时一次性重扫升级——代价等同重新导入该书（已被接受的操作），后续打开永久 O(1)。
-            // 同一本书的 chapterUrl 是原子写入的，格式一致；非 TXT 格式 needsRescanForMigration 默认返回 false。
+            val isTxtBookUri = bookUri?.substringBefore('?')?.substringBefore('#')
+                ?.lowercase()?.endsWith(".txt") == true
+            val needsMigrationRescan = (isTxtBookUri || bookUri.isNullOrBlank()) &&
+                textParser.needsRescanForMigration(allChapters)
             if (allChapters.isEmpty() ||
                 !ChaptersIndexValidator.isValid(allChapters) ||
-                textParser.needsRescanForMigration(allChapters)
+                needsMigrationRescan
             ) {
-                Logger.d("MainReaderViewModel:bookload:load all chapters from db failed:${System.currentTimeMillis()}")
-                // ★ 二进制守卫：BookHelper.getChapters 对伪装成 .txt 的二进制文件
-                // （JPEG/PNG/PDF/ZIP/MOBI 等，见 BinaryMagicNumberDetector）会抛 NotTextFileException。
-                // 此处明确捕获并映射到 BookReaderUiState.Error，向用户提示「不是文本文件」，
-                // 而非被通用 catch 吞成 emptyList 导致白屏。模式对齐 FileAccessValidator 拒绝路径（L1362-1370）。
+                Logger.d("MainReaderViewModel:bookload:rescan chapters triggered:${System.currentTimeMillis()}")
+                BookMemoryCache.invalidate(bookId)
+                BookOpenMemoryCache.invalidate(bookId)
+                val effectiveUri = bookUri?.takeIf { it.isNotBlank() }
+                    ?: runCatching { getBookByIdUseCase(bookId)?.filePath }.getOrNull()
                 val reparsed = try {
-                    BookHelper.getChapters(context, bookId, bookUri, textParser)
+                    BookHelper.getChapters(context, bookId, effectiveUri, textParser)
                 } catch (e: NotTextFileException) {
                     Logger.e("MainReadViewModel:bookload: not a text file: ${e.message}")
                     _uiState.value = BookReaderUiState.Error(
@@ -2053,59 +2045,35 @@ class MainReadViewModel @Inject constructor(
                     )
                     return@launchIO
                 } catch (e: Exception) {
-                    // v2 修复（review §X1）：不再 early return。
-                    // 原实现若 allChapters 已空（首次导入失败），UI 永久卡 Loading；
-                    // 但 early return 会跳过后续 fetchBook / FileAccessValidator / pageController.resetBook，
-                    // 导致 pageController 仍持有上一次 book 引用，用户切回时进度错位。
-                    // 改为：仅当 allChapters 为空时设置 Error，但继续走 fetchBook（fetchBook 失败也会映射 Error）。
                     Logger.e("MainReadViewModel:bookload: reparse chapters failed: ${e.message}", e)
                     if (allChapters.isEmpty()) {
                         _uiState.value = BookReaderUiState.Error(
                             context.getString(R.string.chapter_load_failed)
                         )
-                        // 不 return@launchIO，让 fetchBook 继续执行
                     }
                     emptyList()
                 }
                 if (reparsed.isNotEmpty()) {
-                    // v2 修复（review §O4）：先更新内存（cancel-safe），再更新 DB（写失败回滚内存）。
-                    // 原实现顺序是 replaceChaptersByBookIdUseCase → allChapters.clear/addAll，
-                    // 若 DB 写失败或协程被取消（用户快速返回），会出现 DB 已替换但 allChapters 未同步。
-                    // 改为：先内存（不会失败）→ 再 DB（写失败时内存回滚到旧数据）。
                     val previousChapters = allChapters.toList()
                     allChapters.clear()
                     allChapters.addAll(reparsed)
                     Logger.d("MainReaderViewModel:bookload:load all chapters from book file:${System.currentTimeMillis()}")
                     var dbWriteOk = true
                     try {
-                        // 原子替换：单事务 delete + insert，消除并发 Flow 收集器读到中间态的窗口。
                         replaceChaptersByBookIdUseCase(bookId, reparsed)
                     } catch (e: Exception) {
-                        // DB 写失败：回滚内存到旧数据，保持 DB 与内存一致
                         dbWriteOk = false
                         allChapters.clear()
                         allChapters.addAll(previousChapters)
                         Logger.e("MainReadViewModel: replaceChapters DB write failed, rolled back memory", e)
                     }
 
-                    // ★ v12 TXT charset 回填：扫描时探测的 charsetName 持久化到 BookEntity.txtCharset，
-                    // 下次打开时 TxtTextParser.resolveCharsetName 直接命中（O(1)），无需重新探测。
-                    // 非 TXT 格式 lastScanCharsetName 返回 null，整个链路短路，无副作用。
-                    // runCatching：回填失败不影响本次打开（章节已写入 DB），下次打开时 resolveCharsetName 会现场探测兜底。
-                    //
-                    // v2 修复：原实现 `(textParser as? TxtTextParser)?.lastScanCharsetName(bookId)` 永远
-                    // 返回 null（Hilt 注入的实际类型是 TextParserImpl），导致 txtCharset 永不回填。
-                    // 改为通过 TextParser 接口的 lastScanCharsetName 默认方法调用，由 TextParserImpl
-                    // 转发到 TxtTextParser（详见 docs/plans/plan-txt-chapter-scanner-fix.md §3.2 改动 0）。
-                    //
-                    // 仅在章节写库成功时回填——否则会出现"章节没写成但 charset 写成"的孤儿状态。
                     if (dbWriteOk) {
                         textParser.lastScanCharsetName(bookId)?.let { charsetName ->
                             runCatching { txtBookMetaStore.updateCharset(bookId, charsetName) }
                         }
                     }
                 }
-                // 解析失败：保留 allChapters（原 DB 数据，即便脏也比全空强），不删库。
             }
             _showOutChapters.value = allChapters.filter {
                 !it.chapterName.isEmpty()
@@ -2137,8 +2105,36 @@ class MainReadViewModel @Inject constructor(
                 return@launchIO
             }
 
-            _book.value = loadedBook
-            val cover = loadedBook.coverImage
+            val maxChapterIdx = (allChapters.size - 1).coerceAtLeast(0)
+            val clampedScrollIndex = loadedBook.scrollIndex.coerceIn(0, maxChapterIdx)
+            val clampedScrollOffset = if (clampedScrollIndex != loadedBook.scrollIndex) 0 else loadedBook.scrollOffset.coerceAtLeast(0)
+            val normalizedProgress = loadedBook.progress.takeIf { it.isFinite() }?.coerceIn(0f, 100f) ?: 0f
+            val safeBook = if (
+                clampedScrollIndex != loadedBook.scrollIndex ||
+                clampedScrollOffset != loadedBook.scrollOffset ||
+                normalizedProgress != loadedBook.progress
+            ) {
+                val repaired = loadedBook.copy(
+                    scrollIndex = clampedScrollIndex,
+                    scrollOffset = clampedScrollOffset,
+                    progress = normalizedProgress,
+                )
+                runCatching {
+                    pageController.updateProgressFieldsUseCase(
+                        bookId = repaired.id,
+                        lastOpened = repaired.lastOpened ?: System.currentTimeMillis(),
+                        scrollIndex = clampedScrollIndex,
+                        scrollOffset = clampedScrollOffset,
+                        progress = normalizedProgress,
+                    )
+                }
+                repaired
+            } else {
+                loadedBook
+            }
+
+            _book.value = safeBook
+            val cover = safeBook.coverImage
             if (_displayCover.value.isNullOrEmpty() && !cover.isNullOrEmpty()) {
                 _displayCover.value = cover
             }
@@ -2172,12 +2168,9 @@ class MainReadViewModel @Inject constructor(
                 }
             }
             stopAutoReadInternal()
-            pageControllerOwnerToken = pageController.resetBookActiveChapterFirst(
-                book = loadedBook,
-                chaptersCount = allChapters.size,
-            ) { success ->
-                initWatchdogJob.cancel()
+            fun handleActiveChapterResult(targetBook: Book, success: Boolean, allowFallbackZero: Boolean) {
                 if (success) {
+                    initWatchdogJob.cancel()
                     Logger.d("MainReadViewModel:bookload: LOAD_SUCCESS @ ${System.currentTimeMillis()}")
                     wasLastOpenWarmHit = false
                     pageController.hasFinishedInitialPosition = true
@@ -2185,35 +2178,35 @@ class MainReadViewModel @Inject constructor(
                     if (BuildConfig.DEBUG) {
                         android.util.Log.d(
                             "StartupPerf",
-                            "EPUB cold open LOAD_SUCCESS in ${SystemClock.elapsedRealtime() - initElapsedMs}ms (bookId=${loadedBook.id})",
+                            "EPUB cold open LOAD_SUCCESS in ${SystemClock.elapsedRealtime() - initElapsedMs}ms (bookId=${targetBook.id})",
                         )
                     }
 
                     com.wxn.reader.data.source.local.PerfColorTelemetry.markBookLoaded(
-                        bookId = loadedBook.id,
-                        title = loadedBook.title,
-                        fileType = loadedBook.fileType,
+                        bookId = targetBook.id,
+                        title = targetBook.title,
+                        fileType = targetBook.fileType,
                         warmHit = false,
                         loadMs = -1L,
                         chapterIndex = pageController.durChapterIndex,
                         chapterName = getChapterName(pageController.durChapterIndex),
                         chaptersCount = allChapters.size,
                     )
-                    val isMdOrTxt = isMarkdownOrTextBook(loadedBook)
-                    _readProgression.value = if (isMdOrTxt && loadedBook.progress <= 0f) {
+                    val isMdOrTxt = isMarkdownOrTextBook(targetBook)
+                    _readProgression.value = if (isMdOrTxt && targetBook.progress <= 0f) {
                         computeMdTxtProgression(
                             chapterIndex = pageController.durChapterIndex,
                             pageIndex = pageController.durPageIndex,
                             pageSize = pageController.curTextChapter?.pageSize ?: 1,
                         )
                     } else {
-                        (loadedBook.progress / 100.0).coerceIn(0.0, 1.0)
+                        (targetBook.progress / 100.0).coerceIn(0.0, 1.0)
                     }
                     _enableTts.value = !pageController.currentPage()?.text.isNullOrEmpty()
-                    _showProgressBar.value = isMdOrTxt || loadedBook.wordCount > 0L
-                    consumePendingOfflineOpen(loadedBook.id)
-                    consumePendingAutoListen(loadedBook.id)
-                    consumePendingAutoEdit(loadedBook.id)
+                    _showProgressBar.value = isMdOrTxt || targetBook.wordCount > 0L
+                    consumePendingOfflineOpen(targetBook.id)
+                    consumePendingAutoListen(targetBook.id)
+                    consumePendingAutoEdit(targetBook.id)
 
                     val snapshotChapter = pageController.curTextChapter
                     val snapshotChapterIdx = pageController.durChapterIndex
@@ -2224,7 +2217,7 @@ class MainReadViewModel @Inject constructor(
                     viewModelScope.launchIO {
                         if (snapshotChapter != null) {
                             BookOpenMemoryCache.put(
-                                book = loadedBook,
+                                book = targetBook,
                                 chapters = allChapters,
                                 activeChapterIndex = snapshotChapterIdx,
                                 activeTextChapter = snapshotChapter,
@@ -2235,15 +2228,32 @@ class MainReadViewModel @Inject constructor(
                         }
                         delay(380L)
                         pageController.loadAdjacentChaptersInBackground()
-                        pageController.loadUserOverlaysInBackground(loadedBook.id)
-                        kickOffBackgroundBookSetup(loadedBook, isMdOrTxt)
+                        pageController.loadUserOverlaysInBackground(targetBook.id)
+                        kickOffBackgroundBookSetup(targetBook, isMdOrTxt)
+                    }
+                } else if (allowFallbackZero && targetBook.scrollIndex > 0 && allChapters.isNotEmpty()) {
+                    Logger.w("MainReadViewModel:bookload: chapter ${targetBook.scrollIndex} failed, retrying chapter 0")
+                    val fallbackBook = targetBook.copy(scrollIndex = 0, scrollOffset = 0)
+                    _book.value = fallbackBook
+                    pageControllerOwnerToken = pageController.resetBookActiveChapterFirst(
+                        book = fallbackBook,
+                        chaptersCount = allChapters.size,
+                    ) { fallbackSuccess ->
+                        handleActiveChapterResult(fallbackBook, fallbackSuccess, allowFallbackZero = false)
                     }
                 } else {
+                    initWatchdogJob.cancel()
                     Logger.e("MainReadViewModel:bookload: chapter load failed")
                     _uiState.value = BookReaderUiState.Error(
                         context.getString(R.string.chapter_load_failed)
                     )
                 }
+            }
+            pageControllerOwnerToken = pageController.resetBookActiveChapterFirst(
+                book = safeBook,
+                chaptersCount = allChapters.size,
+            ) { success ->
+                handleActiveChapterResult(safeBook, success, allowFallbackZero = true)
             }
         }
         }
@@ -2673,30 +2683,34 @@ class MainReadViewModel @Inject constructor(
                 (curChapter.pages.getOrNull(pageController.durPageIndex)?.bookmarkId ?: -1) > 0
             _enableTts.value = !pageController.currentPage()?.text.isNullOrEmpty()
             refreshInfoBarPage()
-            if (isMdOrTxt && hasInvalidWordCount) {
-                val activeBook = _book.value
-                val curBookId = activeBook?.id
-                if (curBookId != null) {
-                    val rawProgress = (newProgression * 100.0).toFloat().coerceIn(0f, 100f)
-                    val safeProgress = if (
-                        rawProgress <= 0f &&
-                        activeBook.progress in 0.01f..100f &&
-                        (!pageController.hasFinishedInitialPosition || curChapterIndex > 0 || curPageInChpaterIndex > 0)
-                    ) {
-                        activeBook.progress.coerceIn(0f, 100f)
-                    } else {
-                        rawProgress
-                    }
-                    if (!(safeProgress <= 0f && activeBook.progress > 0f && !pageController.hasFinishedInitialPosition)) {
-                        viewModelScope.launchIO {
-                            pageController.updateProgressFieldsUseCase(
-                                bookId = curBookId,
-                                lastOpened = System.currentTimeMillis(),
-                                scrollIndex = curChapterIndex,
-                                scrollOffset = curPageInChpaterIndex,
-                                progress = safeProgress,
-                            )
-                        }
+            val activeBook = _book.value
+            val curBookId = activeBook?.id
+            val hasCorruptedProgress = activeBook != null && (!activeBook.progress.isFinite() || activeBook.progress > 100f)
+            if (curBookId != null && ((isMdOrTxt && hasInvalidWordCount) || hasCorruptedProgress)) {
+                val safeProgression = if (newProgression.isFinite()) newProgression.coerceIn(0.0, 1.0) else 0.0
+                val rawProgress = (safeProgression * 100.0).toFloat().coerceIn(0f, 100f)
+                val fallbackProgress = activeBook.progress.takeIf { it.isFinite() }?.coerceIn(0f, 100f) ?: 0f
+                val safeProgress = if (
+                    rawProgress <= 0f &&
+                    fallbackProgress in 0.01f..100f &&
+                    (!pageController.hasFinishedInitialPosition || curChapterIndex > 0 || curPageInChpaterIndex > 0)
+                ) {
+                    fallbackProgress
+                } else {
+                    rawProgress
+                }
+                if (hasCorruptedProgress) {
+                    _book.value = activeBook.copy(progress = safeProgress)
+                }
+                if (!(safeProgress <= 0f && fallbackProgress > 0f && !pageController.hasFinishedInitialPosition)) {
+                    viewModelScope.launchIO {
+                        pageController.updateProgressFieldsUseCase(
+                            bookId = curBookId,
+                            lastOpened = System.currentTimeMillis(),
+                            scrollIndex = curChapterIndex,
+                            scrollOffset = curPageInChpaterIndex,
+                            progress = safeProgress,
+                        )
                     }
                 }
             }
