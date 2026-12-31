@@ -128,6 +128,7 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.positionChanged
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
@@ -278,10 +279,12 @@ fun PdfReaderScreen(
         }
     }
 
-    val isPdfVisibleForPerf = !isLoading && (hasRenderedInitialPage || isReadingTextMode)
+    var pdfContentLaidOut by remember(book?.id) { mutableStateOf(false) }
+    val isPdfVisibleForPerf = !isLoading && pdfContentLaidOut && (hasRenderedInitialPage || isReadingTextMode)
     LaunchedEffect(book?.id, isPdfVisibleForPerf) {
         val activeBook = book
         if (activeBook != null && isPdfVisibleForPerf) {
+            androidx.compose.runtime.withFrameNanos { }
             androidx.compose.runtime.withFrameNanos { }
             com.wxn.reader.data.source.local.PerfColorTelemetry.markBookFirstVisiblePaint(
                 bookId = activeBook.id,
@@ -531,7 +534,13 @@ fun PdfReaderScreen(
                 ) {
                 // Main Reader Content
                 Box(
-                    modifier = Modifier.fillMaxSize(),
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .onGloballyPositioned { coords ->
+                            if (!pdfContentLaidOut && coords.isAttached && coords.size.width > 0 && coords.size.height > 0) {
+                                pdfContentLaidOut = true
+                            }
+                        },
                 ) {
                     val showSingleCenteredLoader = isLoading || (
                         !isReadingTextMode &&

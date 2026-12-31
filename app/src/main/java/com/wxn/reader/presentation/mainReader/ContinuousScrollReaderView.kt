@@ -85,6 +85,7 @@ import androidx.compose.ui.input.pointer.changedToDownIgnoreConsumed
 import androidx.compose.ui.input.pointer.changedToUpIgnoreConsumed
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
@@ -238,10 +239,10 @@ fun ContinuousScrollReaderView(viewModel: MainReadViewModel) {
             }
 
             // pageFactory 就绪后触发文本层重绘：
-            // 导航返回时 onDispose 已将 pageFactory 置 null，重建是异步的，
-            // 首帧绘制时 pageFactory 可能为 null 导致 getPagesAnnotation 返回空 tags。
-            // 此处 bump 确保所有可见 TextPageCanvas 的 Layer 2 在 pageFactory 就绪后重绘。
-            pageProvider.bumpContentRenderRevision()
+            // 仅在 mergedPages 已存在时 bump，避免冷/热首开在列表为空时触发多余重绘。
+            if (pageProvider.mergedPages.value.isNotEmpty()) {
+                pageProvider.bumpContentRenderRevision()
+            }
 
             //兜底刷新（首次冷启动或异常恢复）
             if (pageProvider.mergedPages.value.isEmpty()
@@ -294,20 +295,7 @@ fun ContinuousScrollReaderView(viewModel: MainReadViewModel) {
         RenderResources.onPageBgChanged(readerPreferences.backgroundColor)
     }
 
-    val initialScrollTarget = remember(mergedPages.isNotEmpty()) {
-        if (mergedPages.isNotEmpty()) {
-            ScrollInitialPositionPolicy.resolve(
-                mergedPages,
-                pageProvider.pageController.durChapterIndex,
-                pageProvider.pageController.durPageIndex,
-            )
-        } else {
-            -1
-        }
-    }
-    val lazyListState = rememberLazyListState(
-        initialFirstVisibleItemIndex = initialScrollTarget.coerceAtLeast(0),
-    )
+    var activeLazyListState by remember { mutableStateOf<LazyListState?>(null) }
     val coroutineScope = rememberCoroutineScope()
     val hapticFeedback = LocalHapticFeedback.current
     var isHandleDragging by remember { mutableStateOf(false) }
@@ -326,34 +314,13 @@ fun ContinuousScrollReaderView(viewModel: MainReadViewModel) {
         }
     }
 
-    // 自动阅读：滚动适配器随组合注册/注销（切翻页模式时 composition 销毁自动置空）
     val currentMergedPages by rememberUpdatedState(mergedPages)
-    val autoReadAdapter = remember(lazyListState) {
-        AutoReadScrollAdapterImpl(
-            lazyListState = lazyListState,
-            mergedPagesProvider = { currentMergedPages },
-            chapterSizeProvider = { pageProvider.pageController.chapterSize },
-        )
-    }
-    DisposableEffect(viewModel) {
-        viewModel.autoReadController.scrollAdapter = autoReadAdapter
-        onDispose { viewModel.autoReadController.scrollAdapter = null }
-    }
-
-    // 自动阅读：用户拖动即暂停、松手恢复（方案 §7.5；LazyListState.interactionSource）
-    LaunchedEffect(lazyListState) {
-        lazyListState.interactionSource.interactions.collect { interaction ->
-            when (interaction) {
-                is DragInteraction.Start -> viewModel.onAutoReadTouch(true)
-                is DragInteraction.Stop, is DragInteraction.Cancel -> viewModel.onAutoReadTouch(false)
-            }
-        }
-    }
 
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .pointerInput(pageProvider) {
+            .pointerInput(pageProvider, activeLazyListState) {
+                val lazyListState = activeLazyListState ?: return@pointerInput
                 val longPressTimeout = 600L
                 val slop = viewConfiguration.touchSlop
                 val handleSlopPx = slop * 4
@@ -495,6 +462,44 @@ fun ContinuousScrollReaderView(viewModel: MainReadViewModel) {
         }
 
         if (mergedPages.isNotEmpty()) {
+            // Initialize LazyListState directly at the resolved reading page once mergedPages arrives,
+            // eliminating the wasted page-0 layout pass and redundant scrollToItem on warm opens.
+            val initialScrollTarget = remember {
+                ScrollInitialPositionPolicy.resolve(
+                    mergedPages,
+                    pageProvider.pageController.durChapterIndex,
+                    pageProvider.pageController.durPageIndex,
+                )
+            }
+            val lazyListState = rememberLazyListState(
+                initialFirstVisibleItemIndex = initialScrollTarget.coerceAtLeast(0),
+            )
+            val autoReadAdapter = remember(lazyListState) {
+                AutoReadScrollAdapterImpl(
+                    lazyListState = lazyListState,
+                    mergedPagesProvider = { currentMergedPages },
+                    chapterSizeProvider = { pageProvider.pageController.chapterSize },
+                )
+            }
+            DisposableEffect(viewModel, lazyListState) {
+                activeLazyListState = lazyListState
+                viewModel.autoReadController.scrollAdapter = autoReadAdapter
+                onDispose {
+                    if (activeLazyListState === lazyListState) activeLazyListState = null
+                    if (viewModel.autoReadController.scrollAdapter === autoReadAdapter) {
+                        viewModel.autoReadController.scrollAdapter = null
+                    }
+                }
+            }
+            LaunchedEffect(lazyListState) {
+                lazyListState.interactionSource.interactions.collect { interaction ->
+                    when (interaction) {
+                        is DragInteraction.Start -> viewModel.onAutoReadTouch(true)
+                        is DragInteraction.Stop, is DragInteraction.Cancel -> viewModel.onAutoReadTouch(false)
+                    }
+                }
+            }
+
             Box(modifier = Modifier.fillMaxSize()) {
                 ContinuousScrollContent(
                     context = context,
@@ -664,15 +669,19 @@ fun ContinuousScrollContent(
         )
     }
 
+    var firstRealTextLaidOut by remember(book?.id) { mutableStateOf(false) }
+
     LaunchedEffect(initialPositionResolved) {
         if (initialPositionResolved) {
             pageProvider.pageController.hasFinishedInitialPosition = true
         }
     }
 
-    LaunchedEffect(book?.id, initialPositionResolved, mergedPages.isNotEmpty()) {
+    LaunchedEffect(book?.id, initialPositionResolved, firstRealTextLaidOut, mergedPages.isNotEmpty()) {
         val activeBook = book
-        if (activeBook != null && initialPositionResolved && mergedPages.isNotEmpty()) {
+        if (activeBook != null && initialPositionResolved && firstRealTextLaidOut && mergedPages.isNotEmpty()) {
+            // First frame finishes the draw pass after layout; second frame confirms presentation.
+            androidx.compose.runtime.withFrameNanos { }
             androidx.compose.runtime.withFrameNanos { }
             val chIdx = pageProvider.pageController.durChapterIndex
             com.wxn.reader.data.source.local.PerfColorTelemetry.markBookFirstVisiblePaint(
@@ -727,7 +736,9 @@ fun ContinuousScrollContent(
                 pageProvider.pageController.durPageIndex
             )
             if (target >= 0) {
-                lazyListState.scrollToItem(target)
+                if (lazyListState.firstVisibleItemIndex != target) {
+                    lazyListState.scrollToItem(target)
+                }
                 initialPositionResolved = true
             }
         }
@@ -1024,7 +1035,12 @@ fun ContinuousScrollContent(
                     book = book,
                     pageProvider = pageProvider,
                     context = context,
-                    globalPageIndex = index
+                    globalPageIndex = index,
+                    onTextContentLaidOut = if (!firstRealTextLaidOut) {
+                        { firstRealTextLaidOut = true }
+                    } else {
+                        null
+                    },
                 )
             }
 
@@ -2441,6 +2457,20 @@ private fun handleTap(
     }
 }
 
+private val EMPTY_INLINE_PROPS = InlineCssProps()
+
+private fun isHeadingOrLinkTag(name: String): Boolean =
+    name == "h1" || name == "h2" || name == "h3" || name == "h4" || name == "a"
+
+private fun isHeadingOnlyTag(name: String): Boolean =
+    name == "h1" || name == "h2" || name == "h3" || name == "h4"
+
+private fun isPriorityHeadingTag(name: String): Boolean =
+    name == "h1" || name == "h2" || name == "h3"
+
+private fun isBoldTag(name: String): Boolean =
+    name == "strong" || name == "b" || name == "big"
+
 @Composable
 fun TextPageCanvas(
     textPage: TextPage,
@@ -2448,6 +2478,7 @@ fun TextPageCanvas(
     pageProvider: ContinuousPageProvider,
     context: Context,
     globalPageIndex: Int,
+    onTextContentLaidOut: (() -> Unit)? = null,
 ) {
     val density = LocalDensity.current
     val pageHeight = remember(textPage.height) {
@@ -2504,6 +2535,17 @@ fun TextPageCanvas(
         Box(
             modifier = Modifier
                 .fillMaxSize()
+                .then(
+                    if (onTextContentLaidOut != null && textPage.textLines.isNotEmpty()) {
+                        Modifier.onGloballyPositioned { coords ->
+                            if (coords.isAttached && coords.size.width > 0 && coords.size.height > 0) {
+                                onTextContentLaidOut()
+                            }
+                        }
+                    } else {
+                        Modifier
+                    }
+                )
                 .drawBehind {
                     pageProvider.contentRenderRevision
                     drawPageContent(this, context, book, textPage, pageProvider)
@@ -2571,6 +2613,8 @@ private fun drawPageContent(
 ) {
     val canvas = drawScope.drawContext.canvas.nativeCanvas
     val chapterIndex = textPage.chapterIndex
+    val pageFactory = pageProvider.pageController.pageFactory
+    val speakStatus = pageProvider.pageController.getSpeakBookStatus()
 
     val clipLeft = ChapterProvider.paddingHorizontal.toFloat()
     val clipTop = ChapterProvider.paddingVertical.toFloat()
@@ -2578,26 +2622,23 @@ private fun drawPageContent(
     val clipBottom = (ChapterProvider.paddingVertical + ChapterProvider.visibleHeight).toFloat()
 
     var lastParagraphIndex = -1
+    var cachedInlineStyles: List<InlineStyle>? = null
 
     canvas.withClip(clipLeft, clipTop, clipRight, clipBottom) {
         textPage.textLines.forEachIndexed { index, textLine ->
-            val (marginTop, marginBottom) = getLineMargin(index, textLine, textPage)
             val paragraphIndex = textLine.paragraphIndex
             if (lastParagraphIndex != paragraphIndex) {
                 lastParagraphIndex = paragraphIndex
                 RenderResources.shapedRunBuffer.clear()
+                cachedInlineStyles = (pageFactory?.getReaderText(chapterIndex, paragraphIndex)
+                    as? ReaderText.Text)?.inlineStyles
             }
-            val (tags, cssInfo) = pageProvider.pageController.pageFactory?.getPagesAnnotation(
+            val (tags, cssInfo) = pageFactory?.getPagesAnnotation(
                 chapterIndex,
                 paragraphIndex,
                 textLine.charStartOffset,
                 textLine.charEndOffset
             ) ?: (emptyList<TextTag>() to null)
-
-            // 新增:每行预算一次 inlineFontSizes(避免每字符查 getReaderText)
-            val pageFactory = pageProvider.pageController.pageFactory
-            val inlineStyles = (pageFactory?.getReaderText(chapterIndex, paragraphIndex)
-                    as? ReaderText.Text)?.inlineStyles
 
             if (textLine.isImage) {
                 textLine.textChars.forEach { ch ->
@@ -2645,9 +2686,9 @@ private fun drawPageContent(
                     textLine,
                     tags,
                     cssInfo,
-                    pageProvider.pageController.getSpeakBookStatus(),
+                    speakStatus,
                     isTitle = textLine.isTitle,
-                    inlineStyles
+                    cachedInlineStyles
                 )
             }
         }
@@ -2709,6 +2750,7 @@ private fun drawTextChars(
     val spokenLocator = if (speakStatus.speakingStatus != TtsPlaybackStatus.IDLE) {
         speakStatus.readBookLocator
     } else null
+    val hasInlineStyles = !inlineStyles.isNullOrEmpty()
 
     var textOnlyIdx = 0
     textLine.textChars.forEachIndexed { index, ch ->
@@ -2725,42 +2767,37 @@ private fun drawTextChars(
             val texttag = if (textTags.size == 1) {
                 val tag = textTags[0]
                 if (tag.start <= charIndex && charIndex < tag.end) {
-                    when (tag.name) {
-                        "highlight" -> {
-                            isHighlight = true
-                        }
-
-                        in arrayOf("h1", "h2", "h3", "h4", "a") -> {}
-                        in arrayOf("strong", "b", "big") -> {
-                            isBold = true
-                        }
-
-                        "small" -> {
-                            isSmall = true
-                        }
+                    val name = tag.name
+                    when {
+                        name == "highlight" -> isHighlight = true
+                        isHeadingOrLinkTag(name) -> {}
+                        isBoldTag(name) -> isBold = true
+                        name == "small" -> isSmall = true
                     }
                     tag
                 } else null
             } else {
-                val tags = arrayListOf<TextTag>()
+                var priorityHeadingTag: TextTag? = null
+                var firstMatchTag: TextTag? = null
                 for (tag in textTags) {
                     if (tag.start <= charIndex && charIndex < tag.end) {
-                        when (tag.name) {
-                            in arrayOf("h1", "h2", "h3", "h4", "a") -> tags.add(tag)
-
-                            "highlight" -> {
-                                isHighlight = true
+                        val name = tag.name
+                        when {
+                            isHeadingOrLinkTag(name) -> {
+                                if (firstMatchTag == null) firstMatchTag = tag
+                                if (priorityHeadingTag == null && isPriorityHeadingTag(name)) {
+                                    priorityHeadingTag = tag
+                                }
                             }
-
-                            in arrayOf("strong", "b", "big") -> isBold = true
-                            "small" -> isSmall = true
+                            name == "highlight" -> isHighlight = true
+                            isBoldTag(name) -> isBold = true
+                            name == "small" -> isSmall = true
                         }
                     }
                 }
-                tags.firstOrNull { it.name == "h1" || it.name == "h2" || it.name == "h3" }
-                    ?: tags.firstOrNull()
+                priorityHeadingTag ?: firstMatchTag
             }
-            if (isHighlight && texttag?.name !in arrayOf("h1", "h2", "h3", "h4")) {
+            if (isHighlight && (texttag == null || !isHeadingOnlyTag(texttag.name))) {
                 ChapterProvider.contentPaint
             } else {
                 ChapterProvider.getPaintByTagName(texttag)
@@ -2773,11 +2810,10 @@ private fun drawTextChars(
             RenderResources.drawingPaint.letterSpacing = 0f
         }
 
-        val resolved = if (!isTitle && !ch.isImage && !textLine.isTableCell) {
-            val charOffsetInParagraph = textLine.charStartOffset + textIdx
-            InlineStyle.resolve(inlineStyles, charOffsetInParagraph)
+        val resolved = if (hasInlineStyles && !isTitle && !ch.isImage && !textLine.isTableCell) {
+            InlineStyle.resolve(inlineStyles, charIndex)
         } else {
-            InlineCssProps()
+            EMPTY_INLINE_PROPS
         }
         val inlineScale = resolved.fontScale ?: 1.0f
         val inlineColor = resolved.color
@@ -3530,11 +3566,14 @@ private fun drawSearchResultsBg(
  * 2. 逐字符高亮矩形（RoundRect）
  * 3. 逐字符下划线（Line）
  */
+private val reusableHighlightRect = RectF()
+
 private fun drawAnnotationBackgrounds(
     canvas: Canvas,
     textPage: TextPage,
     pageProvider: ContinuousPageProvider,
 ) {
+    val pageFactory = pageProvider.pageController.pageFactory ?: return
     val chapterIndex = textPage.chapterIndex
     val noteIds = mutableSetOf<String>()
 
@@ -3542,14 +3581,15 @@ private fun drawAnnotationBackgrounds(
         // 图片行和分隔线行不含可选中文本字符，跳过
         if (textLine.isImage || textLine.isLine) return@forEachIndexed
 
-        val (marginTop, marginBottom) = getLineMargin(index, textLine, textPage)
-        val paragraphIndex = textLine.paragraphIndex
-        val (tags, _) = pageProvider.pageController.pageFactory?.getPagesAnnotation(
+        val (tags, _) = pageFactory.getPagesAnnotation(
             chapterIndex,
-            paragraphIndex,
+            textLine.paragraphIndex,
             textLine.charStartOffset,
             textLine.charEndOffset
-        ) ?: (emptyList<TextTag>() to null)
+        )
+        if (tags.isEmpty()) return@forEachIndexed
+
+        val (marginTop, marginBottom) = getLineMargin(index, textLine, textPage)
 
         // 1. 笔记背景 + 图标（行跨度，空行回退全页宽——对齐 ContentTextView.tryDrawNote）
         tags.firstOrNull { it.name == "note" }?.let { noteTag ->
@@ -3596,9 +3636,18 @@ private fun drawAnnotationBackgrounds(
             }
         }
 
+        var hasHighlightOrUnderline = false
+        for (tag in tags) {
+            if (tag.name == "highlight" || tag.name == "underline") {
+                hasHighlightOrUnderline = true
+                break
+            }
+        }
+        if (!hasHighlightOrUnderline) return@forEachIndexed
+
         // 2. 逐字符绘制高亮背景和下划线
         var textOnlyIdx = 0
-        textLine.textChars.forEachIndexed { charIdx, ch ->
+        textLine.textChars.forEachIndexed { _, ch ->
             // 文本口径（图片占数组位不占文本位，M2-③）：标签区间匹配专用
             val textIdx = textOnlyIdx
             if (!ch.isImage) textOnlyIdx += ch.charData.length
@@ -3611,13 +3660,14 @@ private fun drawAnnotationBackgrounds(
                                 .firstOrNull { it.first == "color" }?.second
                             RenderResources.highlightPaint.color =
                                 colorStr?.toColor() ?: RenderResources.resolved.highlightFallback
+                            reusableHighlightRect.set(
+                                ch.start - 1f,
+                                textLine.lineTop - 10f,
+                                ch.end + 1f,
+                                textLine.lineBottom + 10f
+                            )
                             canvas.drawRoundRect(
-                                RectF(
-                                    ch.start - 1f,
-                                    textLine.lineTop - 10f,
-                                    ch.end + 1f,
-                                    textLine.lineBottom + 10f
-                                ),
+                                reusableHighlightRect,
                                 1f, 1f, RenderResources.highlightPaint
                             )
                         }

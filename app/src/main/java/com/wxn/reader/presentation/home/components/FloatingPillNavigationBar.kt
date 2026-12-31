@@ -3,6 +3,7 @@ package com.wxn.reader.presentation.home.components
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
@@ -11,8 +12,8 @@ import androidx.compose.animation.expandHorizontally
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkHorizontally
-import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.clickable
+import androidx.compose.foundation.background
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -39,10 +40,17 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateListOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -54,8 +62,10 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.boundsInRoot
+import androidx.compose.ui.layout.layout
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.layout.positionInParent
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.res.stringResource
@@ -64,9 +74,13 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.wxn.reader.R
+import kotlin.math.abs
+import kotlin.math.roundToInt
+import kotlinx.coroutines.launch
 
 private data class FloatingNavTab(
     val index: Int,
@@ -122,6 +136,43 @@ fun FloatingPillNavigationBar(
 
     val isLightTheme = MaterialTheme.colorScheme.surface.luminance() > 0.5f
     val isAmoled = com.wxn.reader.ui.theme.LocalAmoledBlack.current
+    val haptics = LocalHapticFeedback.current
+    val scope = rememberCoroutineScope()
+    val latestSelectedTab by rememberUpdatedState(selectedTabRow)
+    val latestOnTabSelected by rememberUpdatedState(onTabSelected)
+
+    val tabLefts = remember { mutableStateListOf(0f, 0f, 0f) }
+    val tabWidths = remember { mutableStateListOf(0f, 0f, 0f) }
+    val pillLeftPx = remember { Animatable(0f) }
+    val pillWidthPx = remember { Animatable(0f) }
+    var hasInitializedPill by remember { mutableStateOf(false) }
+    var isDraggingPill by remember { mutableStateOf(false) }
+    var dragHoveredTab by remember { mutableIntStateOf(-1) }
+
+    val pillColor = if (isLightTheme) {
+        MaterialTheme.colorScheme.primary
+    } else {
+        MaterialTheme.colorScheme.primaryContainer
+    }
+    val tabHeight = if (compactMode) 46.dp else 54.dp
+
+    LaunchedEffect(selectedTabRow) {
+        snapshotFlow {
+            val idx = selectedTabRow.coerceIn(0, tabs.lastIndex)
+            tabLefts[idx] to tabWidths[idx]
+        }.collect { (targetLeft, targetWidth) ->
+            if (isDraggingPill || targetWidth <= 1f) return@collect
+            if (!hasInitializedPill) {
+                hasInitializedPill = true
+                pillLeftPx.snapTo(targetLeft)
+                pillWidthPx.snapTo(targetWidth)
+            } else {
+                val settleSpec = spring<Float>(dampingRatio = 0.80f, stiffness = 480f)
+                launch { pillLeftPx.animateTo(targetLeft, settleSpec) }
+                launch { pillWidthPx.animateTo(targetWidth, settleSpec) }
+            }
+        }
+    }
 
     Box(
         modifier = modifier
@@ -152,40 +203,170 @@ fun FloatingPillNavigationBar(
                     shadowElevation = 0.dp,
                     border = null,
                 ) {
-                    Row(
+                    Box(
                         modifier = Modifier
                             .padding(
                                 horizontal = if (compactMode) 6.dp else 8.dp,
                                 vertical = if (compactMode) 6.dp else 8.dp,
                             )
-                            .animateContentSize(
+                            .pointerInput(tabs.size) {
+                                var fingerX = 0f
+                                var lastHapticTab = -1
+                                fun resolveNearestTab(x: Float): Int {
+                                    var best = latestSelectedTab.coerceIn(0, tabs.lastIndex)
+                                    var bestDist = Float.MAX_VALUE
+                                    for (i in tabs.indices) {
+                                        val w = tabWidths[i]
+                                        if (w <= 1f) continue
+                                        val c = tabLefts[i] + w / 2f
+                                        val d = abs(x - c)
+                                        if (d < bestDist) {
+                                            bestDist = d
+                                            best = i
+                                        }
+                                    }
+                                    return best
+                                }
+                                fun updatePillForFinger(x: Float) {
+                                    val c0 = tabLefts[0] + tabWidths[0] / 2f
+                                    val cLast = tabLefts[tabs.lastIndex] + tabWidths[tabs.lastIndex] / 2f
+                                    if (tabWidths[0] <= 1f || tabWidths[tabs.lastIndex] <= 1f || cLast <= c0) return
+                                    val clamped = x.coerceIn(c0, cLast)
+                                    var leftIdx = 0
+                                    for (i in 0 until tabs.lastIndex) {
+                                        val ci = tabLefts[i] + tabWidths[i] / 2f
+                                        val cNext = tabLefts[i + 1] + tabWidths[i + 1] / 2f
+                                        if (clamped >= ci && clamped <= cNext) {
+                                            leftIdx = i
+                                            break
+                                        }
+                                    }
+                                    val rightIdx = (leftIdx + 1).coerceAtMost(tabs.lastIndex)
+                                    val startC = tabLefts[leftIdx] + tabWidths[leftIdx] / 2f
+                                    val endC = tabLefts[rightIdx] + tabWidths[rightIdx] / 2f
+                                    val frac = if (endC > startC) ((clamped - startC) / (endC - startC)).coerceIn(0f, 1f) else 0f
+                                    val targetLeft = tabLefts[leftIdx] + (tabLefts[rightIdx] - tabLefts[leftIdx]) * frac
+                                    val targetWidth = tabWidths[leftIdx] + (tabWidths[rightIdx] - tabWidths[leftIdx]) * frac
+                                    scope.launch {
+                                        pillLeftPx.snapTo(targetLeft)
+                                        pillWidthPx.snapTo(targetWidth)
+                                    }
+                                    val hovered = resolveNearestTab(clamped)
+                                    if (hovered != lastHapticTab) {
+                                        lastHapticTab = hovered
+                                        dragHoveredTab = hovered
+                                        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    }
+                                }
+                                detectHorizontalDragGestures(
+                                    onDragStart = { startOffset ->
+                                        isDraggingPill = true
+                                        fingerX = startOffset.x
+                                        lastHapticTab = latestSelectedTab.coerceIn(0, tabs.lastIndex)
+                                        dragHoveredTab = lastHapticTab
+                                        updatePillForFinger(fingerX)
+                                    },
+                                    onHorizontalDrag = { change, dragAmount ->
+                                        change.consume()
+                                        fingerX += dragAmount
+                                        updatePillForFinger(fingerX)
+                                    },
+                                    onDragEnd = {
+                                        val target = if (dragHoveredTab in tabs.indices) {
+                                            dragHoveredTab
+                                        } else {
+                                            resolveNearestTab(fingerX)
+                                        }
+                                        isDraggingPill = false
+                                        dragHoveredTab = -1
+                                        val destLeft = tabLefts[target]
+                                        val destWidth = tabWidths[target]
+                                        if (destWidth > 1f) {
+                                            val settleSpec = spring<Float>(dampingRatio = 0.78f, stiffness = 460f)
+                                            scope.launch { pillLeftPx.animateTo(destLeft, settleSpec) }
+                                            scope.launch { pillWidthPx.animateTo(destWidth, settleSpec) }
+                                        }
+                                        if (target != latestSelectedTab) {
+                                            latestOnTabSelected(target)
+                                        }
+                                    },
+                                    onDragCancel = {
+                                        val fallback = latestSelectedTab.coerceIn(0, tabs.lastIndex)
+                                        isDraggingPill = false
+                                        dragHoveredTab = -1
+                                        val destLeft = tabLefts[fallback]
+                                        val destWidth = tabWidths[fallback]
+                                        if (destWidth > 1f) {
+                                            val settleSpec = spring<Float>(dampingRatio = 0.78f, stiffness = 460f)
+                                            scope.launch { pillLeftPx.animateTo(destLeft, settleSpec) }
+                                            scope.launch { pillWidthPx.animateTo(destWidth, settleSpec) }
+                                        }
+                                    },
+                                )
+                            },
+                    ) {
+                        // Continuous sliding active indicator pill rendered directly behind tabs.
+                        if (hasInitializedPill) {
+                            Box(
+                                modifier = Modifier
+                                    .layout { measurable, _ ->
+                                        val w = pillWidthPx.value.roundToInt().coerceAtLeast(0)
+                                        val h = tabHeight.roundToPx()
+                                        val placeable = measurable.measure(
+                                            Constraints.fixed(width = w, height = h)
+                                        )
+                                        layout(0, 0) {
+                                            placeable.place(pillLeftPx.value.roundToInt(), 0)
+                                        }
+                                    }
+                                    .clip(CircleShape)
+                                    .background(pillColor),
+                            )
+                        }
+
+                        Row(
+                            modifier = Modifier.animateContentSize(
                                 animationSpec = spring(
                                     dampingRatio = Spring.DampingRatioMediumBouncy,
                                     stiffness = Spring.StiffnessMediumLow,
                                 )
                             ),
-                        horizontalArrangement = Arrangement.spacedBy(if (compactMode) 6.dp else 4.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        tabs.forEach { tab ->
-                            Box(
-                                modifier = if (tab.index == 1) {
-                                    Modifier.onGloballyPositioned { coords ->
-                                        onLibraryTabBoundsChanged(coords.boundsInRoot())
+                            horizontalArrangement = Arrangement.spacedBy(if (compactMode) 6.dp else 4.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            tabs.forEach { tab ->
+                                Box(
+                                    modifier = Modifier.onGloballyPositioned { coords ->
+                                        val idx = tab.index
+                                        if (idx in tabLefts.indices) {
+                                            val left = coords.positionInParent().x
+                                            val width = coords.size.width.toFloat()
+                                            if (width > 1f) {
+                                                tabLefts[idx] = left
+                                                tabWidths[idx] = width
+                                            }
+                                        }
+                                        if (idx == 1) {
+                                            onLibraryTabBoundsChanged(coords.boundsInRoot())
+                                        }
+                                    },
+                                ) {
+                                    val isHighlighted = if (isDraggingPill && dragHoveredTab >= 0) {
+                                        dragHoveredTab == tab.index
+                                    } else {
+                                        selectedTabRow == tab.index
                                     }
-                                } else {
-                                    Modifier
-                                },
-                            ) {
-                                FloatingPillTabItem(
-                                    tab = tab,
-                                    isSelected = selectedTabRow == tab.index,
-                                    isLightTheme = isLightTheme,
-                                    compactMode = compactMode,
-                                    extraAccessibilityLabel = if (tab.index == 1) libraryOptionsCd else null,
-                                    onClick = { onTabSelected(tab.index) },
-                                    onSwipeUp = if (tab.index == 1) onLibrarySwipeUp else null,
-                                )
+                                    FloatingPillTabItem(
+                                        tab = tab,
+                                        isSelected = selectedTabRow == tab.index,
+                                        isHighlighted = isHighlighted,
+                                        isLightTheme = isLightTheme,
+                                        compactMode = compactMode,
+                                        extraAccessibilityLabel = if (tab.index == 1) libraryOptionsCd else null,
+                                        onClick = { onTabSelected(tab.index) },
+                                        onSwipeUp = if (tab.index == 1) onLibrarySwipeUp else null,
+                                    )
+                                }
                             }
                         }
                     }
@@ -243,6 +424,7 @@ fun LibrarySwipeHintPill(
 private fun FloatingPillTabItem(
     tab: FloatingNavTab,
     isSelected: Boolean,
+    isHighlighted: Boolean,
     isLightTheme: Boolean,
     compactMode: Boolean = false,
     extraAccessibilityLabel: String?,
@@ -262,22 +444,8 @@ private fun FloatingPillTabItem(
         label = "pillSwipeLift",
     )
 
-    val containerColor by animateColorAsState(
-        targetValue = if (isSelected) {
-            if (isLightTheme) {
-                MaterialTheme.colorScheme.primary
-            } else {
-                MaterialTheme.colorScheme.primaryContainer
-            }
-        } else {
-            Color.Transparent
-        },
-        animationSpec = tween(durationMillis = 200),
-        label = "pillContainerColor",
-    )
-
     val contentColor by animateColorAsState(
-        targetValue = if (isSelected) {
+        targetValue = if (isHighlighted) {
             if (isLightTheme) {
                 MaterialTheme.colorScheme.onPrimary
             } else {
@@ -286,12 +454,12 @@ private fun FloatingPillTabItem(
         } else {
             MaterialTheme.colorScheme.onSurfaceVariant
         },
-        animationSpec = tween(durationMillis = 200),
+        animationSpec = tween(durationMillis = 150),
         label = "pillContentColor",
     )
 
     val iconScale by animateFloatAsState(
-        targetValue = if (isSelected) 1.08f else 1f,
+        targetValue = if (isHighlighted) 1.08f else 1f,
         animationSpec = spring(
             dampingRatio = Spring.DampingRatioMediumBouncy,
             stiffness = Spring.StiffnessMediumLow,
@@ -337,7 +505,7 @@ private fun FloatingPillTabItem(
 
     Surface(
         shape = CircleShape,
-        color = containerColor,
+        color = Color.Transparent,
         contentColor = contentColor,
         modifier = swipeModifier
             .graphicsLayer {
@@ -378,7 +546,7 @@ private fun FloatingPillTabItem(
             horizontalArrangement = Arrangement.Center,
         ) {
             Icon(
-                imageVector = if (isSelected) tab.selectedIcon else tab.unselectedIcon,
+                imageVector = if (isHighlighted) tab.selectedIcon else tab.unselectedIcon,
                 contentDescription = null,
                 tint = contentColor,
                 modifier = Modifier

@@ -6,9 +6,11 @@ import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.expandHorizontally
 import androidx.compose.animation.fadeIn
@@ -841,10 +843,20 @@ fun HomeScreen(
                         }
                     } else {
                         Box(modifier = Modifier.fillMaxSize()) {
+                            var previousTabRow by remember { mutableIntStateOf(selectedTabRow) }
+                            var trackedTabRow by remember { mutableIntStateOf(selectedTabRow) }
+                            if (selectedTabRow != trackedTabRow) {
+                                previousTabRow = trackedTabRow
+                                trackedTabRow = selectedTabRow
+                            }
+                            val transitionDirection = if (selectedTabRow >= previousTabRow) 1f else -1f
+
                             if (0 in effectiveVisitedTabs) {
                                 PersistentTabLayer(
                                     tabIndex = 0,
                                     selectedTabRow = selectedTabRow,
+                                    previousTabRow = previousTabRow,
+                                    transitionDirection = transitionDirection,
                                 ) {
                                     var isBookOpen by rememberSaveable { mutableStateOf(false) }
                                     LaunchedEffect(isBookOpen) {
@@ -922,6 +934,8 @@ fun HomeScreen(
                                 PersistentTabLayer(
                                     tabIndex = 1,
                                     selectedTabRow = selectedTabRow,
+                                    previousTabRow = previousTabRow,
+                                    transitionDirection = transitionDirection,
                                 ) {
                                     HomeShelfsPanel(
                                         innerPadding = innerPadding,
@@ -940,6 +954,8 @@ fun HomeScreen(
                                 PersistentTabLayer(
                                     tabIndex = 2,
                                     selectedTabRow = selectedTabRow,
+                                    previousTabRow = previousTabRow,
+                                    transitionDirection = transitionDirection,
                                 ) {
                                     HomeMinePanel(
                                         innerPadding = innerPadding,
@@ -1432,29 +1448,50 @@ private fun FabGuideTooltip(
 private fun PersistentTabLayer(
     tabIndex: Int,
     selectedTabRow: Int,
+    previousTabRow: Int,
+    transitionDirection: Float,
     content: @Composable () -> Unit,
 ) {
     val isActive = selectedTabRow == tabIndex
-    val alphaAnim = animateFloatAsState(
-        targetValue = if (isActive) 1f else 0f,
-        animationSpec = tween(durationMillis = 150, easing = FastOutSlowInEasing),
-        label = "homeTabAlpha_$tabIndex",
-    )
-    val shiftDpAnim = animateFloatAsState(
-        targetValue = when {
-            isActive -> 0f
-            tabIndex < selectedTabRow -> -12f
-            else -> 12f
-        },
-        animationSpec = tween(durationMillis = 150, easing = FastOutSlowInEasing),
-        label = "homeTabShiftX_$tabIndex",
-    )
+    val isActualSwitch = previousTabRow in 0..2 && selectedTabRow in 0..2 && previousTabRow != selectedTabRow
+    val isOutgoing = isActualSwitch && tabIndex == previousTabRow
+    val slideProgress = remember {
+        Animatable(if (isActive && !isActualSwitch) 1f else 0f)
+    }
+
+    LaunchedEffect(selectedTabRow) {
+        when {
+            isActive && isActualSwitch -> {
+                slideProgress.snapTo(0f)
+                slideProgress.animateTo(
+                    targetValue = 1f,
+                    animationSpec = spring(dampingRatio = 0.90f, stiffness = 460f),
+                )
+            }
+            isActive -> {
+                slideProgress.snapTo(1f)
+            }
+            isOutgoing -> {
+                if (slideProgress.value < 0.01f) {
+                    slideProgress.snapTo(1f)
+                }
+                slideProgress.animateTo(
+                    targetValue = 0f,
+                    animationSpec = tween(durationMillis = 220, easing = M3Motion.EmphasizedDecelerate),
+                )
+            }
+            else -> {
+                slideProgress.snapTo(0f)
+            }
+        }
+    }
+
     Box(
         modifier = Modifier
             .fillMaxSize()
             .layout { measurable, constraints ->
                 val placeable = measurable.measure(constraints)
-                if (isActive || alphaAnim.value > 0.001f) {
+                if (isActive || (isOutgoing && slideProgress.value > 0.001f)) {
                     layout(placeable.width, placeable.height) {
                         placeable.place(0, 0)
                     }
@@ -1462,13 +1499,32 @@ private fun PersistentTabLayer(
                     layout(0, 0) {}
                 }
             }
-            .zIndex(if (isActive) 1f else 0f)
+            .zIndex(
+                when {
+                    isActive -> 2f
+                    isOutgoing && slideProgress.value > 0.001f -> 1f
+                    else -> 0f
+                }
+            )
             .graphicsLayer {
-                alpha = alphaAnim.value
-                translationX = shiftDpAnim.value * density
+                val p = slideProgress.value.coerceIn(0f, 1f)
+                if (isActive) {
+                    alpha = 1f
+                    translationX = (1f - p) * transitionDirection * 32f * density
+                    scaleX = 1f
+                    scaleY = 1f
+                } else {
+                    val outP = 1f - p
+                    alpha = 1f
+                    translationX = -outP * transitionDirection * 16f * density
+                    val s = 1f - outP * 0.015f
+                    scaleX = s
+                    scaleY = s
+                }
             }
+            .background(MaterialTheme.colorScheme.background)
             .drawWithContent {
-                if (alphaAnim.value > 0.001f) {
+                if (isActive || (isOutgoing && slideProgress.value > 0.001f)) {
                     drawContent()
                 }
             }

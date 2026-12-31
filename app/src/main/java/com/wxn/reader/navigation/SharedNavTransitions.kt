@@ -1,11 +1,15 @@
 package com.wxn.reader.navigation
 
 import android.net.Uri
+import android.os.Build
 import android.os.SystemClock
+import android.view.RoundedCorner
+import android.view.View
 import androidx.activity.BackEventCompat
 import androidx.activity.compose.PredictiveBackHandler
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.AnimationState
+import androidx.compose.animation.core.CubicBezierEasing
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.animateDecay
 import androidx.compose.animation.core.exponentialDecay
@@ -59,6 +63,7 @@ import androidx.compose.ui.layout.boundsInRoot
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -74,6 +79,7 @@ import com.wxn.reader.data.source.local.UiLabPreferences
 import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
 import kotlin.math.abs
+import kotlin.math.hypot
 import kotlin.math.roundToInt
 import kotlin.math.sin
 import kotlinx.coroutines.CancellationException
@@ -93,11 +99,33 @@ enum class BookOpenAnimationStyle(val key: String) {
 }
 
 private val HingeCoverShape = RoundedCornerShape(topEnd = 16.dp, bottomEnd = 16.dp)
-private val CachedRoundedShapes = Array(29) { RoundedCornerShape(it.dp) }
+private val CachedRoundedShapes = Array(65) { RoundedCornerShape(it.dp) }
+private val CloseFlightDecelerate = CubicBezierEasing(0.18f, 0.88f, 0.24f, 1.0f)
+
+private const val DEFAULT_BEZEL_CORNER_DP = 28f
+private const val CLOSE_FLIGHT_DURATION_MS = 335
+private const val CLOSE_ARC_LIFT_DP = 42f
+private const val PDF_CLOSE_FADE_MS = 30f
+private const val DEFAULT_CLOSE_FADE_MS = 52f
+private const val CATCH_SHIFT_DP = 8f
 
 private fun cachedRoundedShape(radiusDp: Float): RoundedCornerShape {
     val idx = radiusDp.roundToInt().coerceIn(0, CachedRoundedShapes.lastIndex)
     return CachedRoundedShapes[idx]
+}
+
+private fun resolveDeviceBezelCornerDp(view: View?, density: Float): Float {
+    if (view == null || density <= 0f || Build.VERSION.SDK_INT < Build.VERSION_CODES.S) {
+        return DEFAULT_BEZEL_CORNER_DP
+    }
+    val topLeftPx = view.rootWindowInsets
+        ?.getRoundedCorner(RoundedCorner.POSITION_TOP_LEFT)
+        ?.radius ?: 0
+    return if (topLeftPx > 0) {
+        (topLeftPx / density).coerceIn(12f, 64f)
+    } else {
+        DEFAULT_BEZEL_CORNER_DP
+    }
 }
 
 fun resolveBookFormatTag(fileType: String?, filePath: String?): String {
@@ -149,6 +177,12 @@ object BookTransitionState {
     var catchingBookId: Long by mutableLongStateOf(-1L)
         private set
 
+    var catchIncomingOffsetX: Float = 0f
+        private set
+
+    var catchIncomingOffsetY: Float = 0f
+        private set
+
     var catchTriggerSeq: Int by mutableIntStateOf(0)
         private set
 
@@ -197,23 +231,33 @@ object BookTransitionState {
         }
     }
 
-    fun triggerCoverCatch(bookId: Long) {
+    fun triggerCoverCatch(
+        bookId: Long,
+        incomingOffsetX: Float = 0f,
+        incomingOffsetY: Float = 0f,
+    ) {
         if (bookId <= 0L) return
+        catchIncomingOffsetX = incomingOffsetX
+        catchIncomingOffsetY = incomingOffsetY
         catchingBookId = bookId
         catchTriggerSeq++
     }
 }
 
 /**
- * Registers a visible Home/Library cover tile's root bounds and plays a crisp receiving-cover
- * catch bounce (`1.0f -> 1.15f -> 1.0f`) when a closing reader card lands in its slot.
+ * Registers a visible Home/Library cover tile's root bounds and plays a directional receiving-cover
+ * catch motion (shifts ~6-10dp toward the incoming book and scales `1.0f -> 1.14f -> 1.0f` on a
+ * snappy spring) when a closing reader card lands in its slot.
  */
 fun Modifier.sharedBookCoverBounds(
     bookId: Long,
     onBoundsUpdated: ((Rect) -> Unit)? = null,
 ): Modifier = composed {
     if (bookId <= 0L) return@composed this
+    val density = LocalDensity.current.density
     val catchScale = remember(bookId) { Animatable(1f) }
+    val catchTx = remember(bookId) { Animatable(0f) }
+    val catchTy = remember(bookId) { Animatable(0f) }
     var lastHandledSeq by remember(bookId) {
         mutableIntStateOf(BookTransitionState.catchTriggerSeq)
     }
@@ -224,15 +268,28 @@ fun Modifier.sharedBookCoverBounds(
         if (currentSeq > lastHandledSeq) {
             lastHandledSeq = currentSeq
             if (targetBookId == bookId) {
+                val maxShiftPx = 10f * density
+                val rawX = BookTransitionState.catchIncomingOffsetX
+                val rawY = BookTransitionState.catchIncomingOffsetY
+                val shiftX = rawX.coerceIn(-maxShiftPx, maxShiftPx)
+                val shiftY = rawY.coerceIn(-maxShiftPx, maxShiftPx)
+                val stepSpec = tween<Float>(durationMillis = 75, easing = FastOutSlowInEasing)
+                val settleSpec = spring<Float>(dampingRatio = 0.56f, stiffness = 480f)
+
                 catchScale.snapTo(1f)
-                catchScale.animateTo(
-                    targetValue = 1.15f,
-                    animationSpec = tween(durationMillis = 85, easing = FastOutSlowInEasing),
-                )
-                catchScale.animateTo(
-                    targetValue = 1f,
-                    animationSpec = spring(dampingRatio = 0.58f, stiffness = 520f),
-                )
+                catchTx.snapTo(0f)
+                catchTy.snapTo(0f)
+
+                val stepScale = launch { catchScale.animateTo(1.14f, stepSpec) }
+                val stepX = launch { catchTx.animateTo(shiftX, stepSpec) }
+                val stepY = launch { catchTy.animateTo(shiftY, stepSpec) }
+                stepScale.join()
+                stepX.join()
+                stepY.join()
+
+                launch { catchScale.animateTo(1f, settleSpec) }
+                launch { catchTx.animateTo(0f, settleSpec) }
+                launch { catchTy.animateTo(0f, settleSpec) }
             }
         }
     }
@@ -251,6 +308,8 @@ fun Modifier.sharedBookCoverBounds(
             val s = catchScale.value
             scaleX = s
             scaleY = s
+            translationX = catchTx.value
+            translationY = catchTy.value
         }
 }
 
@@ -323,6 +382,7 @@ fun BookTransitionContainer(
     modifier: Modifier = Modifier,
     content: @Composable BoxScope.() -> Unit,
 ) {
+    val view = LocalView.current
     val density = LocalDensity.current.density
     val scope = rememberCoroutineScope()
     val effectiveBookId = if (bookId > 0L) bookId else BookTransitionState.activeBookId
@@ -333,21 +393,26 @@ fun BookTransitionContainer(
     }
     val style = BookTransitionState.animationStyle
     val hairlineColor = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.14f)
+    val initialBezelCornerDp = remember(view, density) { resolveDeviceBezelCornerDp(view, density) }
 
     // Transform state read strictly inside graphicsLayer / drawWithContent (0 recompositions & 0 allocations per frame).
     var cardTx by remember { mutableFloatStateOf(0f) }
     var cardTy by remember { mutableFloatStateOf(0f) }
     var cardScale by remember { mutableFloatStateOf(1f) }
-    var cardCornerDp by remember { mutableFloatStateOf(0f) }
+    var cardCornerDp by remember { mutableFloatStateOf(initialBezelCornerDp) }
     var cardRotationZ by remember { mutableFloatStateOf(0f) }
     var cardAlpha by remember { mutableFloatStateOf(1f) }
     var scrimAlpha by remember { mutableFloatStateOf(0f) }
     var borderAlpha by remember { mutableFloatStateOf(0f) }
+    var isAnimating by remember { mutableStateOf(style == BookOpenAnimationStyle.ORIGIN_ZOOM) }
+    var isDragging by remember { mutableStateOf(false) }
 
     var hasStartedOpen by remember { mutableStateOf(false) }
     var viewportW by remember { mutableFloatStateOf(1f) }
     var viewportH by remember { mutableFloatStateOf(1f) }
     var activeMotionJob by remember { mutableStateOf<Job?>(null) }
+
+    fun currentBezelCornerDp(): Float = resolveDeviceBezelCornerDp(view, density)
 
     fun computeCoverPose(targetRect: Rect?, w: Float, h: Float): Triple<Float, Float, Float> {
         val safeW = w.coerceAtLeast(1f)
@@ -365,6 +430,8 @@ fun BookTransitionContainer(
     fun runCloseFlight(trigger: String, peakProgress: Float?) {
         if (controller.closeInProgress) return
         controller.closeInProgress = true
+        isDragging = false
+        isAnimating = true
         activeMotionJob?.cancel()
         BookTransitionState.isReturningFromBook = true
 
@@ -402,13 +469,36 @@ fun BookTransitionContainer(
         val targetRect = BookTransitionState.resolveTargetRect(effectiveBookId)
         val coverMatched = targetRect != null
         val (endTx, endTy, endScale) = computeCoverPose(targetRect, viewportW, viewportH)
+        val bezelCornerDp = currentBezelCornerDp()
         val startTx = cardTx
         val startTy = cardTy
         val startScale = cardScale
         val startRot = cardRotationZ
-        val startCorner = cardCornerDp
+        val startCorner = if (cardCornerDp > 0.5f) cardCornerDp else bezelCornerDp
         val startScrim = scrimAlpha
         val startAlpha = cardAlpha
+        val isPdf = resolvedFormat == "PDF"
+        val arcLiftPx = CLOSE_ARC_LIFT_DP * density
+        val fadeMs = if (isPdf) PDF_CLOSE_FADE_MS else DEFAULT_CLOSE_FADE_MS
+        val fadeStart = (1f - (fadeMs / CLOSE_FLIGHT_DURATION_MS.toFloat())).coerceIn(0.80f, 0.94f)
+        val fadeSpan = (1f - fadeStart).coerceAtLeast(0.05f)
+
+        val dirDx = startTx - endTx
+        val dirDy = startTy - endTy
+        val dirLen = hypot(dirDx, dirDy)
+        val catchShiftPx = CATCH_SHIFT_DP * density
+        val (catchOffsetX, catchOffsetY) = if (dirLen > 1f) {
+            (dirDx / dirLen) * catchShiftPx to (dirDy / dirLen) * catchShiftPx
+        } else {
+            0f to -(6f * density)
+        }
+
+        // Immediately match physical display bezel corner radius on Frame 0 (zero square flash).
+        cardCornerDp = startCorner
+        borderAlpha = 1f
+        if (isPdf) {
+            cardAlpha = 1f
+        }
 
         scope.launch {
             val stats = FrameStatsAccumulator()
@@ -422,25 +512,41 @@ fun BookTransitionContainer(
             try {
                 flight.animateTo(
                     targetValue = 1f,
-                    animationSpec = tween(durationMillis = 310, easing = FastOutSlowInEasing),
+                    animationSpec = tween(
+                        durationMillis = CLOSE_FLIGHT_DURATION_MS,
+                        easing = CloseFlightDecelerate,
+                    ),
                 ) {
                     val t = value
+                    val arcOffsetY = -4f * t * (1f - t) * arcLiftPx
                     cardTx = lerp(startTx, endTx, t)
-                    cardTy = lerp(startTy, endTy, t)
+                    cardTy = lerp(startTy, endTy, t) + arcOffsetY
                     cardScale = lerp(startScale, endScale, t)
                     cardRotationZ = lerp(startRot, 0f, t)
-                    cardCornerDp = lerp(startCorner, 28f, (t * 2.5f).coerceIn(0f, 1f))
+                    cardCornerDp = maxOf(bezelCornerDp, lerp(startCorner, bezelCornerDp, t))
                     scrimAlpha = lerp(startScrim, 0f, (t * 1.4f).coerceIn(0f, 1f))
-                    // Fade cleanly only in the final ~56ms (0.18 * 310ms) right as it lands.
-                    cardAlpha = if (t < 0.82f) startAlpha else lerp(startAlpha, 0f, (t - 0.82f) / 0.18f)
-                    borderAlpha = if (t < 0.82f) 1f else lerp(1f, 0f, (t - 0.82f) / 0.18f)
-                    if (!catchTriggered && t >= 0.88f) {
+                    // PDF stays 100% solid down to its thumbnail, fading cleanly over the final ~30ms.
+                    cardAlpha = if (t < fadeStart) {
+                        if (isPdf) 1f else startAlpha
+                    } else {
+                        lerp(if (isPdf) 1f else startAlpha, 0f, (t - fadeStart) / fadeSpan)
+                    }
+                    borderAlpha = if (t < fadeStart) 1f else lerp(1f, 0f, (t - fadeStart) / fadeSpan)
+                    if (!catchTriggered && t >= 0.85f) {
                         catchTriggered = true
-                        BookTransitionState.triggerCoverCatch(effectiveBookId)
+                        BookTransitionState.triggerCoverCatch(
+                            bookId = effectiveBookId,
+                            incomingOffsetX = catchOffsetX,
+                            incomingOffsetY = catchOffsetY,
+                        )
                     }
                 }
                 if (!catchTriggered) {
-                    BookTransitionState.triggerCoverCatch(effectiveBookId)
+                    BookTransitionState.triggerCoverCatch(
+                        bookId = effectiveBookId,
+                        incomingOffsetX = catchOffsetX,
+                        incomingOffsetY = catchOffsetY,
+                    )
                 }
             } finally {
                 tracker.cancel()
@@ -468,6 +574,7 @@ fun BookTransitionContainer(
     // 2D Finger-Driven Predictive Back (zero cover shown while dragging).
     PredictiveBackHandler(enabled = predictiveBackEnabled && !controller.closeInProgress) { progressFlow ->
         activeMotionJob?.cancel()
+        val bezelCornerDp = currentBezelCornerDp()
         var startTouchX = Float.NaN
         var startTouchY = Float.NaN
         var swipeEdge = 0
@@ -488,6 +595,12 @@ fun BookTransitionContainer(
                 }
                 val p = event.progress.coerceIn(0f, 1f)
                 if (p > peakProgress) peakProgress = p
+                if (!isDragging && p > 0f) {
+                    isDragging = true
+                    isAnimating = false
+                    // Snap to physical bezel corner radius the exact millisecond drag starts.
+                    cardCornerDp = bezelCornerDp
+                }
                 val rawDx = event.touchX - startTouchX
                 val rawDy = event.touchY - startTouchY
                 val edgePush = when (swipeEdge) {
@@ -503,16 +616,18 @@ fun BookTransitionContainer(
                 cardTx = rawDx * 0.42f + edgePush
                 cardTy = rawDy * 0.48f
                 cardScale = lerp(1.0f, 0.78f, p)
-                cardCornerDp = lerp(0f, 28f, (p * 4f).coerceIn(0f, 1f))
+                cardCornerDp = bezelCornerDp
                 cardRotationZ = tiltSign * p * 2.2f
                 cardAlpha = 1f
                 scrimAlpha = lerp(0.18f, 0.04f, p)
                 borderAlpha = (p * 3f).coerceIn(0f, 1f)
             }
             committed = true
+            isDragging = false
             tracker.cancel()
             runCloseFlight(trigger = "EDGE_SWIPE", peakProgress = peakProgress)
         } catch (cancel: CancellationException) {
+            isDragging = false
             tracker.cancel()
             PerfColorTelemetry.recordAnimationDiagnostic(
                 type = "CLOSE",
@@ -526,38 +641,43 @@ fun BookTransitionContainer(
                 swipePeakProgress = peakProgress,
                 outcome = "CANCELLED",
             )
-            // Smoothly spring back to full-screen reading pose from exact released coordinates.
+            // Smoothly spring back to full-screen reading pose keeping bezel corners until settled.
             val fromTx = cardTx
             val fromTy = cardTy
             val fromScale = cardScale
-            val fromCorner = cardCornerDp
             val fromRot = cardRotationZ
             val fromScrim = scrimAlpha
             val fromBorder = borderAlpha
+            isAnimating = true
+            cardCornerDp = bezelCornerDp
             activeMotionJob = scope.launch {
                 val settle = Animatable(0f)
-                settle.animateTo(
-                    targetValue = 1f,
-                    animationSpec = spring(dampingRatio = 0.85f, stiffness = 460f),
-                ) {
-                    val t = value
-                    cardTx = lerp(fromTx, 0f, t)
-                    cardTy = lerp(fromTy, 0f, t)
-                    cardScale = lerp(fromScale, 1f, t)
-                    cardCornerDp = lerp(fromCorner, 0f, t).coerceAtLeast(0f)
-                    cardRotationZ = lerp(fromRot, 0f, t)
+                try {
+                    settle.animateTo(
+                        targetValue = 1f,
+                        animationSpec = spring(dampingRatio = 0.85f, stiffness = 460f),
+                    ) {
+                        val t = value
+                        cardTx = lerp(fromTx, 0f, t)
+                        cardTy = lerp(fromTy, 0f, t)
+                        cardScale = lerp(fromScale, 1f, t)
+                        cardCornerDp = bezelCornerDp
+                        cardRotationZ = lerp(fromRot, 0f, t)
+                        cardAlpha = 1f
+                        scrimAlpha = lerp(fromScrim, 0f, t).coerceAtLeast(0f)
+                        borderAlpha = lerp(fromBorder, 0f, t).coerceAtLeast(0f)
+                    }
+                    cardTx = 0f
+                    cardTy = 0f
+                    cardScale = 1f
+                    cardRotationZ = 0f
                     cardAlpha = 1f
-                    scrimAlpha = lerp(fromScrim, 0f, t).coerceAtLeast(0f)
-                    borderAlpha = lerp(fromBorder, 0f, t).coerceAtLeast(0f)
+                    scrimAlpha = 0f
+                    borderAlpha = 0f
+                    cardCornerDp = 0f
+                } finally {
+                    isAnimating = false
                 }
-                cardTx = 0f
-                cardTy = 0f
-                cardScale = 1f
-                cardCornerDp = 0f
-                cardRotationZ = 0f
-                cardAlpha = 1f
-                scrimAlpha = 0f
-                borderAlpha = 0f
             }
             if (!committed) throw cancel
         }
@@ -578,8 +698,11 @@ fun BookTransitionContainer(
             val openStyle = BookTransitionState.animationStyle
             val sourceRect = BookTransitionState.resolveTargetRect(effectiveBookId)
             val coverMatched = sourceRect != null
+            val bezelCornerDp = currentBezelCornerDp()
 
             if (openStyle == BookOpenAnimationStyle.APPLE_BOOKS_HINGE) {
+                isAnimating = false
+                isDragging = false
                 cardTx = 0f
                 cardTy = 0f
                 cardScale = 1f
@@ -611,10 +734,12 @@ fun BookTransitionContainer(
             }
 
             val (startTx, startTy, startScale) = computeCoverPose(sourceRect, currentW, currentH)
+            isAnimating = true
+            isDragging = false
             cardTx = startTx
             cardTy = startTy
             cardScale = startScale
-            cardCornerDp = 24f
+            cardCornerDp = bezelCornerDp
             cardRotationZ = 0f
             cardAlpha = 1f
             scrimAlpha = 0f
@@ -638,7 +763,8 @@ fun BookTransitionContainer(
                         cardTx = lerp(startTx, 0f, t)
                         cardTy = lerp(startTy, 0f, t)
                         cardScale = lerp(startScale, 1f, t)
-                        cardCornerDp = lerp(24f, 0f, t)
+                        // Hold physical bezel corner radius cleanly throughout open flight (zero square flash).
+                        cardCornerDp = bezelCornerDp
                         scrimAlpha = if (t > 0.96f) 0f else lerp(0f, 0.16f, t)
                         borderAlpha = 1f - t
                     }
@@ -650,6 +776,7 @@ fun BookTransitionContainer(
                     borderAlpha = 0f
                     openOutcome = "COMMITTED"
                 } finally {
+                    isAnimating = false
                     tracker.cancel()
                     PerfColorTelemetry.recordAnimationDiagnostic(
                         type = "OPEN",
@@ -697,7 +824,8 @@ fun BookTransitionContainer(
             modifier = Modifier
                 .fillMaxSize()
                 .graphicsLayer {
-                    val cDp = cardCornerDp
+                    val settledFullScreen = cardScale >= 0.9999f && !isAnimating && !isDragging && !controller.closeInProgress
+                    val activeCornerDp = if (cardCornerDp > 0.5f) cardCornerDp else initialBezelCornerDp
                     translationX = cardTx
                     translationY = cardTy
                     scaleX = cardScale
@@ -705,8 +833,8 @@ fun BookTransitionContainer(
                     rotationZ = cardRotationZ
                     alpha = cardAlpha
                     transformOrigin = TransformOrigin.Center
-                    if (cDp > 0.5f) {
-                        shape = cachedRoundedShape(cDp)
+                    if (!settledFullScreen) {
+                        shape = cachedRoundedShape(activeCornerDp)
                         clip = true
                     } else {
                         clip = false
@@ -716,8 +844,9 @@ fun BookTransitionContainer(
                 .drawWithContent {
                     drawContent()
                     val bAlpha = borderAlpha
-                    val cDp = cardCornerDp
-                    if (bAlpha > 0.01f && cDp > 0.5f) {
+                    val settledFullScreen = cardScale >= 0.9999f && !isAnimating && !isDragging && !controller.closeInProgress
+                    val cDp = if (cardCornerDp > 0.5f) cardCornerDp else initialBezelCornerDp
+                    if (bAlpha > 0.01f && !settledFullScreen && cDp > 0.5f) {
                         val strokePx = 1.dp.toPx()
                         val inset = strokePx / 2f
                         val rPx = cDp.dp.toPx()

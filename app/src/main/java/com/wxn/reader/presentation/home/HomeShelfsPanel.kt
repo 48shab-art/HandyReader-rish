@@ -108,15 +108,23 @@ fun HomeShelfsPanel(
         } else {
             ((collapseProgress - 0.04f) / 0.46f).coerceIn(0f, 1f)
         }
-        val largeHeadingOffsetPx = with(density) { largeHeadingHeightDp.toPx() }
+        var headerRowHeightPx by remember { mutableIntStateOf(0) }
         var shelvesHeightPx by remember { mutableIntStateOf(0) }
+        val headerRowHeightDp = if (headerRowHeightPx > 0) {
+            with(density) { headerRowHeightPx.toDp() }.coerceAtLeast(headerTop)
+        } else {
+            headerTop
+        }
         val shelvesHeightDp = if (shelvesHeightPx > 0) {
             with(density) { shelvesHeightPx.toDp() }
         } else {
             50.dp
         }
-        val restHeaderHeight = headerTop + (if (selectionMode) 0.dp else largeHeadingHeightDp) +
-            (if (selectionMode) 0.dp else shelvesHeightDp)
+        val restHeaderHeight = if (selectionMode) {
+            headerTop
+        } else {
+            headerRowHeightDp + shelvesHeightDp + 2.dp
+        }
 
         Box(
             modifier = Modifier
@@ -149,34 +157,34 @@ fun HomeShelfsPanel(
             }
 
             TopHeaderScrollFade(
-                fadeHeight = headerTop + (if (selectionMode) 10.dp else shelvesHeightDp + 16.dp),
+                fadeHeight = if (selectionMode) headerTop + 10.dp else headerRowHeightDp + shelvesHeightDp + 16.dp,
                 modifier = Modifier
                     .align(Alignment.TopCenter)
                     .graphicsLayer { alpha = scrollFadeAlpha },
             )
 
+            // Non-overlapping vertical header column: the title slot always reserves at least
+            // headerTop height so the Shelves chip strip stays cleanly below both the large
+            // and collapsed compact "Library" titles at every scroll offset and font scale.
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .align(Alignment.TopCenter)
-                    .offset {
-                        val shiftUp = if (selectionMode) 0 else (largeHeadingOffsetPx * effectiveCollapse).roundToInt()
-                        IntOffset(0, -shiftUp)
-                    },
+                    .align(Alignment.TopCenter),
             ) {
-                if (!selectionMode) {
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(top = statusBarTop + 6.dp)
-                            .defaultMinSize(minHeight = largeHeadingHeightDp)
-                            .padding(start = 20.dp, end = 20.dp, top = 4.dp, bottom = 2.dp)
-                            .graphicsLayer {
-                                alpha = (1f - effectiveCollapse * 1.45f).coerceIn(0f, 1f)
-                                translationY = -effectiveCollapse * 8.dp.toPx()
-                            },
-                        contentAlignment = Alignment.CenterStart,
-                    ) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .defaultMinSize(minHeight = headerTop)
+                        .onSizeChanged { headerRowHeightPx = it.height }
+                        .padding(
+                            start = 20.dp,
+                            end = 20.dp,
+                            top = statusBarTop + 6.dp,
+                            bottom = 10.dp,
+                        ),
+                    contentAlignment = Alignment.CenterStart,
+                ) {
+                    if (!selectionMode) {
                         Text(
                             text = stringResource(R.string.library),
                             style = MaterialTheme.typography.displaySmall.copy(
@@ -187,6 +195,13 @@ fun HomeShelfsPanel(
                             ),
                             color = MaterialTheme.colorScheme.onBackground,
                             maxLines = 1,
+                            modifier = Modifier
+                                .defaultMinSize(minHeight = largeHeadingHeightDp)
+                                .graphicsLayer {
+                                    // Fade out completely before CustomTopAppBar's compact title starts fading in (0.35f).
+                                    alpha = (1f - effectiveCollapse * 2.5f).coerceIn(0f, 1f)
+                                    translationY = -effectiveCollapse * 8.dp.toPx()
+                                },
                         )
                     }
                 }
@@ -197,7 +212,6 @@ fun HomeShelfsPanel(
                     exit = fadeOut(tween(140)) + shrinkVertically(tween(160)),
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(top = if (selectionMode) headerTop else 10.dp)
                         .onSizeChanged { shelvesHeightPx = it.height },
                 ) {
                     Shelves(
