@@ -169,10 +169,15 @@ fun ContinuousScrollReaderView(viewModel: MainReadViewModel) {
         configuration.orientation, configuration.screenWidthDp, configuration.screenHeightDp
     ) {
         val wm = context.getSystemService(Context.WINDOW_SERVICE) as WindowManager
-        val metrics = DisplayMetrics()
-        @Suppress("DEPRECATION")
-        wm.defaultDisplay.getRealMetrics(metrics)
-        android.util.Size(metrics.widthPixels, metrics.heightPixels)
+        if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.R) {
+            val bounds = wm.currentWindowMetrics.bounds
+            android.util.Size(bounds.width(), bounds.height())
+        } else {
+            val metrics = DisplayMetrics()
+            @Suppress("DEPRECATION")
+            wm.defaultDisplay.getRealMetrics(metrics)
+            android.util.Size(metrics.widthPixels, metrics.heightPixels)
+        }
     }
 
     //记录上次已应用尺寸，区分「冷启动首次」(prev==null) 与「旋转/尺寸变化」(prev!=null && prev!=screenSize)

@@ -98,15 +98,39 @@ class OfflineTtsRepository @Inject constructor(
                         return sub to m
                     }
                 }
-                // For Gemini, allow matching base voice when caller passes unhashed voice name
-                if (engine == TTSEngineType.GEMINI.name && !voice.contains("_dv1_")) {
-                    val queryBase = voice.substringBefore("_")
+                // For Gemini, allow matching base voice when caller passes unhashed voice name (excluding translated _lang_ pools)
+                if (engine == TTSEngineType.GEMINI.name && !voice.contains("_dv1_") && !voice.contains("_lang_")) {
+                    val queryBase = GeminiTtsClient.sanitizeCoreVoiceName(voice)
+                    var dualVoiceCandidate: Pair<File, OfflineChapterManifest>? = null
                     for (sub in subDirs) {
                         val m = loadManifestForPool(sub) ?: continue
+                        val modelMatches = model.isNullOrBlank() || m.model.isBlank() || m.model == model
                         if (m.engine == engine &&
-                            (model.isNullOrBlank() || m.model.isBlank() || m.model == model) &&
-                            !m.voice.contains("_dv1_") &&
+                            modelMatches &&
+                            !m.voice.contains("_lang_") &&
                             m.voice.substringBefore("_") == queryBase
+                        ) {
+                            if (!m.voice.contains("_dv1_")) {
+                                return sub to m
+                            } else if (dualVoiceCandidate == null) {
+                                dualVoiceCandidate = sub to m
+                            }
+                        }
+                    }
+                    if (dualVoiceCandidate != null) return dualVoiceCandidate
+                }
+                // For Edge TTS, allow matching base voice when custom pronunciations add _pr_<hash>
+                if (engine == TTSEngineType.EDGE_TTS.name && !voice.contains("_pr_")) {
+                    for (sub in subDirs) {
+                        val m = loadManifestForPool(sub) ?: continue
+                        val modelMatches = model.isNullOrBlank() ||
+                            m.model.isBlank() ||
+                            m.model == model ||
+                            model == "default" ||
+                            m.model == "default"
+                        if (m.engine == engine &&
+                            modelMatches &&
+                            m.voice.substringBefore("_pr_") == voice
                         ) {
                             return sub to m
                         }
@@ -266,16 +290,69 @@ class OfflineTtsRepository @Inject constructor(
         )
     }
 
+    private fun folderMatchesIdentity(folderName: String, identity: VoicePoolIdentity): Boolean {
+        val exact = TtsChunkCache.poolFolderName(identity.engine, identity.model, identity.voice)
+        if (folderName == exact) return true
+        return when (identity.engine) {
+            TTSEngineType.GEMINI.name -> {
+                val baseVoice = TtsChunkCache.sanitizeSegment(
+                    GeminiTtsClient.sanitizeCoreVoiceName(identity.voice)
+                )
+                val models = listOfNotNull(
+                    identity.model.takeIf { it.isNotBlank() },
+                    GeminiTtsClient.alternateModelFor(identity.model),
+                ).distinct()
+                models.any { m ->
+                    val prefix = "${TtsChunkCache.sanitizeSegment(identity.engine)}_${TtsChunkCache.sanitizeSegment(m)}_$baseVoice"
+                    folderName == prefix || folderName.startsWith("${prefix}_")
+                }
+            }
+            TTSEngineType.EDGE_TTS.name -> {
+                val baseVoice = TtsChunkCache.sanitizeSegment(identity.voice.substringBefore("_pr_"))
+                val prefix = "${TtsChunkCache.sanitizeSegment(identity.engine)}_${TtsChunkCache.sanitizeSegment(identity.model)}_$baseVoice"
+                folderName == prefix || folderName.startsWith("${prefix}_pr_")
+            }
+            TTSEngineType.OFFLINE_NEURAL_AI.name -> {
+                val engineSeg = TtsChunkCache.sanitizeSegment(identity.engine)
+                val voiceSeg = TtsChunkCache.sanitizeSegment(identity.voice)
+                identity.model == "default" &&
+                    folderName.startsWith("${engineSeg}_") &&
+                    folderName.endsWith("_$voiceSeg")
+            }
+            else -> false
+        }
+    }
+
+    private fun resolveInMemoryStateForIdentity(
+        statesMap: Map<Triple<Long, Int, String>, OfflineChapterDownloadState>,
+        bookId: Long,
+        chapterIndex: Int,
+        identity: VoicePoolIdentity,
+    ): OfflineChapterDownloadState? {
+        val folder = TtsChunkCache.poolFolderName(identity.engine, identity.model, identity.voice)
+        statesMap[Triple(bookId, chapterIndex, folder)]
+            ?.takeIf { it !is OfflineChapterDownloadState.NotDownloaded }
+            ?.let { return it }
+        val candidates = statesMap.entries
+            .filter { (k, st) ->
+                k.first == bookId &&
+                    k.second == chapterIndex &&
+                    st !is OfflineChapterDownloadState.NotDownloaded &&
+                    folderMatchesIdentity(k.third, identity)
+            }
+        candidates.firstOrNull { it.value is OfflineChapterDownloadState.Downloading }?.let { return it.value }
+        candidates.firstOrNull { it.value is OfflineChapterDownloadState.Queued }?.let { return it.value }
+        candidates.firstOrNull { it.value is OfflineChapterDownloadState.Downloaded }?.let { return it.value }
+        return candidates.firstOrNull()?.value
+    }
+
     fun getChapterStatus(
         bookId: Long,
         chapterIndex: Int,
         identity: VoicePoolIdentity? = null,
     ): OfflineChapterDownloadState {
         if (identity != null) {
-            val folder = TtsChunkCache.poolFolderName(identity.engine, identity.model, identity.voice)
-            activeStates.value[Triple(bookId, chapterIndex, folder)]?.let { state ->
-                if (state !is OfflineChapterDownloadState.NotDownloaded) return state
-            }
+            resolveInMemoryStateForIdentity(activeStates.value, bookId, chapterIndex, identity)?.let { return it }
             return computeDiskStateForVoice(bookId, chapterIndex, identity)
         }
         val matching = activeStates.value.entries
@@ -453,8 +530,23 @@ class OfflineTtsRepository @Inject constructor(
             }
 
             for (chIdx in chapterIndices) {
-                val activeState = statesMap[Triple(bookId, chIdx, activeFolder)]
-                    ?.takeIf { it !is OfflineChapterDownloadState.NotDownloaded }
+                val scopedInMemory = resolveInMemoryStateForIdentity(statesMap, bookId, chIdx, activeIdentity)
+                val anyInFlight = if (scopedInMemory == null) {
+                    val chapterEntries = statesMap.entries.filter { (k, st) ->
+                        k.first == bookId &&
+                            k.second == chIdx &&
+                            (st is OfflineChapterDownloadState.Downloading ||
+                                st is OfflineChapterDownloadState.Queued ||
+                                st is OfflineChapterDownloadState.Failed)
+                    }
+                    chapterEntries.firstOrNull { it.value is OfflineChapterDownloadState.Downloading }?.value
+                        ?: chapterEntries.firstOrNull { it.value is OfflineChapterDownloadState.Queued }?.value
+                        ?: chapterEntries.firstOrNull { it.value is OfflineChapterDownloadState.Failed }?.value
+                } else {
+                    null
+                }
+                val activeState = scopedInMemory
+                    ?: anyInFlight
                     ?: computeDiskStateForVoice(bookId, chIdx, activeIdentity).let { primaryDisk ->
                         if (primaryDisk !is OfflineChapterDownloadState.NotDownloaded ||
                             activeIdentity.engine != TTSEngineType.GEMINI.name
@@ -568,8 +660,14 @@ class OfflineTtsRepository @Inject constructor(
         }
         activeStates.update { current ->
             if (!engine.isNullOrBlank() && !voice.isNullOrBlank()) {
-                val folder = TtsChunkCache.poolFolderName(engine, model.orEmpty().ifBlank { "default" }, voice)
-                current - Triple(bookId, chapterIndex, folder)
+                val targetId = VoicePoolIdentity(
+                    engine = engine,
+                    model = model.orEmpty().ifBlank { "default" },
+                    voice = voice,
+                )
+                current.filterKeys { k ->
+                    !(k.first == bookId && k.second == chapterIndex && folderMatchesIdentity(k.third, targetId))
+                }
             } else {
                 current.filterKeys { !(it.first == bookId && it.second == chapterIndex) }
             }
@@ -714,7 +812,9 @@ class OfflineTtsRepository @Inject constructor(
                             k.first == bookId &&
                                 k.second == chapterIndex &&
                                 k.third != folderName &&
-                                st is OfflineChapterDownloadState.Queued
+                                (st is OfflineChapterDownloadState.Queued ||
+                                    st is OfflineChapterDownloadState.Downloading ||
+                                    (state is OfflineChapterDownloadState.Downloaded && st is OfflineChapterDownloadState.Failed))
                         }
                         .forEach { (k, _) -> mutable.remove(k) }
                 }

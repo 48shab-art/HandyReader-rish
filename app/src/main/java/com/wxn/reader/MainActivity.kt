@@ -43,9 +43,11 @@ import com.wxn.reader.navigation.SetupNavGraph
 import com.wxn.reader.service.TtsStateHolder
 import com.wxn.reader.ui.theme.ReadTheme
 import com.wxn.reader.util.PurchaseHelper
+import com.wxn.reader.util.tts.offline.TtsDownloadPriorityCoordinator
 import dagger.hilt.android.AndroidEntryPoint
 import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.firstOrNull
 import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.launch
@@ -81,6 +83,8 @@ class MainActivity : BaseActivity() {
 
     @Volatile
     private var firstRoomEmissionComplete = false
+
+    private val pendingNavRoute = MutableStateFlow<String?>(null)
 
     private val purchaseHelper: PurchaseHelper by lazy(LazyThreadSafetyMode.NONE) {
         PurchaseHelper(this)
@@ -145,6 +149,7 @@ class MainActivity : BaseActivity() {
 
         setContent {
             val screen by viewModel.startDestination.collectAsStateWithLifecycle()
+            val pendingRoute by pendingNavRoute.collectAsStateWithLifecycle()
 
             val navController = rememberNavController()
             val navBackStackEntry by navController.currentBackStackEntryAsState()
@@ -186,6 +191,8 @@ class MainActivity : BaseActivity() {
                     screen?.let {
                         SetupNavGraph(
                             startDestination = it,
+                            pendingNavRoute = pendingRoute,
+                            onPendingNavRouteConsumed = { pendingNavRoute.value = null },
                         )
                     }
                 }
@@ -202,6 +209,10 @@ class MainActivity : BaseActivity() {
     }
 
     private fun handleExternalIntent(intent: Intent?) {
+        if (intent?.getBooleanExtra(TtsDownloadPriorityCoordinator.EXTRA_OPEN_OFFLINE_DOWNLOADS, false) == true) {
+            intent.removeExtra(TtsDownloadPriorityCoordinator.EXTRA_OPEN_OFFLINE_DOWNLOADS)
+            pendingNavRoute.value = Screens.AudioOfflineManagerScreen.route
+        }
         if (intent?.action == Intent.ACTION_VIEW) {
             val uri: Uri? = intent.data ?: intent.clipData?.getItemAt(0)?.uri
             if (uri != null) {

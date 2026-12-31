@@ -970,6 +970,13 @@ fun ChapterItem(
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.error,
                     )
+                } else if (downloadState is OfflineChapterDownloadState.Queued) {
+                    Text(
+                        text = "Queued…",
+                        maxLines = 1,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.primary,
+                    )
                 } else if (downloadState is OfflineChapterDownloadState.Downloading) {
                     Text(
                         text = buildString {
@@ -1046,12 +1053,21 @@ fun ChapterItem(
                         )
                     }
                     is OfflineChapterDownloadState.Downloading -> {
-                        CircularProgressIndicator(
-                            progress = { downloadState.progress.coerceIn(0f, 1f) },
-                            modifier = Modifier.size(20.dp),
-                            strokeWidth = 2.4.dp,
-                            color = MaterialTheme.colorScheme.primary,
-                        )
+                        if (downloadState.progress <= 0.01f) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(20.dp),
+                                strokeWidth = 2.4.dp,
+                                color = MaterialTheme.colorScheme.primary,
+                            )
+                        } else {
+                            CircularProgressIndicator(
+                                progress = { downloadState.progress.coerceIn(0.05f, 1f) },
+                                modifier = Modifier.size(20.dp),
+                                strokeWidth = 2.4.dp,
+                                color = MaterialTheme.colorScheme.primary,
+                                trackColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
+                            )
+                        }
                     }
                     is OfflineChapterDownloadState.Downloaded -> {
                         Icon(

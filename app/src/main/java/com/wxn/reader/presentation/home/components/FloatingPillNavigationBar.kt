@@ -1,6 +1,5 @@
 package com.wxn.reader.presentation.home.components
 
-import android.os.SystemClock
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.animateContentSize
@@ -52,7 +51,6 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
-import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -79,6 +77,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.util.lerp
 import com.wxn.reader.R
 import kotlin.math.abs
 import kotlin.math.roundToInt
@@ -147,8 +146,12 @@ fun FloatingPillNavigationBar(
     val tabWidths = remember { mutableStateListOf(0f, 0f, 0f) }
     val pillLeftPx = remember { Animatable(0f) }
     val pillWidthPx = remember { Animatable(0f) }
-    var hasInitializedPill by remember { mutableStateOf(false) }
-    var settledTabRow by remember { mutableIntStateOf(selectedTabRow) }
+    val slideProgress = remember { Animatable(1f) }
+    var prevSelectedTab by remember { mutableIntStateOf(selectedTabRow.coerceIn(0, tabs.lastIndex)) }
+    var fromTabIndex by remember { mutableIntStateOf(selectedTabRow.coerceIn(0, tabs.lastIndex)) }
+    var dragOriginLeft by remember { mutableFloatStateOf(0f) }
+    var dragOriginWidth by remember { mutableFloatStateOf(0f) }
+    var useDragOrigin by remember { mutableStateOf(false) }
     var isDraggingPill by remember { mutableStateOf(false) }
     var dragHoveredTab by remember { mutableIntStateOf(-1) }
 
@@ -160,51 +163,25 @@ fun FloatingPillNavigationBar(
     val tabHeight = if (compactMode) 46.dp else 54.dp
 
     LaunchedEffect(selectedTabRow) {
-        var leftJob: kotlinx.coroutines.Job? = null
-        var widthJob: kotlinx.coroutines.Job? = null
-        var lastTargetLeft = Float.NaN
-        var lastTargetWidth = Float.NaN
-        val slideStartMs = SystemClock.elapsedRealtime()
-        var slideComplete = settledTabRow == selectedTabRow
-        snapshotFlow {
-            val idx = selectedTabRow.coerceIn(0, tabs.lastIndex)
-            tabLefts[idx] to tabWidths[idx]
-        }.collect { (targetLeft, targetWidth) ->
-            if (isDraggingPill || targetWidth <= 1f) return@collect
-            if (!hasInitializedPill) {
-                hasInitializedPill = true
-                settledTabRow = selectedTabRow
-                slideComplete = true
-                lastTargetLeft = targetLeft
-                lastTargetWidth = targetWidth
-                pillLeftPx.snapTo(targetLeft)
-                pillWidthPx.snapTo(targetWidth)
-            } else if (
-                lastTargetLeft.isNaN() ||
-                abs(targetLeft - lastTargetLeft) > 0.5f ||
-                abs(targetWidth - lastTargetWidth) > 0.5f
-            ) {
-                lastTargetLeft = targetLeft
-                lastTargetWidth = targetWidth
-                if (!slideComplete && settledTabRow != selectedTabRow) {
-                    val elapsedMs = (SystemClock.elapsedRealtime() - slideStartMs).toInt()
-                    val remainingMs = (180 - elapsedMs).coerceAtLeast(16)
-                    val slideSpec = tween<Float>(durationMillis = remainingMs, easing = FastOutSlowInEasing)
-                    leftJob?.cancel()
-                    widthJob?.cancel()
-                    leftJob = launch { pillLeftPx.animateTo(targetLeft, slideSpec) }
-                    widthJob = launch {
-                        pillWidthPx.animateTo(targetWidth, slideSpec)
-                        slideComplete = true
-                        settledTabRow = selectedTabRow
-                    }
-                } else {
-                    leftJob?.cancel()
-                    widthJob?.cancel()
-                    pillLeftPx.snapTo(targetLeft)
-                    pillWidthPx.snapTo(targetWidth)
-                }
+        val safeTarget = selectedTabRow.coerceIn(0, tabs.lastIndex)
+        if (!isDraggingPill && safeTarget != prevSelectedTab) {
+            if (!useDragOrigin) {
+                fromTabIndex = prevSelectedTab.coerceIn(0, tabs.lastIndex)
             }
+            prevSelectedTab = safeTarget
+            if (tabWidths[fromTabIndex] > 1f || useDragOrigin) {
+                slideProgress.snapTo(0f)
+                slideProgress.animateTo(
+                    targetValue = 1f,
+                    animationSpec = tween(durationMillis = 200, easing = FastOutSlowInEasing),
+                )
+            } else {
+                slideProgress.snapTo(1f)
+            }
+            useDragOrigin = false
+            fromTabIndex = safeTarget
+        } else if (!isDraggingPill && safeTarget == prevSelectedTab && !useDragOrigin) {
+            fromTabIndex = safeTarget
         }
     }
 
@@ -294,6 +271,8 @@ fun FloatingPillNavigationBar(
                                 }
                                 detectHorizontalDragGestures(
                                     onDragStart = { startOffset ->
+                                        scope.launch { slideProgress.stop() }
+                                        useDragOrigin = false
                                         isDraggingPill = true
                                         fingerX = startOffset.x
                                         lastHapticTab = latestSelectedTab.coerceIn(0, tabs.lastIndex)
@@ -311,46 +290,71 @@ fun FloatingPillNavigationBar(
                                         } else {
                                             resolveNearestTab(fingerX)
                                         }
+                                        dragOriginLeft = pillLeftPx.value
+                                        dragOriginWidth = pillWidthPx.value
+                                        useDragOrigin = true
                                         isDraggingPill = false
                                         dragHoveredTab = -1
-                                        val destLeft = tabLefts[target]
-                                        val destWidth = tabWidths[target]
-                                        if (destWidth > 1f) {
-                                            val settleSpec = spring<Float>(dampingRatio = 0.78f, stiffness = 460f)
-                                            scope.launch { pillLeftPx.animateTo(destLeft, settleSpec) }
-                                            scope.launch { pillWidthPx.animateTo(destWidth, settleSpec) }
-                                        }
                                         if (target != latestSelectedTab) {
                                             latestOnTabSelected(target)
+                                        } else {
+                                            scope.launch {
+                                                slideProgress.snapTo(0f)
+                                                slideProgress.animateTo(
+                                                    targetValue = 1f,
+                                                    animationSpec = spring(dampingRatio = 0.78f, stiffness = 460f),
+                                                )
+                                                useDragOrigin = false
+                                                fromTabIndex = target
+                                            }
                                         }
                                     },
                                     onDragCancel = {
                                         val fallback = latestSelectedTab.coerceIn(0, tabs.lastIndex)
+                                        dragOriginLeft = pillLeftPx.value
+                                        dragOriginWidth = pillWidthPx.value
+                                        useDragOrigin = true
                                         isDraggingPill = false
                                         dragHoveredTab = -1
-                                        val destLeft = tabLefts[fallback]
-                                        val destWidth = tabWidths[fallback]
-                                        if (destWidth > 1f) {
-                                            val settleSpec = spring<Float>(dampingRatio = 0.78f, stiffness = 460f)
-                                            scope.launch { pillLeftPx.animateTo(destLeft, settleSpec) }
-                                            scope.launch { pillWidthPx.animateTo(destWidth, settleSpec) }
+                                        scope.launch {
+                                            slideProgress.snapTo(0f)
+                                            slideProgress.animateTo(
+                                                targetValue = 1f,
+                                                animationSpec = spring(dampingRatio = 0.78f, stiffness = 460f),
+                                            )
+                                            useDragOrigin = false
+                                            fromTabIndex = fallback
                                         }
                                     },
                                 )
                             },
                     ) {
                         // Continuous sliding active indicator pill rendered directly behind tabs.
-                        if (hasInitializedPill) {
+                        val safeSelectedIdx = selectedTabRow.coerceIn(0, tabs.lastIndex)
+                        if (tabWidths[safeSelectedIdx] > 1f || isDraggingPill) {
                             Box(
                                 modifier = Modifier
                                     .layout { measurable, _ ->
-                                        val w = pillWidthPx.value.roundToInt().coerceAtLeast(0)
+                                        val safeFrom = fromTabIndex.coerceIn(0, tabs.lastIndex)
+                                        val safeTo = selectedTabRow.coerceIn(0, tabs.lastIndex)
+                                        val p = slideProgress.value.coerceIn(0f, 1f)
+                                        val curLeft = when {
+                                            isDraggingPill -> pillLeftPx.value
+                                            useDragOrigin -> lerp(dragOriginLeft, tabLefts[safeTo], p)
+                                            else -> lerp(tabLefts[safeFrom], tabLefts[safeTo], p)
+                                        }
+                                        val curWidth = when {
+                                            isDraggingPill -> pillWidthPx.value
+                                            useDragOrigin -> lerp(dragOriginWidth, tabWidths[safeTo], p)
+                                            else -> lerp(tabWidths[safeFrom], tabWidths[safeTo], p)
+                                        }
+                                        val w = curWidth.roundToInt().coerceAtLeast(0)
                                         val h = tabHeight.roundToPx()
                                         val placeable = measurable.measure(
                                             Constraints.fixed(width = w, height = h)
                                         )
                                         layout(0, 0) {
-                                            placeable.place(pillLeftPx.value.roundToInt(), 0)
+                                            placeable.place(curLeft.roundToInt(), 0)
                                         }
                                     }
                                     .clip(CircleShape)

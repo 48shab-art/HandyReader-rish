@@ -54,7 +54,11 @@ import com.wxn.reader.presentation.opds.OpdsCatalogListScreen
 import com.wxn.reader.ui.theme.M3Motion
 
 @Composable
-fun SetupNavGraph(startDestination: String) {
+fun SetupNavGraph(
+    startDestination: String,
+    pendingNavRoute: String? = null,
+    onPendingNavRouteConsumed: () -> Unit = {},
+) {
     val navController : NavHostController = LocalNavController.current
     val context = LocalContext.current
     val appPrefsUtil = remember(context) { AppPreferencesUtil(context.applicationContext) }
@@ -68,6 +72,22 @@ fun SetupNavGraph(startDestination: String) {
     }
     val currentBackStackEntry by navController.currentBackStackEntryAsState()
     val currentRoute = currentBackStackEntry?.destination?.route.orEmpty()
+    LaunchedEffect(pendingNavRoute, currentRoute) {
+        val targetRoute = pendingNavRoute ?: return@LaunchedEffect
+        if (currentRoute.isBlank()) return@LaunchedEffect
+        onPendingNavRouteConsumed()
+        if (currentRoute != targetRoute) {
+            val alreadyInBackStack = runCatching {
+                navController.getBackStackEntry(targetRoute)
+            }.isSuccess
+            navController.navigate(targetRoute) {
+                if (alreadyInBackStack) {
+                    popUpTo(targetRoute) { inclusive = true }
+                }
+                launchSingleTop = true
+            }
+        }
+    }
     val isHomeRoute = currentRoute == Screens.HomeScreen.route
     val isReaderRoute = currentRoute.startsWith(Screens.MainReaderScreen.route) ||
         currentRoute.startsWith(Screens.PdfReaderScreen.route)

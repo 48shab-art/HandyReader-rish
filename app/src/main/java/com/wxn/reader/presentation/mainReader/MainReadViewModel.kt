@@ -184,6 +184,7 @@ import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.firstOrNull
 import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.launchIn
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.onEach
@@ -375,11 +376,11 @@ class MainReadViewModel @Inject constructor(
     /** E1：进程内去重，保证同一本书在一次进程生命周期内只通知一次"读完"（两条 FINISHED 路径共享）。 */
     private val notifiedBookIds = java.util.Collections.synchronizedSet(HashSet<Long>())
 
-    private val _appPreferences = MutableStateFlow<AppPreferences?>(null)
+    private val _appPreferences = MutableStateFlow<AppPreferences?>(cachedAppPrefs)
     val appPreferences: StateFlow<AppPreferences?> = _appPreferences.asStateFlow()
 
     private val _readerPreferences =
-        MutableStateFlow<ReaderPreferences>(ReaderPreferencesUtil.defaultPreferences)
+        MutableStateFlow<ReaderPreferences>(cachedGlobalReaderPrefs ?: ReaderPreferencesUtil.defaultPreferences)
     val readerPreferences: StateFlow<ReaderPreferences> = _readerPreferences.asStateFlow()
 
     private val _translatorPrefs = MutableStateFlow<TranslatorPreferences>(TranslatorPrefsUtil.defaultPreferences)
@@ -636,9 +637,7 @@ class MainReadViewModel @Inject constructor(
         context.getSharedPreferences("tts_player_ui_prefs", Context.MODE_PRIVATE)
     }
 
-    private val _autoMinimizeFixedPages = MutableStateFlow(
-        ttsUiPrefs.getBoolean("auto_minimize_fixed", true),
-    )
+    private val _autoMinimizeFixedPages = MutableStateFlow(true)
     val autoMinimizeFixedPages: StateFlow<Boolean> = _autoMinimizeFixedPages.asStateFlow()
 
     private val _ttsPlayerDockStage = MutableStateFlow(TtsPlayerDockStage.FULL)
@@ -1140,18 +1139,7 @@ class MainReadViewModel @Inject constructor(
         val jumpToChapterIndex: Int? = null,
     )
 
-    private val _chapterTranslationState = MutableStateFlow(
-        ChapterTranslationUiState(
-            targetLang = com.wxn.reader.util.translation.BookTranslationManager.getSavedTargetLang(context),
-            engine = com.wxn.reader.util.translation.BookTranslationManager.getSavedEngine(
-                context,
-                hasGeminiKeys = geminiTtsCredentialStore.getApiKeys().isNotEmpty(),
-            ),
-            bilingualAudioMode = com.wxn.reader.util.translation.BookTranslationManager.getBilingualAudioMode(context),
-            hindiStyle = com.wxn.reader.util.translation.BookTranslationManager.getHindiTranslationStyle(context),
-            skipFootnotesInAudio = com.wxn.reader.util.translation.BookTranslationManager.isSkipFootnotesInAudio(context),
-        )
-    )
+    private val _chapterTranslationState = MutableStateFlow(ChapterTranslationUiState())
     val chapterTranslationState: StateFlow<ChapterTranslationUiState> = _chapterTranslationState.asStateFlow()
 
     private var chapterTranslateJob: Job? = null
@@ -1264,7 +1252,7 @@ class MainReadViewModel @Inject constructor(
     val curChapterName: StateFlow<String> = _curChapterName.asStateFlow()
 
     // ==== 阅读信息条（ReadTip，全局配置，不参与 per-book 覆盖）====
-    private val _readTipPreferences = MutableStateFlow<ReadTipPreferences?>(null)
+    private val _readTipPreferences = MutableStateFlow<ReadTipPreferences?>(cachedReadTipPrefs)
     val readTipPreferences: StateFlow<ReadTipPreferences?> = _readTipPreferences.asStateFlow()
 
     /** 翻页模式页码状态：index 为 0 基（展示时 +1）；滚动模式不消费该状态（页码槽降级为总进度） */
@@ -1405,6 +1393,15 @@ class MainReadViewModel @Inject constructor(
         private const val LOADING_SHOW_DELAY_MS = 300L
         private const val LOADING_MIN_DISPLAY_MS = 500L
         private const val LOADING_TIMEOUT_MS = 18_000L
+
+        @Volatile
+        private var cachedGlobalReaderPrefs: ReaderPreferences? = null
+
+        @Volatile
+        private var cachedAppPrefs: AppPreferences? = null
+
+        @Volatile
+        private var cachedReadTipPrefs: ReadTipPreferences? = null
 
         @Volatile
         private var pendingAutoListenBookId: Long = -1L
@@ -1642,8 +1639,15 @@ class MainReadViewModel @Inject constructor(
      * already inside a coroutine — Flow.collect naturally serializes/conflates rapid emissions,
      * so a slower device just lags slightly behind the slider instead of flashing.
      */
+    private var hasAppliedInitialReaderPrefs = false
+
     private suspend fun applyReaderPreferences(newPref: ReaderPreferences) {
         val oldPref = _readerPreferences.value
+        val isInitialSync = !hasAppliedInitialReaderPrefs
+        hasAppliedInitialReaderPrefs = true
+        if (!isPerBookMode) {
+            cachedGlobalReaderPrefs = newPref
+        }
         _readerPreferences.value = newPref
         // ★ v11 per-book：推入 override 层，让渲染层（ChapterProvider 等）通过 readerPrefsFlow 自动拿到 effective 值
         readerPrefsUtil.setEffectiveOverride(newPref)
@@ -1687,20 +1691,12 @@ class MainReadViewModel @Inject constructor(
         }
 
         if (oldPref != newPref) {
-            // v5 S5：正向比较。原 v5 用 isOtherChange（"除背景外是否有变化"）做兜底，会误把
-            // colorHistory/brightness/keepScreenOn 等非排版字段的变化也判定为"需要重排"，导致
-            // 添加高亮/下划线（写 colorHistory）等操作触发 updatePageViews 全量重排（见 fix-*）。
-            // 现改为三档正向判定：
-            //   - isLayoutChange：排版/绘制/翻页相关字段变化 → updatePageViews（含 upStyle + loadChapter + loadContent + upBg + upPageAnim + upPageControl）
-            //   - isBgOnlyChange：仅背景两字段变化 → updateBg（只清背景缓存，不重排）
-            //   - 其余（colorHistory/brightness/keepScreenOn/volumeKeyPageTurning/readerThemeId 等）→ 不触发任何 pageController 刷新
-            //
-            // isLayoutChange 字段清单依据 ChapterProvider.applyStyleInternal / setTypeText / upVisibleSize 实际读取，
-            // 以及 PageView.upPageAnim / upPageControl（scroll/animationSpeed/clickAreaMode/leftHandedMode）。
-            // bookColorMode（AS-1 P2）经 applyStyleInternal 同步至 RenderResources 单例（模式唯一同步入口），
-            // 变化必须走 updatePageViews 触发同步与全量重绘（与 textColor 同档，r5 审查已实证双模式刷新链闭环）。
-            // 注：titleSize/publisherStyles/textNormalization/verticalText/readingProgression 当前为渲染层未接入的
-            // 预留字段（渲染层零读取），故不纳入 isLayoutChange；若将来接入渲染，需同步加入此处。
+            // Skip redundant ChapterProvider.upStyle + chapter repagination on initial global sync
+            // when ChapterProvider & BookOpenMemoryCache already share the active global style.
+            val skipInitialWarmRelayout = isInitialSync &&
+                !isPerBookMode &&
+                ChapterProvider.styleVersion.get() > 0
+
             val isLayoutChange =
                 oldPref.fontSize != newPref.fontSize ||
                 oldPref.titleSize != newPref.titleSize ||
@@ -1738,14 +1734,13 @@ class MainReadViewModel @Inject constructor(
                 (oldPref.backgroundColor != newPref.backgroundColor ||
                 oldPref.backgroundImage != newPref.backgroundImage) && !isLayoutChange
 
-            when {
-                isLayoutChange -> pageController.updatePageViews(newPref)
-                isBgOnlyChange -> pageController.updateBg()
-                isInvertPageTurnChange -> pageController.updatePageControl()
-                // 非排版非背景字段（colorHistory/brightness/keepScreenOn/volumeKeyPageTurning/readerThemeId/
-                // readerThemeMode/titleSize/publisherStyles/textNormalization/verticalText/readingProgression/tapNavigation 等）
-                // 变化时不触发任何 pageController 刷新。
-                else -> Logger.d("applyReaderPreferences: non-layout/non-bg field changed, skip pageController refresh")
+            if (!skipInitialWarmRelayout) {
+                when {
+                    isLayoutChange -> pageController.updatePageViews(newPref)
+                    isBgOnlyChange -> pageController.updateBg()
+                    isInvertPageTurnChange -> pageController.updatePageControl()
+                    else -> Logger.d("applyReaderPreferences: non-layout/non-bg field changed, skip pageController refresh")
+                }
             }
 
             // 信息条页码状态随排版变化刷新（轻量，不重排）
@@ -1787,7 +1782,8 @@ class MainReadViewModel @Inject constructor(
         // - LIGHT/ AUTO(系统亮) → default（亮）
         // - DARK / AUTO(系统暗) → amoled_black（暗，与 default 配对）
         // 一次性执行（.first()），不随 Flow emit 重复触发，避免与 switchTheme 写 DataStore 形成递归。
-        viewModelScope.launch {
+        viewModelScope.launch(Dispatchers.IO) {
+            delay(450L)
             val first = readerPrefsUtil.rawReaderPrefsFlow.firstOrNull() ?: return@launch
             if (first.readerThemeId == null) {
                 val effectiveDark = when (first.readerThemeMode) {
@@ -1806,45 +1802,79 @@ class MainReadViewModel @Inject constructor(
             // effective 流在 per-book 关闭时等价于 readerPrefsFlow，保留原有全部行为。
             // 冷启动时序（R2 ❼）：effective 流首启要等 currentBookId emit 非 null + meta 查询返回，
             // 中间窗口 _readerPreferences 保持初始值 defaultPreferences；pageController 此时已初始化。
-            effectiveReaderPrefsFlow.collect { pref -> applyReaderPreferences(pref) }
+            effectiveReaderPrefsFlow
+                .flowOn(Dispatchers.IO)
+                .collect { pref -> applyReaderPreferences(pref) }
         }
 
         viewModelScope.launch {
             // 阅读信息条（ReadTip）配置流：独立 DataStore，与排版偏好互不影响。
             // 预留变化的重排由 applyInfoBarReserve 内部判定（仅在值变化且书已加载时显式触发）。
-            readerTipPrefsUtil.readTIpPreferencesFlow.collect { tip ->
-                _readTipPreferences.value = tip
-                refreshInfoBarPage()
-                applyInfoBarReserve(tip)
-            }
+            var isFirstTipEmission = true
+            readerTipPrefsUtil.readTIpPreferencesFlow
+                .flowOn(Dispatchers.IO)
+                .collect { tip ->
+                    val skipInitial = isFirstTipEmission
+                    isFirstTipEmission = false
+                    cachedReadTipPrefs = tip
+                    _readTipPreferences.value = tip
+                    refreshInfoBarPage()
+                    applyInfoBarReserve(tip, skipRelayout = skipInitial)
+                }
         }
 
         // ★ v11 per-book：单一 meta 数据源喂缓存（R2 ❸）——effective 流与 _perBookMeta 共享同一 perBookMetaFlow。
-        perBookMetaFlow.onEach { _perBookMeta.value = it }.launchIn(viewModelScope)
+        perBookMetaFlow
+            .flowOn(Dispatchers.IO)
+            .onEach { _perBookMeta.value = it }
+            .launchIn(viewModelScope)
 
         // ★ v12 per-book：非活跃主题的 * 标记持续订阅（R2 ❻ + R3 切书清残留）。
         // v12 统一口径：* = 该 (book,theme) 快照 differsFrom(preset)（与活跃主题判定一致）。
         @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
-        currentBookId.filterNotNull().flatMapLatest { bookId ->
-            // R3：切书时先清 per-book 残留 *（旧书的 nonActive 不应带到新书）
-            _modifiedThemeIds.value = emptySet()
-            perBookThemeOverrideDao.observeByBookId(bookId)
-        }.onEach { allOverrides ->
-            if (isPerBookMode) {
-                val activeId = perBookThemeId
-                val nonActive = allOverrides
-                    .filter { e -> e.themeId != activeId }
-                    .filter { e ->
-                        com.wxn.reader.ui.theme.ReaderThemePresets.getPresetById(e.themeId)
-                            ?.let { e.toReaderThemeConfigEntity().differsFrom(it) } == true
-                    }
-                    .map { it.themeId }
-                    .toSet()
-                _modifiedThemeIds.update { cur -> cur.filter { it == activeId }.toSet() + nonActive }
+        viewModelScope.launch(Dispatchers.IO) {
+            delay(420L)
+            currentBookId.filterNotNull().flatMapLatest { bookId ->
+                // R3：切书时先清 per-book 残留 *（旧书的 nonActive 不应带到新书）
+                _modifiedThemeIds.value = emptySet()
+                perBookThemeOverrideDao.observeByBookId(bookId)
+            }.collect { allOverrides ->
+                if (isPerBookMode) {
+                    val activeId = perBookThemeId
+                    val nonActive = allOverrides
+                        .filter { e -> e.themeId != activeId }
+                        .filter { e ->
+                            com.wxn.reader.ui.theme.ReaderThemePresets.getPresetById(e.themeId)
+                                ?.let { e.toReaderThemeConfigEntity().differsFrom(it) } == true
+                        }
+                        .map { it.themeId }
+                        .toSet()
+                    _modifiedThemeIds.update { cur -> cur.filter { it == activeId }.toSet() + nonActive }
+                }
+                // 全局口径下此 collector 不参与（非活跃 * 仍由 refreshModifiedThemeIds 快照维护）
             }
-            // 全局口径下此 collector 不参与（非活跃 * 仍由 refreshModifiedThemeIds 快照维护）
-        }.launchIn(viewModelScope)
+        }
 
+        viewModelScope.launch(Dispatchers.IO) {
+            _autoMinimizeFixedPages.value = ttsUiPrefs.getBoolean("auto_minimize_fixed", true)
+            val savedTargetLang = com.wxn.reader.util.translation.BookTranslationManager.getSavedTargetLang(context)
+            val savedEngine = com.wxn.reader.util.translation.BookTranslationManager.getSavedEngine(
+                context,
+                hasGeminiKeys = geminiTtsCredentialStore.getApiKeys().isNotEmpty(),
+            )
+            val savedBilingualMode = com.wxn.reader.util.translation.BookTranslationManager.getBilingualAudioMode(context)
+            val savedHindiStyle = com.wxn.reader.util.translation.BookTranslationManager.getHindiTranslationStyle(context)
+            val savedSkipFootnotes = com.wxn.reader.util.translation.BookTranslationManager.isSkipFootnotesInAudio(context)
+            _chapterTranslationState.update { state ->
+                state.copy(
+                    targetLang = if (!perBookVoiceRestored) savedTargetLang else state.targetLang,
+                    engine = if (!perBookVoiceRestored) savedEngine else state.engine,
+                    bilingualAudioMode = savedBilingualMode,
+                    hindiStyle = savedHindiStyle,
+                    skipFootnotesInAudio = savedSkipFootnotes,
+                )
+            }
+        }
 
         viewModelScope.launch(Dispatchers.IO) {
             delay(450L)
@@ -1854,18 +1884,27 @@ class MainReadViewModel @Inject constructor(
         }
         viewModelScope.launch(Dispatchers.IO) {
             appPrefsUtil.appPrefsFlow.collect { pref ->
+                cachedAppPrefs = pref
                 _appPreferences.value = pref
             }
         }
 
         viewModelScope.launch(Dispatchers.IO) {
+            var deferredModelLoadScheduled = false
             ttsPreferencesUtil.ttsPreferencesFlow.collect { pref ->
                 _ttsPitch.value = pref.pitch
                 _ttsSpeed.value = pref.speed
                 _ttsLanguage.value = LanguageInfo.fromCode(pref.localeCode)
                 _ttsPrefs.value = pref
-                if (pref.ttsEngineType == TTSEngineType.OFFLINE_NEURAL_AI && _localTTSModels.value.isEmpty()) {
-                    loadLocalTtsModels()
+                if (pref.ttsEngineType == TTSEngineType.OFFLINE_NEURAL_AI &&
+                    _localTTSModels.value.isEmpty() &&
+                    !deferredModelLoadScheduled
+                ) {
+                    deferredModelLoadScheduled = true
+                    launch {
+                        delay(420L)
+                        loadLocalTtsModels()
+                    }
                 }
             }
         }
@@ -1890,7 +1929,9 @@ class MainReadViewModel @Inject constructor(
             _showAutoReadFabGuide.value = !guidePrefUtil.isAutoReadFabGuideShown()
         }
 
-        ChapterProvider.init(context, readerTipPrefsUtil, readerPrefsUtil)
+        if (ChapterProvider.readerPreferencesUtil == null) {
+            ChapterProvider.init(context, readerTipPrefsUtil, readerPrefsUtil)
+        }
         resetCurrentDayStartTime()
 
         com.wxn.reader.presentation.bookReader.BookOpenPreWarmer.isReaderActive = true
@@ -1977,7 +2018,9 @@ class MainReadViewModel @Inject constructor(
                         )
                         return@launchIO
                     }
-                    _book.value = freshBook
+                    if (freshBook != _book.value) {
+                        _book.value = freshBook
+                    }
                     if (freshBook.scrollIndex != warmEntry.activeChapterIndex || needsLayoutRefresh) {
                         triggeredLayoutRefresh = true
                         pageControllerOwnerToken = pageController.resetBookActiveChapterFirst(freshBook, allChapters.size) { ok ->
@@ -1994,14 +2037,14 @@ class MainReadViewModel @Inject constructor(
                                     )
                                 }
                                 viewModelScope.launchIO {
-                                    delay(380L)
+                                    delay(420L)
                                     pageController.loadAdjacentChaptersInBackground()
                                 }
                             }
                         }
                     }
                 }
-                delay(380L)
+                delay(420L)
                 if (!triggeredLayoutRefresh) {
                     pageController.loadAdjacentChaptersInBackground()
                 }
@@ -4219,6 +4262,7 @@ class MainReadViewModel @Inject constructor(
             isScrollMode = isScrollMode,
         )
         val changed = reserve != lastAppliedInfoBarReserve
+        lastAppliedInfoBarReserve = reserve
         ChapterProvider.infoBarReservePx = reserve
         if (changed && !skipRelayout && pageController.isInitFinish) {
             viewModelScope.launch {
@@ -6934,24 +6978,11 @@ class MainReadViewModel @Inject constructor(
 
     fun downloadOfflineChapter(chapterIndex: Int, mode: OfflineTtsMode) {
         val bookId = _book.value?.id ?: _currentBookId.value ?: return
-        val prefs = _ttsPrefs.value
-        val targetFolderName = if (prefs != null) {
-            val engine = when (mode) {
-                OfflineTtsMode.HIGH_QUALITY_GEMINI -> TTSEngineType.GEMINI
-                OfflineTtsMode.FAST_EDGE -> TTSEngineType.EDGE_TTS
-                OfflineTtsMode.OFFLINE_NEURAL_AI -> TTSEngineType.OFFLINE_NEURAL_AI
-            }
-            val id = identityFor(prefs, engine)
-            TtsChunkCache.poolFolderName(id.engine, id.model, id.voice)
-        } else {
-            "default"
-        }
         offlineTtsDownloadManager.downloadChapter(
             bookId = bookId,
             chapterIndex = chapterIndex,
             mode = mode,
             priority = TtsDownloadPriorityCoordinator.PRIORITY_1_NEXT_CHAPTER_UP,
-            targetFolderName = targetFolderName,
         )
     }
 
@@ -6971,9 +7002,6 @@ class MainReadViewModel @Inject constructor(
             OfflineTtsMode.OFFLINE_NEURAL_AI -> TTSEngineType.OFFLINE_NEURAL_AI
         }
         val identity = prefs?.let { identityFor(it, engine) }
-        val targetFolderName = identity?.let {
-            TtsChunkCache.poolFolderName(it.engine, it.model, it.voice)
-        } ?: "default"
 
         val pendingIndices = chapters
             .map { it.chapterIndex }
@@ -7009,7 +7037,6 @@ class MainReadViewModel @Inject constructor(
                         chapterIndex = chIdx,
                         mode = mode,
                         priority = priority,
-                        targetFolderName = targetFolderName,
                     )
                     // Await completion of this chapter before starting the next (maxParallel = 1)
                     var sawActive = false

@@ -56,6 +56,7 @@ import com.wxn.reader.navigation.rememberBookTransitionController
 import com.wxn.reader.navigation.resolveBookFormatTag
 import com.wxn.reader.presentation.bookReader.util.TtsPlayerPanelStatus
 import com.wxn.reader.ui.theme.LocalIsDarkTheme
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
@@ -229,7 +230,7 @@ fun MainReadScreen(viewModel: MainReadViewModel = hiltViewModel()) {
 
     DisposableEffect(Unit) {
         FullScreenManager.registerReadPage()
-        viewModel.viewModelScope.launch {
+        viewModel.viewModelScope.launch(Dispatchers.IO) {
             viewModel.updateReadingTime()
         }
         onDispose {
@@ -307,7 +308,10 @@ fun MainReadScreen(viewModel: MainReadViewModel = hiltViewModel()) {
         } to { lastScrollMs }
     }
     LaunchedEffect(readerScrollActive) {
-        com.wxn.reader.data.source.local.PerfColorTelemetry.setActiveSurface("Reader_Idle")
+        val initialSurface = com.wxn.reader.data.source.local.PerfColorTelemetry.activeSurface
+        if (initialSurface != "Anim_Open" && initialSurface != "Anim_Close") {
+            com.wxn.reader.data.source.local.PerfColorTelemetry.setActiveSurface("Reader_Idle")
+        }
         readerScrollActive.collect { scrolling ->
             if (scrolling) {
                 com.wxn.reader.data.source.local.PerfColorTelemetry.setActiveSurface("Reader_Scroll")

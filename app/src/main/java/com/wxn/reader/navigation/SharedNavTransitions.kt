@@ -839,7 +839,7 @@ fun BookTransitionContainer(
         if (controller.closeInProgress) return@PredictiveBackHandler
         activeMotionJob?.cancel()
         val bezelCornerDp = currentBezelCornerDp()
-        val maxDragTxPx = 68f * density
+        val maxDragTxPx = 18f * density
         val maxDragTyPx = 92f * density
         var startTouchX = Float.NaN
         var startTouchY = Float.NaN
@@ -870,8 +870,8 @@ fun BookTransitionContainer(
                 }
                 val rawDx = event.touchX - startTouchX
                 val rawDy = event.touchY - startTouchY
-                // Responsive 2D thumb tracking with zero forced sideways bias and zero tilt.
-                cardTx = (rawDx * 0.32f).coerceIn(-maxDragTxPx, maxDragTxPx)
+                // Natural vertical finger tracking with subtle damped horizontal tracking and zero tilt.
+                cardTx = (rawDx * 0.10f).coerceIn(-maxDragTxPx, maxDragTxPx)
                 cardTy = (rawDy * 0.38f).coerceIn(-maxDragTyPx, maxDragTyPx)
                 cardScale = lerp(1.0f, 0.85f, p)
                 cardCornerDp = lerp(bezelCornerDp, 18f, p).coerceIn(18f, 22f)
