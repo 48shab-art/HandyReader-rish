@@ -41,6 +41,7 @@ data class UiLabState(
     val scrollPhysics: ScrollPhysicsPref = ScrollPhysicsPref.ANDROID_DEFAULT,
     val coverSeedMode: CoverSeedModePref = CoverSeedModePref.OFF,
     val debugTimingHud: Boolean = false,
+    val forceIndianEnglishAccent: Boolean = false,
 )
 
 object UiLabPreferences {
@@ -52,6 +53,7 @@ object UiLabPreferences {
     private const val KEY_SCROLL_PHYSICS = "scroll_physics"
     private const val KEY_COVER_SEED_MODE = "cover_seed_mode"
     private const val KEY_DEBUG_TIMING_HUD = "debug_timing_hud"
+    private const val KEY_FORCE_INDIAN_ENGLISH_ACCENT = "force_indian_english_accent"
 
     private val _state = MutableStateFlow(UiLabState())
     val state: StateFlow<UiLabState> = _state.asStateFlow()
@@ -91,6 +93,7 @@ object UiLabPreferences {
                 CoverSeedModePref.valueOf(sp.getString(KEY_COVER_SEED_MODE, CoverSeedModePref.OFF.name)!!)
             }.getOrDefault(CoverSeedModePref.OFF),
             debugTimingHud = sp.getBoolean(KEY_DEBUG_TIMING_HUD, false),
+            forceIndianEnglishAccent = sp.getBoolean(KEY_FORCE_INDIAN_ENGLISH_ACCENT, false),
         )
     }
 
@@ -153,6 +156,15 @@ object UiLabPreferences {
         if (!BuildConfig.ENABLE_UI_LAB) return
         update { it.copy(debugTimingHud = enabled) }
         prefs?.edit()?.putBoolean(KEY_DEBUG_TIMING_HUD, enabled)?.apply()
+    }
+
+    fun setForceIndianEnglishAccent(context: Context, enabled: Boolean) {
+        if (!BuildConfig.ENABLE_UI_LAB) return
+        val sp = prefs ?: context.applicationContext
+            .getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .also { prefs = it }
+        update { it.copy(forceIndianEnglishAccent = enabled) }
+        sp.edit().putBoolean(KEY_FORCE_INDIAN_ENGLISH_ACCENT, enabled).apply()
     }
 
     private inline fun update(block: (UiLabState) -> UiLabState) {

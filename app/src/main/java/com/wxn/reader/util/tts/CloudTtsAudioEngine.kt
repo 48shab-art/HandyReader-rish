@@ -179,6 +179,22 @@ class CloudTtsAudioEngine(
     @Volatile
     private var playbackFrozenByError: Boolean = false
 
+    // Cross-chunk sticky scene mood seed (cleared on chapter change, non-adjacent seek, book switch, stop)
+    @Volatile
+    private var previousChunkMoodSeed: String? = null
+
+    @Volatile
+    private var lastMoodSeedChapterIndex: Int = -1
+
+    @Volatile
+    private var lastMoodSeedChunkIndex: Int = -1
+
+    private fun clearMoodSeed() {
+        previousChunkMoodSeed = null
+        lastMoodSeedChapterIndex = -1
+        lastMoodSeedChunkIndex = -1
+    }
+
     // Fallback & adaptive cooldown state
     @Volatile
     private var geminiCooldownUntilMs: Long = 0L
@@ -268,6 +284,7 @@ class CloudTtsAudioEngine(
             lazyPrefetchedForChunk = -1
             activeOfflineSource = null
             activeOfflineNoticeSentForChapter = -1
+            clearMoodSeed()
         }
         applySpeedToTrack(sanitizedConfig.speed)
     }
@@ -287,6 +304,9 @@ class CloudTtsAudioEngine(
         }
 
         val chapterIdx = sentences.firstOrNull()?.locator?.chapterIndex ?: 0
+        if (chapterIdx != lastMoodSeedChapterIndex) {
+            clearMoodSeed()
+        }
         val offlineSource = config?.let { resolvePinnedOfflineSource(it, chapterIdx) }
         activeOfflineSource = offlineSource
         activeOfflineNoticeSentForChapter = -1
@@ -492,6 +512,7 @@ class CloudTtsAudioEngine(
         lastActiveUsedEngine = null
         geminiCooldownUntilMs = 0L
         consecutive429Count = 0
+        clearMoodSeed()
         scope.launch(exceptionHandler) {
             playbackMutex.withLock {
                 runCatching { prevJob?.cancelAndJoin() }
@@ -834,6 +855,9 @@ class CloudTtsAudioEngine(
         prevJob?.cancel()
         clearPrefetchCache()
         lazyPrefetchedForChunk = -1
+        if (targetChunkIndex != lastMoodSeedChunkIndex + 1) {
+            clearMoodSeed()
+        }
 
         currentChunkIndex = targetChunkIndex
         pendingResumeOffsetMs = targetOffsetMs.coerceAtLeast(0L)
@@ -1555,10 +1579,22 @@ class CloudTtsAudioEngine(
 
             try {
                 val keys = config.resolvedGeminiApiKeys()
-                val payloadText = prepareTtsPayloadText(chunk.text, config, isEdgeTarget = false)
+                val rawPayloadText = prepareTtsPayloadText(chunk.text, config, isEdgeTarget = false)
+                val payloadText = TtsTextPreprocessor.stripGeminiStageDirections(rawPayloadText)
+                    .ifEmpty { rawPayloadText.trim() }
                 val effectiveStyle = config.geminiStylePrompt.trim()
                     .ifEmpty { TtsPreferences.DEFAULT_GEMINI_STYLE_PROMPT }
                 val primaryCoreVoice = GeminiTtsClient.sanitizeCoreVoiceName(config.geminiVoice)
+                val forceIndianAccent = com.wxn.reader.BuildConfig.ENABLE_UI_LAB &&
+                    com.wxn.reader.data.source.local.UiLabPreferences.state.value.forceIndianEnglishAccent
+                val incomingMoodSeed = if (
+                    chapterIndex == lastMoodSeedChapterIndex &&
+                    chunk.chunkIndex == lastMoodSeedChunkIndex + 1
+                ) {
+                    previousChunkMoodSeed
+                } else {
+                    null
+                }
 
                 var speakerVoices: Map<String, String>? = null
                 var structuredTurns: List<GeminiTtsClient.StructuredSpeechTurn>? = null
@@ -1571,9 +1607,17 @@ class CloudTtsAudioEngine(
                             text = payloadText,
                             primaryGender = primaryGender,
                             apiKeys = keys,
+                            previousChunkMoodSeed = incomingMoodSeed,
+                            forceIndianEnglishAccent = forceIndianAccent,
                         )
                     } else {
                         null
+                    }
+                    val endingMoodSeed = TtsTextPreprocessor.extractEndingMoodSeed(taggedTurns)
+                    if (endingMoodSeed != null) {
+                        previousChunkMoodSeed = endingMoodSeed
+                        lastMoodSeedChapterIndex = chapterIndex
+                        lastMoodSeedChunkIndex = chunk.chunkIndex
                     }
                     val hasBoth = taggedTurns != null &&
                         taggedTurns.any { !it.useOppositeVoice } &&
@@ -1591,6 +1635,7 @@ class CloudTtsAudioEngine(
                             GeminiTtsClient.StructuredSpeechTurn(
                                 speaker = if (turn.useOppositeVoice) "OPPOSITE" else "PRIMARY",
                                 text = turn.text,
+                                style = turn.style,
                             )
                         }
                     }
@@ -1962,12 +2007,22 @@ class CloudTtsAudioEngine(
         }
         val voiceKey = when {
             usableOverrideVoiceKey != null -> usableOverrideVoiceKey
-            engine == TTSEngineType.GEMINI -> TtsChunkCache.voiceKeyForDualVoice(
-                baseVoiceKey = "${primaryVoice}_${sha256Short(effectiveStyle)}",
-                dualVoiceEnabled = dualVoiceEnabled,
-                primaryVoice = primaryVoice,
-                secondaryVoice = secondaryVoice,
-            )
+            engine == TTSEngineType.GEMINI -> {
+                val inEnSuffix = if (
+                    com.wxn.reader.BuildConfig.ENABLE_UI_LAB &&
+                    com.wxn.reader.data.source.local.UiLabPreferences.state.value.forceIndianEnglishAccent
+                ) {
+                    "_inEn"
+                } else {
+                    ""
+                }
+                TtsChunkCache.voiceKeyForDualVoice(
+                    baseVoiceKey = "${primaryVoice}_${sha256Short(effectiveStyle)}$inEnSuffix",
+                    dualVoiceEnabled = dualVoiceEnabled,
+                    primaryVoice = primaryVoice,
+                    secondaryVoice = secondaryVoice,
+                )
+            }
             else -> {
                 val pronHash = config.customPronunciationsJson.trim().takeIf { it.isNotEmpty() }
                     ?.let { "_pr_${sha256Short(it)}" }

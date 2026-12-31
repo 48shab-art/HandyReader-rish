@@ -220,6 +220,19 @@ object GeminiTtsClient {
         }
     }
 
+    private const val INDIAN_ENGLISH_ACCENT_ANCHOR =
+        "Natural urban Indian English accent, no American/British drawl, smooth Hinglish flow"
+
+    private fun fuseIndianAccentIfEnabled(rawStyle: String, forceIndianAccent: Boolean): String {
+        if (!forceIndianAccent) return rawStyle
+        val trimmed = rawStyle.trim()
+        if (trimmed.isEmpty()) return INDIAN_ENGLISH_ACCENT_ANCHOR
+        if (trimmed.contains("Indian English", ignoreCase = true)) return trimmed
+        // Keep combined style concise (~14-18 words max) so Gemini Flash-Lite stays warm.
+        val shortMood = trimmed.split(Regex("\\s+")).take(6).joinToString(" ")
+        return "$INDIAN_ENGLISH_ACCENT_ANCHOR; $shortMood"
+    }
+
     fun shortModelLabel(model: String): String {
         val trimmed = model.trim()
         return when {
@@ -646,7 +659,15 @@ object GeminiTtsClient {
         speakerVoices: Map<String, String>? = null,
         turns: List<StructuredSpeechTurn>? = null,
     ): JSONObject {
-        val validTurns = turns.orEmpty().filter { it.text.isNotBlank() && it.speaker.isNotBlank() }
+        val forceIndianAccent = com.wxn.reader.BuildConfig.ENABLE_UI_LAB &&
+            com.wxn.reader.data.source.local.UiLabPreferences.state.value.forceIndianEnglishAccent
+        val validTurns = turns.orEmpty()
+            .map { turn -> turn.copy(text = TtsTextPreprocessor.stripGeminiStageDirections(turn.text)) }
+            .filter {
+                it.text.isNotBlank() &&
+                    !TtsTextPreprocessor.isPunctuationOnlyLine(it.text) &&
+                    it.speaker.isNotBlank()
+            }
         val distinctTurnSpeakers = validTurns.map { it.speaker }.distinct()
         val useMultiSpeaker = !speakerVoices.isNullOrEmpty() &&
             speakerVoices.size >= 2 &&
@@ -655,6 +676,8 @@ object GeminiTtsClient {
         val partsArray = JSONArray()
         if (useMultiSpeaker) {
             for (turn in validTurns) {
+                val baseTurnStyle = turn.style?.trim().orEmpty().ifEmpty { stylePrompt.trim() }
+                val fusedTurnStyle = fuseIndianAccentIfEnabled(baseTurnStyle, forceIndianAccent)
                 partsArray.put(
                     JSONObject().apply {
                         put("text", turn.text.trim())
@@ -662,9 +685,8 @@ object GeminiTtsClient {
                             "speech_metadata",
                             JSONObject().apply {
                                 put("speaker", turn.speaker)
-                                val turnStyle = turn.style?.trim().orEmpty()
-                                if (turnStyle.isNotEmpty()) {
-                                    put("style", turnStyle)
+                                if (fusedTurnStyle.isNotEmpty()) {
+                                    put("style", fusedTurnStyle)
                                 }
                             },
                         )
@@ -672,10 +694,14 @@ object GeminiTtsClient {
                 )
             }
         } else {
-            val singleStyle = lockSingleGenderStyle(stylePrompt, voice)
+            val cleanedText = TtsTextPreprocessor.stripGeminiStageDirections(text).ifEmpty { text.trim() }
+            val singleStyle = fuseIndianAccentIfEnabled(
+                rawStyle = lockSingleGenderStyle(stylePrompt, voice),
+                forceIndianAccent = forceIndianAccent,
+            )
             partsArray.put(
                 JSONObject().apply {
-                    put("text", text)
+                    put("text", cleanedText)
                     if (singleStyle.isNotBlank()) {
                         put(
                             "speech_metadata",

@@ -31,6 +31,7 @@ data class PronunciationRule(
 data class TaggedDialogueTurn(
     val text: String,
     val useOppositeVoice: Boolean,
+    val style: String? = null,
 )
 
 /**
@@ -192,15 +193,41 @@ object TtsTextPreprocessor {
         }.getOrElse { "Failed to read pre-pass log: ${it.message}" }
     }
 
+    private const val STAGE_DIRECTION_WORDS =
+        """gasps?|sighs?|panting|pants?|whispering|whispers?|murmurs?|murmuring|softly|angrily|urgently|tensely|sadly|warmly|quietly|loudly|laughs?|laughing|chuckles?|chuckle|crying|sobs?|sobbing|sniffs?|sniffles?|groans?|grunts?|scoffs?|clears?\s+throat|exhales?|inhales?|breathes?\s+(?:heavily|deeply|in|out|sharply)|breathless(?:ly)?|gently|pause|beat|silence|narrator|scared|nervous|calmly|happily|excitedly|seriously|bitterly|coldly|sarcastically|playfully|hesitantly|low\s+voice|hushed|trembling|shaky|strained|tense|urgent|tone:[^\]]*"""
+
     private val spokenArtifactTagRegex = Regex(
-        """\[\s*(?:whispering|softly|angrily|urgently|tensely|sadly|warmly|quietly|sighs|laughs|gently|pause|beat|narrator|scared|nervous|calmly|happily|excitedly|seriously|bitterly|coldly|sarcastically|playfully|hesitantly|breathless|low voice|tone:[^\]]*)\s*\]|<\/?(?:break|prosody|emphasis|speak|say-as|audio|mark|voice)[^>]*>""",
+        """\[\s*(?:$STAGE_DIRECTION_WORDS)\s*\]|\(\s*(?:$STAGE_DIRECTION_WORDS)\s*\)|<\/?(?:gasps?|sighs?|panting|laughs?|chuckles?|sobs?|groans?|whispers?|break|prosody|emphasis|speak|say-as|audio|mark|voice|emotion|mood|tone)(?:\s[^>]*)?>""",
         option = RegexOption.IGNORE_CASE,
     )
 
-    private fun stripSpokenArtifacts(text: String): String {
-        return spokenArtifactTagRegex.replace(text, "")
-            .replace(Regex("[ \\t]{2,}"), " ")
+    internal fun isPunctuationOnlyLine(line: String): Boolean {
+        val trimmed = line.trim()
+        if (trimmed.isEmpty()) return true
+        return trimmed.none { it.isLetterOrDigit() }
+    }
+
+    /**
+     * Strips stray inline stage-direction brackets/tags (e.g., `[gasps]`, `<sigh>`, `(panting)`)
+     * on Gemini TTS paths and drops punctuation-only standalone lines (`...`, `---`), while
+     * preserving natural vocalizations (`Haaah... ruk...`, `Tch.`, `Uff...`) and leaving Edge
+     * TTS `<lang xml:lang="...">` XML tags completely untouched.
+     */
+    fun stripGeminiStageDirections(text: String): String {
+        if (text.isEmpty()) return text
+        val stripped = spokenArtifactTagRegex.replace(text, "")
+        return stripped.split('\n')
+            .map { line -> line.replace(Regex("[ \\t]{2,}"), " ").trim() }
+            .filter { line -> line.isEmpty() || !isPunctuationOnlyLine(line) }
+            .joinToString("\n")
+            .replace(Regex("\\n{3,}"), "\n\n")
             .trim()
+    }
+
+    private fun stripSpokenArtifacts(text: String): String = stripGeminiStageDirections(text)
+
+    fun extractEndingMoodSeed(turns: List<TaggedDialogueTurn>?): String? {
+        return turns?.lastOrNull { !it.style.isNullOrBlank() }?.style?.trim()?.takeIf { it.isNotEmpty() }
     }
 
     private suspend fun callGeminiHinglishConversion(text: String, apiKey: String): String {
@@ -305,22 +332,27 @@ object TtsTextPreprocessor {
         text: String,
         primaryGender: String,
         apiKeys: List<String>,
+        previousChunkMoodSeed: String? = null,
+        forceIndianEnglishAccent: Boolean = false,
     ): List<TaggedDialogueTurn>? {
-        val trimmed = text.trim()
-        if (trimmed.isEmpty() || apiKeys.isEmpty()) return null
+        val cleanedInput = stripGeminiStageDirections(text)
+        if (cleanedInput.isEmpty() || isPunctuationOnlyLine(cleanedInput) || apiKeys.isEmpty()) return null
         val normGender = when {
             primaryGender.equals("Female", ignoreCase = true) -> "Female"
             primaryGender.equals("Male", ignoreCase = true) -> "Male"
             else -> return null
         }
 
+        val normalizedSeed = previousChunkMoodSeed?.trim()?.takeIf { it.isNotEmpty() }
+        val moodHash = normalizedSeed?.let { sha256Hex(it.lowercase()).take(8) } ?: "none"
+        val inEnTag = if (forceIndianEnglishAccent) "inEn1" else "inEn0"
         val cacheDir = File(context.filesDir, "dialogue_gender_cache").apply { mkdirs() }
-        val cacheKey = sha256Hex("v1:$normGender:$trimmed")
+        val cacheKey = sha256Hex("v2:$normGender:$inEnTag:$moodHash:$cleanedInput")
         val cacheFile = File(cacheDir, "$cacheKey.json")
         if (cacheFile.exists() && cacheFile.length() > 0L) {
             val cachedJson = runCatching { cacheFile.readText(Charsets.UTF_8) }.getOrNull()
             if (!cachedJson.isNullOrBlank()) {
-                parseTaggedTurnsJson(cachedJson)?.let { return it }
+                parseTaggedTurnsJson(cachedJson, seedStyle = normalizedSeed)?.let { return it }
             }
         }
 
@@ -331,7 +363,14 @@ object TtsTextPreprocessor {
             for ((idx, key) in cleanedKeys.withIndex()) {
                 try {
                     val (httpCode, rawResponse) = withContext(Dispatchers.IO) {
-                        callGeminiDialogueTagging(trimmed, normGender, key, model)
+                        callGeminiDialogueTagging(
+                            text = cleanedInput,
+                            primaryGender = normGender,
+                            apiKey = key,
+                            model = model,
+                            previousChunkMoodSeed = normalizedSeed,
+                            forceIndianEnglishAccent = forceIndianEnglishAccent,
+                        )
                     }
                     if (httpCode !in 200..299) {
                         com.wxn.reader.data.source.local.PerfColorTelemetry.recordGeminiCall(
@@ -342,7 +381,7 @@ object TtsTextPreprocessor {
                         )
                         continue
                     }
-                    val parsed = parseTaggedTurnsJson(rawResponse)
+                    val parsed = parseTaggedTurnsJson(rawResponse, seedStyle = normalizedSeed)
                     if (parsed != null) {
                         val hasBoth = parsed.any { it.useOppositeVoice } && parsed.any { !it.useOppositeVoice }
                         com.wxn.reader.data.source.local.PerfColorTelemetry.recordGeminiCall(
@@ -383,19 +422,39 @@ object TtsTextPreprocessor {
         primaryGender: String,
         apiKey: String,
         model: String,
+        previousChunkMoodSeed: String? = null,
+        forceIndianEnglishAccent: Boolean = false,
     ): Pair<Int, String> {
         val oppositeGender = if (primaryGender == "Female") "Male" else "Female"
+        val moodSeedInstruction = if (!previousChunkMoodSeed.isNullOrBlank()) {
+            """
+            6. Previous chunk ending mood seed: "$previousChunkMoodSeed". If this chunk continues the same scene seamlessly, inherit and carry that exact vocal intensity on Turn 1 instead of resetting to neutral — reset ONLY when the prose clearly shifts scene or mood.
+            """.trimIndent()
+        } else {
+            "6. Establish a grounded scene mood on Turn 1 from the prose context and hold it across consecutive turns until the scene shifts."
+        }
+        val styleLengthGuidance = if (forceIndianEnglishAccent) {
+            "4-6 words max (an urban Indian English accent anchor is applied downstream)"
+        } else {
+            "6-12 words max"
+        }
         val prompt = """
-            Split the following book text into sequential turns for 2-voice narration.
+            Split the following book text into sequential turns for 2-voice narration with grounded acting direction.
             The PRIMARY voice is $primaryGender. The OPPOSITE voice is $oppositeGender.
 
             Strict rules:
             1. PRIMARY speaks ALL narration, thoughts, descriptions, AND ALL dialogue spoken by $primaryGender characters.
             2. OPPOSITE speaks ONLY quoted/spoken dialogue clearly attributed to a $oppositeGender character.
             3. If a line's speaker gender is unknown or ambiguous, tag it PRIMARY. Never guess-flip gender.
-            4. Preserve every word, script, punctuation mark, and spacing verbatim without omitting or rewriting anything.
-            5. Return ONLY a valid JSON array with no markdown fences or commentary, e.g.:
-            [{"speaker":"PRIMARY","text":"..."},{"speaker":"OPPOSITE","text":"..."}]
+            4. Preserve every spoken word, script, natural vocalization ("Haaah... ruk...", "Tch.", "Uff..."), ellipses (...), and em-dashes (—) verbatim. Never insert stage-direction tags like [gasps], <sigh>, or (panting), and skip any punctuation-only standalone lines (like "..." or "---").
+            5. Include a non-empty "style" cue on EVERY turn:
+               - Short 1-5 word character replies ("Ruk...", "Kya hua?", "Nahi.") MUST NEVER leave "style" blank or drop back to casual/neutral during rapid back-and-forth dialogue — carry the active sticky scene mood.
+               - Step gradual mid-scene intensity shifts (e.g., quiet guarded -> tight urgent -> low breathless) smoothly turn-by-turn inside the chunk.
+               - Keep every "style" grounded, restrained, and concise ($styleLengthGuidance) — never over-theatrical or melodramatic, so voice timbre stays warm and natural.
+               - Brief narrator pacing cues (e.g., "measured, slight beat before speaking") may be used sparingly on tense beats for ~0.5s-1.2s breathing room.
+            $moodSeedInstruction
+            7. Return ONLY a valid JSON array with no markdown fences or commentary, e.g.:
+            [{"speaker":"PRIMARY","text":"...","style":"quiet tense, measured slight beat before speaking"},{"speaker":"OPPOSITE","text":"...","style":"low guarded urgency, steady restrained breath"}]
 
             Text:
             $text
@@ -465,22 +524,41 @@ object TtsTextPreprocessor {
             .trim()
     }
 
-    internal fun parseTaggedTurnsJson(raw: String): List<TaggedDialogueTurn>? {
+    internal fun parseTaggedTurnsJson(
+        raw: String,
+        seedStyle: String? = null,
+    ): List<TaggedDialogueTurn>? {
         return runCatching {
             val arr = JSONArray(raw.trim())
             if (arr.length() == 0) return@runCatching null
             val merged = ArrayList<TaggedDialogueTurn>(arr.length())
+            var activeMood = seedStyle?.trim()?.takeIf { it.isNotEmpty() }
             for (i in 0 until arr.length()) {
                 val obj = arr.optJSONObject(i) ?: continue
-                val text = obj.optString("text", "").trim()
-                if (text.isEmpty()) continue
+                val text = stripGeminiStageDirections(obj.optString("text", ""))
+                if (text.isEmpty() || isPunctuationOnlyLine(text)) continue
                 val spk = obj.optString("speaker", "PRIMARY").trim().uppercase()
                 val isOpposite = spk == "OPPOSITE"
+                val rawStyle = obj.optString("style", "").trim().takeIf { it.isNotEmpty() }
+                // Carry forward active sticky scene mood on blank/short replies.
+                val resolvedStyle = rawStyle ?: activeMood
+                if (resolvedStyle != null) {
+                    activeMood = resolvedStyle
+                }
                 val prev = merged.lastOrNull()
-                if (prev != null && prev.useOppositeVoice == isOpposite) {
+                if (prev != null &&
+                    prev.useOppositeVoice == isOpposite &&
+                    prev.style.equals(resolvedStyle, ignoreCase = true)
+                ) {
                     merged[merged.lastIndex] = prev.copy(text = "${prev.text} $text".trim())
                 } else {
-                    merged.add(TaggedDialogueTurn(text = text, useOppositeVoice = isOpposite))
+                    merged.add(
+                        TaggedDialogueTurn(
+                            text = text,
+                            useOppositeVoice = isOpposite,
+                            style = resolvedStyle,
+                        )
+                    )
                 }
             }
             merged.takeIf { it.isNotEmpty() }
