@@ -266,8 +266,9 @@ fun BottomToolbar(
                                         valueRange = 0f..1f,
                                         thumbSize = 22.dp,
                                         trackHeight = 8.dp,
-                                        wavyActiveTrack = false,
-                                        animateWave = false,
+                                        wavyActiveTrack = true,
+                                        animateWave = isScrubbing,
+                                        alwaysShowWave = true,
                                         colors = SliderDefaults.colors(
                                             thumbColor = MaterialTheme.colorScheme.primary,
                                             activeTrackColor = MaterialTheme.colorScheme.primary,

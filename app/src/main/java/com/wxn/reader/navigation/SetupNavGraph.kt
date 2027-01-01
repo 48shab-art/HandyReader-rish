@@ -136,6 +136,7 @@ fun SetupNavGraph(
                 enterTransition = { EnterTransition.None },
                 exitTransition = { ExitTransition.None },
                 popEnterTransition = { EnterTransition.None },
+                popExitTransition = { ExitTransition.None },
             ) {
                 // HomeScreen is rendered persistently in the parent Box behind Reader routes.
                 Spacer(modifier = Modifier.fillMaxSize())
@@ -144,6 +145,7 @@ fun SetupNavGraph(
                 route = Screens.MainReaderScreen.route + "/{bookId}/{bookUri}/{coverImage}/{title}/{author}",
                 enterTransition = { EnterTransition.None },
                 exitTransition = { ExitTransition.None },
+                popEnterTransition = { EnterTransition.None },
                 popExitTransition = { ExitTransition.None },
             ) {
                 MainReadScreen()
@@ -152,6 +154,7 @@ fun SetupNavGraph(
                 route = Screens.PdfReaderScreen.route + "/{bookId}/{bookUri}",
                 enterTransition = { EnterTransition.None },
                 exitTransition = { ExitTransition.None },
+                popEnterTransition = { EnterTransition.None },
                 popExitTransition = { ExitTransition.None },
             ) {
                 PdfReaderScreen()

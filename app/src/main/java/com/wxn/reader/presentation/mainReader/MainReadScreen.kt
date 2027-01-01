@@ -52,6 +52,7 @@ import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
 import com.wxn.reader.navigation.BookTransitionContainer
 import com.wxn.reader.navigation.BookTransitionState
+import com.wxn.reader.navigation.LocalIsBookOpenInFlight
 import com.wxn.reader.navigation.rememberBookTransitionController
 import com.wxn.reader.navigation.resolveBookFormatTag
 import com.wxn.reader.presentation.bookReader.util.TtsPlayerPanelStatus
@@ -179,7 +180,12 @@ fun MainReadScreen(viewModel: MainReadViewModel = hiltViewModel()) {
         }
     }
 
+    var hasInitialStatusBarSettled by remember { mutableStateOf(false) }
     LaunchedEffect(showSystemBars) {
+        if (!showSystemBars && !hasInitialStatusBarSettled) {
+            delay(300L)
+        }
+        hasInitialStatusBarSettled = true
         (context as? android.app.Activity)?.window?.let { window ->
             WindowCompat.setDecorFitsSystemWindows(window, false)
             @Suppress("DEPRECATION")
@@ -351,8 +357,10 @@ fun MainReadScreen(viewModel: MainReadViewModel = hiltViewModel()) {
                 .nestedScroll(readerScrollObserver.first),
             contentAlignment = Alignment.Center,
         ) {
-
-        ReaderView(viewModel = viewModel)
+        val isOpenInFlight = LocalIsBookOpenInFlight.current
+        if (!isOpenInFlight) {
+            ReaderView(viewModel = viewModel)
+        }
 
         // 自动阅读 FAB 层（真机验收第二轮 P2）：全屏容器不消费点击、不拦截触控，
         // 仅 FAB 本体可交互；位置/吸附由 VM 的 fabDock 状态驱动（拖拽/贴边吸附/形变动画）

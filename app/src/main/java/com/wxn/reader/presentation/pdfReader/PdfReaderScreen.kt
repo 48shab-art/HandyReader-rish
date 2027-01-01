@@ -357,6 +357,7 @@ fun PdfReaderScreen(
         }
     }
 
+    var hasInitialStatusBarSettled by remember { mutableStateOf(false) }
     LaunchedEffect(showSystemBars, isLightPageTint) {
         (context as? Activity)?.window?.let { window ->
             WindowCompat.setDecorFitsSystemWindows(window, false)
@@ -373,8 +374,13 @@ fun PdfReaderScreen(
             controller.isAppearanceLightNavigationBars = isLightPageTint
             controller.systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
             if (showSystemBars) {
+                hasInitialStatusBarSettled = true
                 controller.show(WindowInsetsCompat.Type.statusBars())
             } else {
+                if (!hasInitialStatusBarSettled) {
+                    delay(300L)
+                }
+                hasInitialStatusBarSettled = true
                 controller.hide(WindowInsetsCompat.Type.statusBars())
             }
         }
@@ -409,6 +415,7 @@ fun PdfReaderScreen(
                 val controller = WindowCompat.getInsetsController(window, window.decorView)
                 controller.isAppearanceLightStatusBars = !appDarkTheme
                 controller.isAppearanceLightNavigationBars = !appDarkTheme
+                controller.show(WindowInsetsCompat.Type.statusBars())
             }
         }
     }
@@ -513,12 +520,7 @@ fun PdfReaderScreen(
     }
 
     val transitionController = rememberBookTransitionController()
-    val appSurfaceColor = MaterialTheme.colorScheme.surface
-    val cardOpeningBackdrop = if (!hasRenderedInitialPage && !isReadingTextMode && appDarkTheme && isLightPageTint) {
-        appSurfaceColor
-    } else {
-        pageBackdropColor
-    }
+    val cardOpeningBackdrop = pageBackdropColor
 
     CompositionLocalProvider(LocalIsDarkTheme provides !isLightPageTint) {
         MaterialTheme(colorScheme = pdfColorScheme) {
@@ -2201,6 +2203,7 @@ private fun PdfOriginalPageCard(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun PdfUnifiedTopBar(
     title: String,
@@ -2214,8 +2217,11 @@ private fun PdfUnifiedTopBar(
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .statusBarsPadding()
-            .displayCutoutPadding()
+            .windowInsetsPadding(
+                WindowInsets.statusBarsIgnoringVisibility
+                    .union(WindowInsets.displayCutout)
+                    .only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal)
+            )
             .padding(horizontal = 12.dp, vertical = 8.dp)
             .consumeClick(),
         verticalAlignment = Alignment.CenterVertically,

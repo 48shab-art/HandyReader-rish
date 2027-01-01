@@ -85,6 +85,7 @@ fun Slider(
     trackHeight: Dp = 4.dp,
     wavyActiveTrack: Boolean = false,
     animateWave: Boolean = false,
+    alwaysShowWave: Boolean = false,
     bufferedRanges: List<ClosedFloatingPointRange<Float>> = emptyList(),
 ) {
     val rangeStart = valueRange.start
@@ -253,7 +254,11 @@ fun Slider(
                     }
                 }
                 val waveAmplitudeFactor by animateFloatAsState(
-                    targetValue = if (animateWave) 1f else 0f,
+                    targetValue = when {
+                        animateWave -> 1f
+                        alwaysShowWave -> 0.85f
+                        else -> 0f
+                    },
                     animationSpec = tween(durationMillis = 260),
                     label = "slider-wave-amplitude",
                 )

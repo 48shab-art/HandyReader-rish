@@ -27,14 +27,20 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.displayCutout
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsIgnoringVisibility
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsIgnoringVisibility
+import androidx.compose.foundation.layout.union
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.wrapContentHeight
 import androidx.compose.foundation.lazy.rememberLazyListState
@@ -130,7 +136,7 @@ import kotlinx.coroutines.delay
 import com.wxn.reader.util.PurchaseHelper
 import kotlin.math.roundToInt
 
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 fun HomeScreen(
     isActiveRoute: Boolean = true,
@@ -855,7 +861,10 @@ fun HomeScreen(
                 },
                 snackbarHost = { },
                 containerColor = Color.Transparent,
-                contentColor = Color.Transparent
+                contentColor = Color.Transparent,
+                contentWindowInsets = WindowInsets.statusBarsIgnoringVisibility
+                    .union(WindowInsets.navigationBarsIgnoringVisibility)
+                    .union(WindowInsets.displayCutout),
             ) { innerPadding ->
                 Box(modifier = Modifier.fillMaxSize()) {
                     if (selectedTabRow < 0) {
@@ -867,8 +876,14 @@ fun HomeScreen(
                         }
                     } else {
                         Box(modifier = Modifier.fillMaxSize()) {
-                            val tabTrack = remember { intArrayOf(selectedTabRow, selectedTabRow) }
-                            if (selectedTabRow != tabTrack[1]) {
+                            val tabTrack = remember {
+                                intArrayOf(selectedTabRow, selectedTabRow, if (isActiveRoute) 1 else 0)
+                            }
+                            if (!isActiveRoute || tabTrack[2] == 0) {
+                                tabTrack[0] = selectedTabRow
+                                tabTrack[1] = selectedTabRow
+                                tabTrack[2] = if (isActiveRoute) 1 else 0
+                            } else if (selectedTabRow != tabTrack[1]) {
                                 tabTrack[0] = tabTrack[1]
                                 tabTrack[1] = selectedTabRow
                             }

@@ -127,6 +127,7 @@ enum class CoverSlotPriority(val rank: Int) {
 
 val LocalCoverSlotPriority = compositionLocalOf { CoverSlotPriority.SHELF }
 val LocalIsCoverTabActive = compositionLocalOf { true }
+val LocalIsBookOpenInFlight = compositionLocalOf { false }
 
 private fun cachedRoundedShape(radiusDp: Float): RoundedCornerShape {
     val idx = radiusDp.roundToInt().coerceIn(0, CachedRoundedShapes.lastIndex)
@@ -474,25 +475,26 @@ fun Modifier.sharedBookCoverBounds(
             if (targetBookId == bookId && isTabActive) {
                 val ageMs = SystemClock.elapsedRealtime() - BookTransitionState.catchTriggerTimestampMs
                 if (ageMs in 0L..500L) {
-                    val maxShiftPx = 9f * density
+                    val maxShiftPx = 7f * density
                     val rawX = BookTransitionState.catchIncomingOffsetX
                     val rawY = BookTransitionState.catchIncomingOffsetY
                     val shiftX = rawX.coerceIn(-maxShiftPx, maxShiftPx)
                     val shiftY = rawY.coerceIn(-maxShiftPx, maxShiftPx)
-                    val cushionSpec = tween<Float>(durationMillis = 65, easing = FastOutSlowInEasing)
-                    val settleSpec = spring<Float>(dampingRatio = 0.68f, stiffness = 420f)
+                    val cushionSpec = tween<Float>(durationMillis = 70, easing = FastOutSlowInEasing)
+                    val settleSpec = spring<Float>(dampingRatio = 0.72f, stiffness = 420f)
 
-                    catchScale.snapTo(1.05f)
-                    catchTx.snapTo(shiftX * 0.4f)
-                    catchTy.snapTo(shiftY * 0.4f)
-
-                    // Gentle cushioned settle on the target cover (1.05f -> 0.98f -> 1.0f).
-                    val cushionScale = launch { catchScale.animateTo(0.98f, cushionSpec) }
-                    val settleX = launch { catchTx.animateTo(0f, settleSpec) }
-                    val settleY = launch { catchTy.animateTo(0f, settleSpec) }
+                    // Inward cushioned catch (1.0f -> 0.975f -> 1.0f) so cover never expands outside closing bounds.
+                    catchScale.snapTo(1f)
+                    val cushionScale = launch { catchScale.animateTo(0.975f, cushionSpec) }
+                    val cushionX = launch { catchTx.animateTo(shiftX * 0.28f, cushionSpec) }
+                    val cushionY = launch { catchTy.animateTo(shiftY * 0.28f, cushionSpec) }
                     cushionScale.join()
+                    cushionX.join()
+                    cushionY.join()
 
                     val settleScale = launch { catchScale.animateTo(1f, settleSpec) }
+                    val settleX = launch { catchTx.animateTo(0f, settleSpec) }
+                    val settleY = launch { catchTy.animateTo(0f, settleSpec) }
                     settleScale.join()
                     settleX.join()
                     settleY.join()
@@ -631,15 +633,26 @@ fun BookTransitionContainer(
     var cardCornerDp by remember { mutableFloatStateOf(initialBezelCornerDp) }
     var cardRotationZ by remember { mutableFloatStateOf(0f) }
     var scrimAlpha by remember { mutableFloatStateOf(0f) }
-    var closeVerticalInsetPx by remember { mutableFloatStateOf(0f) }
-    var closeCoverAlpha by remember { mutableFloatStateOf(0f) }
-    var isCloseCoverMatched by remember { mutableStateOf(false) }
-    var closeCoverTargetRatio by remember { mutableFloatStateOf(1.5f) }
+    var cardVerticalInsetPx by remember { mutableFloatStateOf(0f) }
     var hasStartedOpen by rememberSaveable { mutableStateOf(false) }
+    var transitionCoverAlpha by remember {
+        mutableFloatStateOf(
+            if (!hasStartedOpen && initialStyle == BookOpenAnimationStyle.ORIGIN_ZOOM && initialSourceRect != null) 1f else 0f
+        )
+    }
+    var transitionVeilAlpha by remember {
+        mutableFloatStateOf(
+            if (!hasStartedOpen && initialStyle == BookOpenAnimationStyle.ORIGIN_ZOOM && initialSourceRect != null) 1f else 0f
+        )
+    }
+    var isTransitionCoverMatched by remember { mutableStateOf(initialSourceRect != null) }
     var openPoseInitialized by remember {
         mutableStateOf(hasStartedOpen || initialStyle != BookOpenAnimationStyle.ORIGIN_ZOOM)
     }
     var isAnimating by remember {
+        mutableStateOf(!hasStartedOpen && initialStyle == BookOpenAnimationStyle.ORIGIN_ZOOM)
+    }
+    var isOpenFlightInProgress by remember {
         mutableStateOf(!hasStartedOpen && initialStyle == BookOpenAnimationStyle.ORIGIN_ZOOM)
     }
     var isDragging by remember { mutableStateOf(false) }
@@ -647,6 +660,15 @@ fun BookTransitionContainer(
     var viewportW by remember { mutableFloatStateOf(1f) }
     var viewportH by remember { mutableFloatStateOf(1f) }
     var activeMotionJob by remember { mutableStateOf<Job?>(null) }
+
+    DisposableEffect(Unit) {
+        onDispose {
+            BookTransitionState.isCloseInFlight = false
+        }
+    }
+
+    // Swallow duplicate system back presses while close flight is finishing so NavHost cannot slide Home.
+    BackHandler(enabled = controller.closeInProgress) {}
 
     fun currentBezelCornerDp(): Float = resolveDeviceBezelCornerDp(view, density)
 
@@ -668,6 +690,7 @@ fun BookTransitionContainer(
         controller.closeInProgress = true
         isDragging = false
         isAnimating = true
+        isOpenFlightInProgress = false
         openPoseInitialized = true
         activeMotionJob?.cancel()
         BookTransitionState.isCloseInFlight = true
@@ -718,10 +741,7 @@ fun BookTransitionContainer(
             viewportH,
         )
         val coverMatched = targetRect != null
-        isCloseCoverMatched = coverMatched
-        if (targetRect != null && targetRect.width > 1f && targetRect.height > 1f) {
-            closeCoverTargetRatio = (targetRect.height / targetRect.width).coerceIn(1.0f, 2.2f)
-        }
+        isTransitionCoverMatched = coverMatched
         val (endTx, endTy, endScale) = computeCoverPose(targetRect, viewportW, viewportH)
         val bezelCornerDp = currentBezelCornerDp()
         val startTx = cardTx
@@ -745,15 +765,15 @@ fun BookTransitionContainer(
         }
 
         cardCornerDp = startCornerDp
-        closeVerticalInsetPx = 0f
-        closeCoverAlpha = 0f
+        cardVerticalInsetPx = 0f
+        transitionCoverAlpha = 0f
+        transitionVeilAlpha = 0f
         scrimAlpha = 0f
 
         scope.launch {
             PerfColorTelemetry.setActiveSurface("Anim_Close")
             val stats = FrameStatsAccumulator()
             val flight = Animatable(0f)
-            var catchTriggered = false
             val tracker = launch {
                 while (true) {
                     withFrameNanos { stats.onFrame(it) }
@@ -779,37 +799,41 @@ fun BookTransitionContainer(
                         val desiredVisualH = lerp(startVisualH, endVisualH, t)
                         val localH = (desiredVisualH / currentScale.coerceAtLeast(0.05f))
                             .coerceIn(1f, viewportH)
-                        closeVerticalInsetPx = ((viewportH - localH) * 0.5f).coerceAtLeast(0f)
-                        if (resolvedFormat != "PDF") {
-                            closeCoverAlpha = when {
-                                t <= 0.35f -> 0f
-                                t >= 0.72f -> 1f
-                                else -> ((t - 0.35f) / (0.72f - 0.35f)).coerceIn(0f, 1f)
-                            }
-                        } else {
-                            closeCoverAlpha = 0f
+                        cardVerticalInsetPx = ((viewportH - localH) * 0.5f).coerceAtLeast(0f)
+                        // Clean 2-stage paper-veil cross-reveal (zero text-over-cover double exposure).
+                        transitionVeilAlpha = when {
+                            t <= 0.36f -> 0f
+                            t >= 0.54f -> 1f
+                            else -> ((t - 0.36f) / (0.54f - 0.36f)).coerceIn(0f, 1f)
+                        }
+                        transitionCoverAlpha = when {
+                            t <= 0.54f -> 0f
+                            t >= 0.74f -> 1f
+                            else -> ((t - 0.54f) / (0.74f - 0.54f)).coerceIn(0f, 1f)
                         }
                     } else {
-                        closeVerticalInsetPx = 0f
-                        closeCoverAlpha = 0f
-                    }
-                    // Fire catch right at handoff (t >= 0.96f) so cushioned settle plays as the cover lands.
-                    if (!catchTriggered && t >= 0.96f) {
-                        catchTriggered = true
-                        BookTransitionState.triggerCoverCatch(
-                            bookId = effectiveBookId,
-                            incomingOffsetX = catchOffsetX,
-                            incomingOffsetY = catchOffsetY,
-                        )
+                        cardVerticalInsetPx = 0f
+                        transitionVeilAlpha = 0f
+                        transitionCoverAlpha = 0f
                     }
                 }
-                if (!catchTriggered) {
-                    BookTransitionState.triggerCoverCatch(
-                        bookId = effectiveBookId,
-                        incomingOffsetX = catchOffsetX,
-                        incomingOffsetY = catchOffsetY,
-                    )
+                // Hold exact final settled pose while triggering receiving-cover catch and popping route.
+                cardTx = endTx
+                cardTy = endTy
+                cardScale = endScale
+                cardRotationZ = 0f
+                cardCornerDp = endCornerDp
+                if (coverMatched) {
+                    val endLocalH = (endVisualH / endScale.coerceAtLeast(0.05f)).coerceIn(1f, viewportH)
+                    cardVerticalInsetPx = ((viewportH - endLocalH) * 0.5f).coerceAtLeast(0f)
+                    transitionVeilAlpha = 1f
+                    transitionCoverAlpha = 1f
                 }
+                BookTransitionState.triggerCoverCatch(
+                    bookId = effectiveBookId,
+                    incomingOffsetX = catchOffsetX,
+                    incomingOffsetY = catchOffsetY,
+                )
             } finally {
                 tracker.cancel()
                 PerfColorTelemetry.setActiveSurface(PerfColorTelemetry.lastHomeSurface)
@@ -838,6 +862,7 @@ fun BookTransitionContainer(
     PredictiveBackHandler(enabled = predictiveBackEnabled && !controller.closeInProgress) { progressFlow ->
         if (controller.closeInProgress) return@PredictiveBackHandler
         activeMotionJob?.cancel()
+        isOpenFlightInProgress = false
         val bezelCornerDp = currentBezelCornerDp()
         val maxDragTxPx = 18f * density
         val maxDragTyPx = 92f * density
@@ -866,6 +891,9 @@ fun BookTransitionContainer(
                     isDragging = true
                     isAnimating = false
                     openPoseInitialized = true
+                    cardVerticalInsetPx = 0f
+                    transitionCoverAlpha = 0f
+                    transitionVeilAlpha = 0f
                     PerfColorTelemetry.setActiveSurface("Anim_Close")
                 }
                 val rawDx = event.touchX - startTouchX
@@ -917,6 +945,9 @@ fun BookTransitionContainer(
             val fromScrim = scrimAlpha
             isAnimating = true
             cardCornerDp = bezelCornerDp
+            cardVerticalInsetPx = 0f
+            transitionCoverAlpha = 0f
+            transitionVeilAlpha = 0f
             activeMotionJob = scope.launch {
                 if (controller.closeInProgress) return@launch
                 val settle = Animatable(0f)
@@ -963,7 +994,10 @@ fun BookTransitionContainer(
 
         // Guarantee intentional GPU opening glide at most ONCE per BookTransitionContainer instance.
         LaunchedEffect(Unit) {
-            if (hasStartedOpen || controller.closeInProgress) return@LaunchedEffect
+            if (hasStartedOpen || controller.closeInProgress) {
+                isOpenFlightInProgress = false
+                return@LaunchedEffect
+            }
             hasStartedOpen = true
             val openStyle = initialStyle
             val sourceRect = initialSourceRect ?: BookTransitionState.resolveTargetRect(effectiveBookId)
@@ -973,11 +1007,15 @@ fun BookTransitionContainer(
             if (openStyle == BookOpenAnimationStyle.APPLE_BOOKS_HINGE) {
                 openPoseInitialized = true
                 isAnimating = false
+                isOpenFlightInProgress = false
                 isDragging = false
                 cardTx = 0f
                 cardTy = 0f
                 cardScale = 1f
                 cardCornerDp = 0f
+                cardVerticalInsetPx = 0f
+                transitionCoverAlpha = 0f
+                transitionVeilAlpha = 0f
                 scrimAlpha = 0f
                 PerfColorTelemetry.setActiveSurface("Anim_Open")
                 val stats = FrameStatsAccumulator()
@@ -1009,17 +1047,30 @@ fun BookTransitionContainer(
             while (viewportW <= 1f || viewportH <= 1f) {
                 withFrameNanos { }
             }
-            if (controller.closeInProgress) return@LaunchedEffect
+            if (controller.closeInProgress) {
+                isOpenFlightInProgress = false
+                return@LaunchedEffect
+            }
 
             val (startTx, startTy, startScale) = computeCoverPose(sourceRect, viewportW, viewportH)
+            val startVisualH = sourceRect?.height?.coerceAtLeast(1f) ?: (viewportH * startScale)
+            val startCornerDp = if (coverMatched) TARGET_COVER_CORNER_DP else bezelCornerDp
+            val startLocalH = (startVisualH / startScale.coerceAtLeast(0.05f)).coerceIn(1f, viewportH)
+            val startInsetPx = if (coverMatched) ((viewportH - startLocalH) * 0.5f).coerceAtLeast(0f) else 0f
+
+            isTransitionCoverMatched = coverMatched
             isAnimating = true
+            isOpenFlightInProgress = true
             isDragging = false
             cardTx = startTx
             cardTy = startTy
             cardScale = startScale
-            cardCornerDp = bezelCornerDp
+            cardCornerDp = startCornerDp
+            cardVerticalInsetPx = startInsetPx
             cardRotationZ = 0f
             scrimAlpha = 0f
+            transitionCoverAlpha = if (coverMatched) 1f else 0f
+            transitionVeilAlpha = if (coverMatched) 1f else 0f
             openPoseInitialized = true
 
             activeMotionJob = launch {
@@ -1039,11 +1090,33 @@ fun BookTransitionContainer(
                     ) {
                         if (controller.closeInProgress) return@animateTo
                         val t = value
+                        val currentScale = lerp(startScale, 1f, t)
                         cardTx = lerp(startTx, 0f, t)
                         cardTy = lerp(startTy, 0f, t)
-                        cardScale = lerp(startScale, 1f, t)
-                        // Hold physical bezel corner radius cleanly throughout open flight (zero square flash).
-                        cardCornerDp = bezelCornerDp
+                        cardScale = currentScale
+                        cardCornerDp = lerp(startCornerDp, bezelCornerDp, t)
+                        if (coverMatched) {
+                            val desiredVisualH = lerp(startVisualH, viewportH, t)
+                            val localH = (desiredVisualH / currentScale.coerceAtLeast(0.05f))
+                                .coerceIn(1f, viewportH)
+                            cardVerticalInsetPx = ((viewportH - localH) * 0.5f).coerceAtLeast(0f)
+                            // Stage 1 (0.00..0.28): opaque cover. Stage 2 (0.28..0.46): cover dissolves onto paper.
+                            transitionCoverAlpha = when {
+                                t <= 0.28f -> 1f
+                                t >= 0.46f -> 0f
+                                else -> 1f - ((t - 0.28f) / (0.46f - 0.28f)).coerceIn(0f, 1f)
+                            }
+                            // Stage 3 (0.46..0.68): paper veil dissolves onto active reader surface.
+                            transitionVeilAlpha = when {
+                                t <= 0.46f -> 1f
+                                t >= 0.68f -> 0f
+                                else -> 1f - ((t - 0.46f) / (0.68f - 0.46f)).coerceIn(0f, 1f)
+                            }
+                        } else {
+                            cardVerticalInsetPx = 0f
+                            transitionCoverAlpha = 0f
+                            transitionVeilAlpha = 0f
+                        }
                         scrimAlpha = if (t > 0.96f) 0f else lerp(0f, 0.14f, t)
                     }
                     if (!controller.closeInProgress) {
@@ -1051,11 +1124,15 @@ fun BookTransitionContainer(
                         cardTy = 0f
                         cardScale = 1f
                         cardCornerDp = 0f
+                        cardVerticalInsetPx = 0f
+                        transitionCoverAlpha = 0f
+                        transitionVeilAlpha = 0f
                         scrimAlpha = 0f
                         openOutcome = "COMMITTED"
                     }
                 } finally {
                     tracker.cancel()
+                    isOpenFlightInProgress = false
                     if (!controller.closeInProgress && !isDragging) {
                         isAnimating = false
                         PerfColorTelemetry.setActiveSurface(if (resolvedFormat == "PDF") "Pdf_Idle" else "Reader_Idle")
@@ -1102,7 +1179,6 @@ fun BookTransitionContainer(
         }
 
         val solidCardBg = remember(opaqueCardBackground) { opaqueCardBackground.copy(alpha = 1f) }
-        val localDensity = LocalDensity.current
 
         // Single solid GPU-transformed reader card with opaque theme/reader background from Frame 1.
         // No drawWithContent border stroke, no dynamic shadowElevation, no Offscreen saveLayer.
@@ -1114,11 +1190,20 @@ fun BookTransitionContainer(
                         initialStyle == BookOpenAnimationStyle.ORIGIN_ZOOM &&
                         !controller.closeInProgress
                     if (useOpeningPose) {
+                        val safeW = size.width.coerceAtLeast(1f)
+                        val safeH = size.height.coerceAtLeast(1f)
                         val (initTx, initTy, initScale) = computeCoverPose(
                             initialSourceRect,
-                            size.width.coerceAtLeast(1f),
-                            size.height.coerceAtLeast(1f),
+                            safeW,
+                            safeH,
                         )
+                        val initCornerDp = if (initialSourceRect != null) TARGET_COVER_CORNER_DP else initialBezelCornerDp
+                        val initInsetPx = if (initialSourceRect != null && initialSourceRect.height > 1f) {
+                            val localH = (initialSourceRect.height / initScale.coerceAtLeast(0.05f)).coerceIn(1f, safeH)
+                            ((safeH - localH) * 0.5f).coerceAtLeast(0f)
+                        } else {
+                            0f
+                        }
                         translationX = initTx
                         translationY = initTy
                         scaleX = initScale
@@ -1127,8 +1212,16 @@ fun BookTransitionContainer(
                         alpha = 1f
                         shadowElevation = 0f
                         transformOrigin = TransformOrigin.Center
-                        val targetShape = cachedRoundedShape(initialBezelCornerDp)
-                        if (shape !== targetShape) shape = targetShape
+                        if (initInsetPx > 0.5f) {
+                            val localCornerPx = (initCornerDp * density) / initScale.coerceAtLeast(0.16f)
+                            shape = CloseAspectClipShape(
+                                verticalInsetPx = initInsetPx,
+                                cornerRadiusPx = localCornerPx,
+                            )
+                        } else {
+                            val targetShape = cachedRoundedShape(initCornerDp)
+                            if (shape !== targetShape) shape = targetShape
+                        }
                         clip = true
                         return@graphicsLayer
                     }
@@ -1144,10 +1237,10 @@ fun BookTransitionContainer(
                     shadowElevation = 0f
                     transformOrigin = TransformOrigin.Center
                     if (!settledFullScreen) {
-                        if (controller.closeInProgress && closeVerticalInsetPx > 0.5f) {
+                        if (cardVerticalInsetPx > 0.5f) {
                             val localCornerPx = (activeCornerDp * density) / cardScale.coerceAtLeast(0.16f)
                             shape = CloseAspectClipShape(
-                                verticalInsetPx = closeVerticalInsetPx,
+                                verticalInsetPx = cardVerticalInsetPx,
                                 cornerRadiusPx = localCornerPx,
                             )
                         } else {
@@ -1161,20 +1254,64 @@ fun BookTransitionContainer(
                 }
                 .background(solidCardBg),
         ) {
-            content()
+            CompositionLocalProvider(LocalIsBookOpenInFlight provides isOpenFlightInProgress) {
+                content()
+            }
 
-            if (controller.closeInProgress && resolvedFormat != "PDF" && isCloseCoverMatched) {
-                val coverAspectHeightDp = with(localDensity) {
-                    (viewportW * closeCoverTargetRatio).coerceIn(1f, viewportH).toDp()
+            if (transitionVeilAlpha > 0.001f || (!openPoseInitialized && initialStyle == BookOpenAnimationStyle.ORIGIN_ZOOM && initialSourceRect != null)) {
+                Canvas(modifier = Modifier.fillMaxSize()) {
+                    val veilA = if (!openPoseInitialized && initialStyle == BookOpenAnimationStyle.ORIGIN_ZOOM && !controller.closeInProgress) {
+                        1f
+                    } else {
+                        transitionVeilAlpha
+                    }
+                    if (veilA > 0.001f) {
+                        drawRect(color = solidCardBg.copy(alpha = veilA.coerceIn(0f, 1f)))
+                    }
                 }
+            }
+
+            if ((isOpenFlightInProgress || controller.closeInProgress || !openPoseInitialized) &&
+                isTransitionCoverMatched &&
+                (transitionCoverAlpha > 0.001f || !openPoseInitialized)
+            ) {
                 CloseCoverCatchOverlay(
                     coverPath = coverPath,
                     title = title,
-                    alphaProvider = { closeCoverAlpha },
+                    backdropColor = solidCardBg,
+                    alphaProvider = {
+                        if (!openPoseInitialized && initialStyle == BookOpenAnimationStyle.ORIGIN_ZOOM && !controller.closeInProgress) {
+                            1f
+                        } else {
+                            transitionCoverAlpha
+                        }
+                    },
                     modifier = Modifier
-                        .align(Alignment.Center)
-                        .fillMaxWidth()
-                        .height(coverAspectHeightDp),
+                        .fillMaxSize()
+                        .layout { measurable, constraints ->
+                            val w = constraints.maxWidth.toFloat().coerceAtLeast(1f)
+                            val h = constraints.maxHeight.toFloat().coerceAtLeast(1f)
+                            val inset = if (!openPoseInitialized && initialStyle == BookOpenAnimationStyle.ORIGIN_ZOOM && !controller.closeInProgress) {
+                                if (initialSourceRect != null && initialSourceRect.height > 1f) {
+                                    val (_, _, initScale) = computeCoverPose(initialSourceRect, w, h)
+                                    val localH = (initialSourceRect.height / initScale.coerceAtLeast(0.05f)).coerceIn(1f, h)
+                                    ((h - localH) * 0.5f).coerceAtLeast(0f)
+                                } else {
+                                    0f
+                                }
+                            } else {
+                                cardVerticalInsetPx
+                            }
+                            val clipH = (constraints.maxHeight - 2f * inset)
+                                .roundToInt()
+                                .coerceIn(1, constraints.maxHeight.coerceAtLeast(1))
+                            val placeable = measurable.measure(
+                                Constraints.fixed(width = constraints.maxWidth, height = clipH)
+                            )
+                            layout(constraints.maxWidth, constraints.maxHeight) {
+                                placeable.place(0, ((constraints.maxHeight - clipH) / 2f).roundToInt())
+                            }
+                        },
                 )
             }
 
@@ -1219,12 +1356,13 @@ private data class CloseAspectClipShape(
 private fun CloseCoverCatchOverlay(
     coverPath: String?,
     title: String,
+    backdropColor: Color,
     alphaProvider: () -> Float,
     modifier: Modifier = Modifier,
 ) {
     val context = LocalContext.current
-    val resolvedCover = BookTransitionState.activeCoverPath?.takeIf { it.isNotBlank() }
-        ?: coverPath?.takeIf { it.isNotBlank() }
+    val resolvedCover = coverPath?.takeIf { it.isNotBlank() }
+        ?: BookTransitionState.activeCoverPath?.takeIf { it.isNotBlank() }
     val resolvedTitle = BookTransitionState.activeBookTitle.ifBlank { title }
     var coverLoadFailed by remember(resolvedCover) { mutableStateOf(false) }
 
@@ -1234,13 +1372,14 @@ private fun CloseCoverCatchOverlay(
 
     Box(
         modifier = modifier
-            .graphicsLayer { alpha = alphaProvider() },
+            .graphicsLayer { alpha = alphaProvider() }
+            .background(backdropColor),
     ) {
         if (!resolvedCover.isNullOrBlank() && !coverLoadFailed) {
             val request = remember(resolvedCover, context) {
                 ImageRequest.Builder(context)
                     .data(resolvedCover)
-                    .size(600)
+                    .size(320, 480)
                     .scale(Scale.FILL)
                     .build()
             }
