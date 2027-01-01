@@ -1,5 +1,14 @@
 package com.wxn.reader.navigation
 
+import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.ime
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.platform.LocalView
+import kotlinx.coroutines.launch
 import androidx.activity.BackEventCompat
 import androidx.activity.compose.PredictiveBackHandler
 import androidx.compose.animation.EnterTransition
@@ -386,30 +395,66 @@ fun GoogleFilesPredictiveBackContainer(
     content: @Composable () -> Unit,
 ) {
     val density = LocalDensity.current
+    val scope = rememberCoroutineScope()
+    val latestOnBack by rememberUpdatedState(onBack)
+    val focusManager = LocalFocusManager.current
+    val keyboardController = LocalSoftwareKeyboardController.current
+    val hostView = LocalView.current
+    val isImeVisible = WindowInsets.ime.getBottom(density) > 0
+
     val maxShiftPx = with(density) { 24.dp.toPx() }
     val progress = remember { Animatable(0f) }
     val commitProgress = remember { Animatable(0f) }
     var swipeEdge by remember { mutableIntStateOf(BackEventCompat.EDGE_LEFT) }
     var isCommitting by remember { mutableStateOf(false) }
 
-    PredictiveBackHandler(enabled = !isCommitting) { progressFlow ->
+    // Keep enabled independent of isCommitting so setting isCommitting=true never self-cancels commitProgress.
+    PredictiveBackHandler(enabled = !isImeVisible) { progressFlow ->
+        if (isCommitting) {
+            try {
+                progressFlow.collect {}
+            } catch (_: CancellationException) {}
+            return@PredictiveBackHandler
+        }
+        var committed = false
         try {
             progressFlow.collect { backEvent ->
                 swipeEdge = backEvent.swipeEdge
                 progress.snapTo(backEvent.progress.coerceIn(0f, 1f))
             }
+            committed = true
             isCommitting = true
-            commitProgress.animateTo(
-                targetValue = 1f,
-                animationSpec = tween(durationMillis = 160, easing = FastOutSlowInEasing),
-            )
-            onBack()
+            scope.launch {
+                try {
+                    focusManager.clearFocus(force = true)
+                    keyboardController?.hide()
+                    com.wxn.reader.util.ImeUtil.hideKeyboard(hostView)
+                    commitProgress.animateTo(
+                        targetValue = 1f,
+                        animationSpec = tween(durationMillis = 150, easing = FastOutSlowInEasing),
+                    )
+                    latestOnBack()
+                } finally {
+                    isCommitting = false
+                }
+            }
         } catch (_: CancellationException) {
-            progress.animateTo(
-                targetValue = 0f,
-                animationSpec = spring(dampingRatio = 0.85f, stiffness = 500f),
-            )
+            if (!committed && !isCommitting) {
+                scope.launch {
+                    progress.animateTo(
+                        targetValue = 0f,
+                        animationSpec = spring(dampingRatio = 0.85f, stiffness = 500f),
+                    )
+                }
+            }
         }
+    }
+
+    // When the soft keyboard is visible, Back dismisses the IME first instead of shrinking/popping the page.
+    BackHandler(enabled = isImeVisible) {
+        focusManager.clearFocus(force = true)
+        keyboardController?.hide()
+        com.wxn.reader.util.ImeUtil.hideKeyboard(hostView)
     }
 
     val surfaceBg = MaterialTheme.colorScheme.background
@@ -442,8 +487,9 @@ fun GoogleFilesPredictiveBackContainer(
                     scaleY = scale
                     translationX = dir * p * maxShiftPx + dir * c * size.width * 0.92f
                     alpha = 1f
-                    if (p > 0.001f) {
-                        shape = RoundedCornerShape((p * 28f).coerceIn(0f, 28f).dp)
+                    val cornerProgress = maxOf(p, c * 0.65f)
+                    if (cornerProgress > 0.001f) {
+                        shape = RoundedCornerShape((cornerProgress * 28f).coerceIn(0f, 28f).dp)
                         clip = true
                     } else {
                         clip = false

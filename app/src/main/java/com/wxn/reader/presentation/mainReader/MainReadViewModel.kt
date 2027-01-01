@@ -8116,6 +8116,27 @@ class MainReadViewModel @Inject constructor(
                 val encodedBytes = updatedText.toByteArray(targetCharset)
 
                 writeBytesToUri(uri, encodedBytes)
+                runCatching {
+                    val privateRoot = context.filesDir.absolutePath
+                    if (currentBook.filePath.contains(privateRoot)) {
+                        val rawPath = uri.path.orEmpty()
+                        val mirrorName = java.io.File(rawPath).name.ifBlank {
+                            val base = currentBook.title
+                                .replace(Regex("[^a-zA-Z0-9._ -]"), "_")
+                                .trim()
+                                .replace(Regex("\\s+"), "_")
+                                .take(64)
+                                .ifEmpty { "untitled_note" }
+                            "$base.${state.fileExtension}"
+                        }
+                        com.wxn.reader.util.PublicDocumentsMirror.mirrorBytes(
+                            context = context,
+                            fileName = mirrorName,
+                            bytes = encodedBytes,
+                            extension = state.fileExtension,
+                        )
+                    }
+                }
 
                 // Preserve current reading progress & DB book identity across in-place reload.
                 val savedScrollIndex = pageController.durChapterIndex.coerceAtLeast(0)

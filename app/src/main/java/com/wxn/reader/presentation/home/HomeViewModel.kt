@@ -1752,6 +1752,14 @@ class HomeViewModel
                 val initialContent = if (ext == "md") "# $cleanTitle\n\n" else ""
                 targetFile.writeText(initialContent, Charsets.UTF_8)
                 createdFile = targetFile
+                runCatching {
+                    com.wxn.reader.util.PublicDocumentsMirror.mirrorBytes(
+                        context = context,
+                        fileName = targetFile.name,
+                        bytes = initialContent.toByteArray(Charsets.UTF_8),
+                        extension = ext,
+                    )
+                }
 
                 val filePath = "file://${targetFile.absolutePath}"
                 val now = System.currentTimeMillis()
@@ -1811,6 +1819,7 @@ class HomeViewModel
                     )
                     if (route.isNotEmpty()) {
                         withContext(Dispatchers.Main) {
+                            com.wxn.base.util.ToastUtil.show("Saved in Documents/HandyReader")
                             onRouteReady(route)
                         }
                     } else {

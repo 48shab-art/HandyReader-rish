@@ -1,5 +1,9 @@
 package com.wxn.reader.presentation.bookReader.components
 
+import androidx.compose.foundation.layout.ime
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.platform.LocalView
 import android.content.Context
 import android.content.res.Configuration
 import android.os.SystemClock
@@ -555,7 +559,19 @@ fun TtsPlayerContent(
     var isMounted by remember { mutableStateOf(isVisible) }
     val progress = remember { Animatable(0f) }
 
+    val ttsImeDensity = LocalDensity.current
+    val ttsIsImeVisible = WindowInsets.ime.getBottom(ttsImeDensity) > 0
+    val ttsFocusManager = LocalFocusManager.current
+    val ttsKeyboardController = LocalSoftwareKeyboardController.current
+    val ttsHostView = LocalView.current
+
     BackHandler(enabled = ttsPanelStatus.value > TtsPlayerPanelStatus.PanelShowPlayer.value) {
+        if (ttsIsImeVisible || com.wxn.reader.util.ImeUtil.isImeCurrentlyVisible(ttsHostView)) {
+            ttsFocusManager.clearFocus(force = true)
+            ttsKeyboardController?.hide()
+            com.wxn.reader.util.ImeUtil.hideKeyboard(ttsHostView)
+            return@BackHandler
+        }
         when (ttsPanelStatus) {
             TtsPlayerPanelStatus.PanelShowVoiceSelect,
             TtsPlayerPanelStatus.PanelShowLanguageSelect,
@@ -1305,7 +1321,18 @@ fun TtsPlayerContent(
                     }
 
                     if (isExpandedPanel && ttsPanelStatus != TtsPlayerPanelStatus.PanelShowSettings) {
+                        val ttsSubDensity = LocalDensity.current
+                        val ttsSubImeVisible = WindowInsets.ime.getBottom(ttsSubDensity) > 0
+                        val ttsSubFocus = LocalFocusManager.current
+                        val ttsSubKb = LocalSoftwareKeyboardController.current
+                        val ttsSubView = LocalView.current
                         BackHandler {
+                            if (ttsSubImeVisible || com.wxn.reader.util.ImeUtil.isImeCurrentlyVisible(ttsSubView)) {
+                                ttsSubFocus.clearFocus(force = true)
+                                ttsSubKb?.hide()
+                                com.wxn.reader.util.ImeUtil.hideKeyboard(ttsSubView)
+                                return@BackHandler
+                            }
                             onSetTtsPanelStatus(TtsPlayerPanelStatus.PanelShowSettings)
                         }
                     }

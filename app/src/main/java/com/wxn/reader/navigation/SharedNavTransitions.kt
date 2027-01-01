@@ -1,5 +1,7 @@
 package com.wxn.reader.navigation
 
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.ime
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.Canvas
 import androidx.compose.runtime.CompositionLocalProvider
@@ -863,8 +865,9 @@ fun BookTransitionContainer(
         runCloseFlight(trigger, peakProgress)
     }
 
-    // 2D Finger-Driven Predictive Back (zero cover shown while dragging).
-    PredictiveBackHandler(enabled = predictiveBackEnabled && !controller.closeInProgress) { progressFlow ->
+    // 2D Finger-Driven Predictive Back (zero cover shown while dragging; disabled while IME is visible).
+    val bookTransitionIsImeVisible = WindowInsets.ime.getBottom(LocalDensity.current) > 0
+    PredictiveBackHandler(enabled = predictiveBackEnabled && !controller.closeInProgress && !bookTransitionIsImeVisible) { progressFlow ->
         if (controller.closeInProgress) return@PredictiveBackHandler
         activeMotionJob?.cancel()
         isOpenFlightInProgress = false

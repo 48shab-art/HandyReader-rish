@@ -1,5 +1,8 @@
 package com.wxn.reader.presentation.bookReader.components
 
+import androidx.compose.foundation.layout.ime
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import android.annotation.SuppressLint
 import android.app.Activity
 import android.net.Uri
@@ -833,7 +836,21 @@ private fun AnimatedVisibilityScope.QuickEditContent(
     val isBusy = state.isLoading || state.isSaving || isExportingSave || isSwitchingMode || isConvertingHtml
     val editorActionsEnabled = isVisible && !isBusy
 
+    val qeDensity = LocalDensity.current
+    val qeIsImeVisible = WindowInsets.ime.getBottom(qeDensity) > 0
+    val qeFocusManager = LocalFocusManager.current
+    val qeKeyboardController = LocalSoftwareKeyboardController.current
+    val qeHostView = LocalView.current
+
+    val dismissEditorIme: () -> Unit = {
+        studioWebView?.clearFocus()
+        qeFocusManager.clearFocus(force = true)
+        qeKeyboardController?.hide()
+        com.wxn.reader.util.ImeUtil.hideKeyboard(qeHostView)
+    }
+
     val requestClose = {
+        dismissEditorIme()
         if (latestIsVisible && !latestState.isSaving && !latestIsExportingSave) {
             if (latestHasUnsaved) {
                 showDiscardDialog = true
@@ -844,6 +861,10 @@ private fun AnimatedVisibilityScope.QuickEditContent(
     }
 
     BackHandler(enabled = isVisible) {
+        if (qeIsImeVisible || com.wxn.reader.util.ImeUtil.isImeCurrentlyVisible(qeHostView)) {
+            dismissEditorIme()
+            return@BackHandler
+        }
         when {
             showOutlineDialog -> showOutlineDialog = false
             showTemplatesSheet -> showTemplatesSheet = false
