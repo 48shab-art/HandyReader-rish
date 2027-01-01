@@ -2674,11 +2674,11 @@ private fun resolveTextChapterForDraw(
     pageProvider: ContinuousPageProvider,
     chapterIndex: Int,
 ): TextChapter? {
-    val cur = pageProvider.textChapter(0)
+    val cur = pageProvider.pageController.textChapter(0)
     if (cur?.position == chapterIndex) return cur
-    val prev = pageProvider.textChapter(-1)
+    val prev = pageProvider.pageController.textChapter(-1)
     if (prev?.position == chapterIndex) return prev
-    val next = pageProvider.textChapter(1)
+    val next = pageProvider.pageController.textChapter(1)
     if (next?.position == chapterIndex) return next
     return pageProvider.findChapterByPosition(chapterIndex)
 }
