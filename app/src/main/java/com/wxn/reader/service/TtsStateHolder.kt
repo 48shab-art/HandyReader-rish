@@ -1,5 +1,6 @@
 package com.wxn.reader.service
 
+import android.os.SystemClock
 import com.wxn.base.bean.Locator
 import com.wxn.base.bean.SpeakSentence
 import com.wxn.base.bean.TTSEngineType
@@ -32,6 +33,11 @@ class TtsStateHolder @Inject constructor(
     private val preferencesUtil: TtsPreferencesUtil
 ) {
 
+    companion object {
+        @Volatile
+        internal var activeInstance: TtsStateHolder? = null
+    }
+
     private val scope = Coroutines.scope()
 
     // 私有状态，通过StateFlow暴露只读版本
@@ -39,6 +45,7 @@ class TtsStateHolder @Inject constructor(
     val state: StateFlow<TtsState> = _state.asStateFlow()
 
     init {
+        activeInstance = this
         // 监听偏好设置变化并自动更新状态
         preferencesUtil.ttsPreferencesFlow
             .distinctUntilChanged()
@@ -92,6 +99,7 @@ class TtsStateHolder @Inject constructor(
                         dualVoiceHindiDialogue = preferences.dualVoiceHindiDialogue,
                         hindiDialogueVoice = preferences.hindiDialogueVoice,
                         highlightStyle = preferences.highlightStyle,
+                        liveWordHighlightEnabled = preferences.liveWordHighlightEnabled,
                         miniBarThumbnailShape = preferences.miniBarThumbnailShape,
                         miniBarSpinEnabled = preferences.miniBarSpinEnabled,
                         nowPlayingSheetDefaultMode = preferences.nowPlayingSheetDefaultMode,
@@ -139,9 +147,18 @@ class TtsStateHolder @Inject constructor(
     }
 
     fun pausedPlay() {
+        val nowElapsed = SystemClock.elapsedRealtime()
         update {
+            val frozenPos = if (it.activeSentenceSyncedAtElapsedMs > 0L && it.activeSentenceDurationMs > 0L) {
+                val delta = ((nowElapsed - it.activeSentenceSyncedAtElapsedMs).coerceAtLeast(0L) * it.activeSentencePlaybackRate).toLong()
+                (it.activeSentencePositionMs + delta).coerceIn(0L, it.activeSentenceDurationMs)
+            } else {
+                it.activeSentencePositionMs
+            }
             it.copy(
                 ttsPlayerStatus = TtsPlaybackStatus.PAUSED,
+                activeSentencePositionMs = frozenPos,
+                activeSentenceSyncedAtElapsedMs = 0L,
                 error = null
             )
         }
@@ -167,6 +184,11 @@ class TtsStateHolder @Inject constructor(
                 currentChunkDurationMs = 0L,
                 chapterPositionMs = 0L,
                 chapterDurationMs = 0L,
+                activeSentenceIndex = -1,
+                activeSentencePositionMs = 0L,
+                activeSentenceDurationMs = 0L,
+                activeSentencePlaybackRate = 1.0f,
+                activeSentenceSyncedAtElapsedMs = 0L,
                 bookId = 0L,
                 bookTitle = "",
                 chapterTitle = "",
@@ -204,6 +226,37 @@ class TtsStateHolder @Inject constructor(
                 chapterPositionMs = chapterPositionMs,
                 chapterDurationMs = chapterDurationMs,
             )
+        }
+    }
+
+    fun updateActiveSentenceTiming(
+        sentenceIndex: Int,
+        positionMs: Long,
+        durationMs: Long,
+        playbackRate: Float,
+        syncedAtElapsedMs: Long,
+    ) {
+        update {
+            if (it.ttsPlayerStatus == TtsPlaybackStatus.IDLE) return@update it
+            val safeDuration = durationMs.coerceAtLeast(0L)
+            val safePosition = if (safeDuration > 0L) positionMs.coerceIn(0L, safeDuration) else 0L
+            val safeRate = playbackRate.coerceIn(0.25f, 3.0f)
+            if (it.activeSentenceIndex == sentenceIndex &&
+                it.activeSentencePositionMs == safePosition &&
+                it.activeSentenceDurationMs == safeDuration &&
+                it.activeSentencePlaybackRate == safeRate &&
+                it.activeSentenceSyncedAtElapsedMs == syncedAtElapsedMs
+            ) {
+                it
+            } else {
+                it.copy(
+                    activeSentenceIndex = sentenceIndex,
+                    activeSentencePositionMs = safePosition,
+                    activeSentenceDurationMs = safeDuration,
+                    activeSentencePlaybackRate = safeRate,
+                    activeSentenceSyncedAtElapsedMs = syncedAtElapsedMs,
+                )
+            }
         }
     }
 
@@ -259,9 +312,14 @@ class TtsStateHolder @Inject constructor(
      */
     fun updateProgress(locator: Locator, sentenceIndex: Int, markPlaying: Boolean = true) {
         update {
+            val changedSentence = it.activeSentenceIndex != sentenceIndex
             it.copy(
                 currentLocator = locator,
                 currentSentenceIndex = sentenceIndex,
+                activeSentenceIndex = if (changedSentence) sentenceIndex else it.activeSentenceIndex,
+                activeSentencePositionMs = if (changedSentence) 0L else it.activeSentencePositionMs,
+                activeSentenceDurationMs = if (changedSentence) 0L else it.activeSentenceDurationMs,
+                activeSentenceSyncedAtElapsedMs = if (changedSentence) 0L else it.activeSentenceSyncedAtElapsedMs,
                 ttsPlayerStatus = if (markPlaying) TtsPlaybackStatus.PLAYING else it.ttsPlayerStatus
             )
         }

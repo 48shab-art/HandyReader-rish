@@ -3,6 +3,7 @@ package com.wxn.reader.util.tts
 import android.net.Uri
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
 import androidx.media3.common.AudioAttributes as Media3AudioAttributes
 import androidx.media3.common.C
 import androidx.media3.common.MediaItem
@@ -107,6 +108,13 @@ class CloudTtsAudioEngine(
             chunkDurationMs: Long,
             chapterPositionMs: Long,
             chapterDurationMs: Long,
+        ) {}
+        fun onActiveSentenceTiming(
+            sentenceIndex: Int,
+            positionMs: Long,
+            durationMs: Long,
+            playbackRate: Float,
+            syncedAtElapsedMs: Long,
         ) {}
         fun onNonBlockingNotice(message: String) {}
         fun onActiveEngineChanged(engine: TTSEngineType) {}
@@ -1116,6 +1124,7 @@ class CloudTtsAudioEngine(
                 chunkDurationMs = chunkDurationMs,
                 startOffsetMs = startOffsetMs,
                 timings = timings,
+                usedEngine = synthesized.usedEngine,
             )
             if (!playedCleanly || !scope.isActive || !isPlayingFlag || playbackGenerationId.get() != genId) {
                 listener?.onBufferingChanged(false)
@@ -1167,6 +1176,7 @@ class CloudTtsAudioEngine(
         chunkDurationMs: Long,
         startOffsetMs: Long,
         timings: List<SegmentTiming>,
+        usedEngine: TTSEngineType = TTSEngineType.GEMINI,
     ): Boolean {
         if (playbackGenerationId.get() != genId) return false
         val appCtx = chunkCache?.context ?: run {
@@ -1225,6 +1235,10 @@ class CloudTtsAudioEngine(
         var lastEmittedStartOffset = -1
         var lastEmittedEndOffset = -1
         var lastProgressEmitMs = 0L
+        var lastSentenceTimingEmitElapsedMs = 0L
+        var cachedAnchorSentenceIdx = -1
+        var cachedAnchorStartOffset = -1
+        var cachedClauseWarp: List<Pair<Float, Float>> = emptyList()
 
         fun updateLiveProgress(playedMsRaw: Long, forceEmit: Boolean) {
             if (playbackGenerationId.get() != genId) return
@@ -1244,6 +1258,7 @@ class CloudTtsAudioEngine(
             // Highlight sync strictly driven by chunk-local timings (decoupled from whole-chapter math)
             val effectivePlayedMs = (playedMs - highlightSyncOffsetMs).coerceIn(0L, chunkDurationMs)
             val activeSeg = timings.lastOrNull { effectivePlayedMs >= it.startMs } ?: timings.firstOrNull()
+            var sentenceChanged = false
             if (activeSeg != null) {
                 currentSentenceIndex = activeSeg.sentenceIndex
                 currentParagraphIndex = activeSeg.paragraphIndex
@@ -1252,11 +1267,62 @@ class CloudTtsAudioEngine(
                     activeSeg.locator.startTextOffset != lastEmittedStartOffset ||
                     activeSeg.locator.endTextOffset != lastEmittedEndOffset
                 ) {
+                    sentenceChanged = true
                     lastEmittedSentenceIdx = activeSeg.sentenceIndex
                     lastEmittedParagraphIdx = activeSeg.paragraphIndex
                     lastEmittedStartOffset = activeSeg.locator.startTextOffset
                     lastEmittedEndOffset = activeSeg.locator.endTextOffset
                     listener?.onSpeakLocator(activeSeg.locator, activeSeg.sentenceIndex)
+                }
+
+                val nowElapsed = SystemClock.elapsedRealtime()
+                if (forceEmit || sentenceChanged || nowElapsed - lastSentenceTimingEmitElapsedMs >= 80L) {
+                    lastSentenceTimingEmitElapsedMs = nowElapsed
+                    val segDurationMs = (activeSeg.endMs - activeSeg.startMs).coerceAtLeast(120L)
+                    val rawSegPosMs = (effectivePlayedMs - activeSeg.startMs).coerceIn(0L, segDurationMs)
+
+                    // Zero-quota local PCM breath/clause pause anchors for long Gemini sentences (>12 words)
+                    if (usedEngine == TTSEngineType.GEMINI &&
+                        (cachedAnchorSentenceIdx != activeSeg.sentenceIndex ||
+                            cachedAnchorStartOffset != activeSeg.locator.startTextOffset)
+                    ) {
+                        cachedAnchorSentenceIdx = activeSeg.sentenceIndex
+                        cachedAnchorStartOffset = activeSeg.locator.startTextOffset
+                        cachedClauseWarp = run {
+                            if (segDurationMs < 1400L) return@run emptyList()
+                            val seg = chunk.segments.firstOrNull {
+                                it.sentenceIndex == activeSeg.sentenceIndex &&
+                                    it.locator.startTextOffset == activeSeg.locator.startTextOffset
+                            } ?: return@run emptyList()
+                            val s = seg.charStartInChunk.coerceIn(0, chunk.text.length)
+                            val e = seg.charEndInChunk.coerceIn(s, chunk.text.length)
+                            val segText = chunk.text.substring(s, e)
+                            val internalPauses = GeminiPcmPolish.detectInternalPauseAnchorsMs(
+                                audio = audio,
+                                segStartMs = activeSeg.startMs,
+                                segEndMs = activeSeg.endMs,
+                            )
+                            GeminiPcmPolish.buildClausePauseWarp(
+                                segmentText = segText,
+                                segDurationMs = segDurationMs,
+                                internalPauseRelMs = internalPauses,
+                            )
+                        }
+                    }
+
+                    val anchoredPosMs = if (usedEngine == TTSEngineType.GEMINI && cachedClauseWarp.isNotEmpty()) {
+                        GeminiPcmPolish.applyClausePauseWarp(rawSegPosMs, segDurationMs, cachedClauseWarp)
+                    } else {
+                        rawSegPosMs
+                    }
+                    val liveRate = (currentConfig?.speed ?: speed).coerceIn(0.25f, 3.0f)
+                    listener?.onActiveSentenceTiming(
+                        sentenceIndex = activeSeg.sentenceIndex,
+                        positionMs = anchoredPosMs,
+                        durationMs = segDurationMs,
+                        playbackRate = liveRate,
+                        syncedAtElapsedMs = nowElapsed,
+                    )
                 }
             }
 

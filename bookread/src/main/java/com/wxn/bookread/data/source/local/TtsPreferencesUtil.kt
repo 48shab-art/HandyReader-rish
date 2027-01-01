@@ -60,6 +60,7 @@ class TtsPreferencesUtil @Inject constructor(
         val AUTO_SCROLL_WITH_NARRATION = booleanPreferencesKey("auto_scroll_with_narration")
         val HIGHLIGHT_SYNC_OFFSET_SEC = floatPreferencesKey("highlight_sync_offset_sec")
         val STUDIO_VOICE_POLISH = booleanPreferencesKey("studio_voice_polish")
+        val LIVE_WORD_HIGHLIGHT_ENABLED = booleanPreferencesKey("live_word_highlight_enabled")
 
         val defaultPreferences = TtsPreferences(
             localeCode = "" , //"en",
@@ -91,6 +92,7 @@ class TtsPreferencesUtil @Inject constructor(
             autoScrollWithNarration = true,
             highlightSyncOffsetSec = 0.0f,
             studioVoicePolish = true,
+            liveWordHighlightEnabled = true,
         )
     }
 
@@ -156,6 +158,8 @@ class TtsPreferencesUtil @Inject constructor(
                 ?: defaultPreferences.highlightSyncOffsetSec).coerceIn(-2.0f, 2.0f),
             studioVoicePolish = preferences[STUDIO_VOICE_POLISH]
                 ?: defaultPreferences.studioVoicePolish,
+            liveWordHighlightEnabled = preferences[LIVE_WORD_HIGHLIGHT_ENABLED]
+                ?: defaultPreferences.liveWordHighlightEnabled,
         )
     }
 
@@ -190,6 +194,13 @@ class TtsPreferencesUtil @Inject constructor(
             preferences[AUTO_SCROLL_WITH_NARRATION] = newPreferences.autoScrollWithNarration
             preferences[HIGHLIGHT_SYNC_OFFSET_SEC] = newPreferences.highlightSyncOffsetSec.coerceIn(-2.0f, 2.0f)
             preferences[STUDIO_VOICE_POLISH] = newPreferences.studioVoicePolish
+            preferences[LIVE_WORD_HIGHLIGHT_ENABLED] = newPreferences.liveWordHighlightEnabled
+        }
+    }
+
+    suspend fun updateLiveWordHighlightEnabled(enabled: Boolean) {
+        dataStore.edit { preferences ->
+            preferences[LIVE_WORD_HIGHLIGHT_ENABLED] = enabled
         }
     }
 

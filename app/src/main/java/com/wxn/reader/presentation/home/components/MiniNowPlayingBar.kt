@@ -2,6 +2,7 @@ package com.wxn.reader.presentation.home.components
 
 import android.content.res.Configuration
 import android.graphics.BitmapFactory
+import android.os.SystemClock
 import android.view.HapticFeedbackConstants
 import androidx.activity.compose.PredictiveBackHandler
 import androidx.palette.graphics.Palette
@@ -31,6 +32,7 @@ import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
@@ -106,6 +108,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.draw.scale
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
@@ -113,6 +116,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Outline
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.Shape
+import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.luminance
@@ -3042,6 +3046,127 @@ private fun OuterSleepTimerPopover(
     }
 }
 
+private data class SyncedWordSlice(
+    val text: String,
+    val startFrac: Float,
+    val endFrac: Float,
+)
+
+private data class SyncedLyricClause(
+    val key: String,
+    val parentSentenceIndex: Int,
+    val displayText: String,
+    val startFrac: Float,
+    val endFrac: Float,
+    val words: List<SyncedWordSlice>,
+)
+
+private fun wordTimingWeight(token: String): Float {
+    val len = token.length.coerceAtLeast(1).toFloat()
+    val last = token.lastOrNull()
+    val pause = when (last) {
+        '.', '!', '?', '।' -> 2.8f
+        ';', ':', '—', '–' -> 2.4f
+        ',' -> 1.6f
+        else -> 0.45f
+    }
+    return len + pause
+}
+
+private fun splitSentenceIntoLyricClauses(
+    sentenceIndex: Int,
+    rawSentence: String,
+): List<SyncedLyricClause> {
+    val cleaned = rawSentence.trim()
+    if (cleaned.isEmpty()) return emptyList()
+    val tokens = cleaned.split(Regex("\\s+")).filter { it.isNotEmpty() }
+    if (tokens.isEmpty()) return emptyList()
+
+    val weights = FloatArray(tokens.size)
+    var totalWeight = 0f
+    for (i in tokens.indices) {
+        val w = wordTimingWeight(tokens[i])
+        weights[i] = w
+        totalWeight += w
+    }
+    if (totalWeight <= 0f) totalWeight = tokens.size.toFloat()
+
+    // Group words into crisp 1–2 line lyric clauses (~7–13 words / ~50–78 chars max)
+    val groups = ArrayList<IntRange>()
+    var start = 0
+    while (start < tokens.size) {
+        var end = start
+        var charLen = 0
+        var softBreakIdx = -1
+        while (end < tokens.size) {
+            val tok = tokens[end]
+            val added = if (end == start) tok.length else tok.length + 1
+            val wordCount = end - start + 1
+            val nextCharLen = charLen + added
+            if (wordCount > 1 && (wordCount > 13 || nextCharLen > 78)) {
+                break
+            }
+            charLen = nextCharLen
+            val lastCh = tok.lastOrNull()
+            val isNaturalBreak = lastCh == ',' || lastCh == ';' || lastCh == ':' ||
+                lastCh == '—' || lastCh == '–' || lastCh == '।'
+            if (isNaturalBreak && (wordCount >= 6 || charLen >= 40)) {
+                softBreakIdx = end
+                if (wordCount >= 8 || charLen >= 50) {
+                    end++
+                    break
+                }
+            }
+            end++
+        }
+        val groupEnd = when {
+            end >= tokens.size -> tokens.lastIndex
+            softBreakIdx >= start + 4 && (tokens.size - (softBreakIdx + 1)) >= 2 -> softBreakIdx
+            else -> {
+                val tentativeLast = (end - 1).coerceAtLeast(start)
+                // Avoid leaving a tiny orphan 1–2 word tail clause
+                if (tokens.size - (tentativeLast + 1) in 1..2 &&
+                    tentativeLast - start + 1 <= 11
+                ) {
+                    tokens.lastIndex
+                } else {
+                    tentativeLast
+                }
+            }
+        }
+        groups.add(start..groupEnd)
+        start = groupEnd + 1
+    }
+
+    var runningWeight = 0f
+    return groups.mapIndexed { clauseIdx, range ->
+        var clauseWeight = 0f
+        for (i in range) clauseWeight += weights[i]
+        val cStartFrac = (runningWeight / totalWeight).coerceIn(0f, 1f)
+        val cEndFrac = ((runningWeight + clauseWeight) / totalWeight).coerceIn(cStartFrac, 1f)
+        val safeClauseW = clauseWeight.coerceAtLeast(0.001f)
+        var innerW = 0f
+        val wordSlices = ArrayList<SyncedWordSlice>(range.last - range.first + 1)
+        for (i in range) {
+            val wStart = (innerW / safeClauseW).coerceIn(0f, 1f)
+            innerW += weights[i]
+            val wEnd = (innerW / safeClauseW).coerceIn(wStart, 1f)
+            wordSlices.add(SyncedWordSlice(tokens[i], wStart, wEnd))
+        }
+        runningWeight += clauseWeight
+        val clauseText = tokens.subList(range.first, range.last + 1).joinToString(" ")
+        SyncedLyricClause(
+            key = "${sentenceIndex}_$clauseIdx",
+            parentSentenceIndex = sentenceIndex,
+            displayText = clauseText,
+            startFrac = cStartFrac,
+            endFrac = cEndFrac,
+            words = wordSlices,
+        )
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun FadedSyncedTextView(
     ttsState: TtsState,
@@ -3053,18 +3178,191 @@ private fun FadedSyncedTextView(
 ) {
     val sentences = ttsState.speakingSentences
     val activeIdx = ttsState.currentSentenceIndex.coerceIn(0, (sentences.size - 1).coerceAtLeast(0))
+    val liveEnabled = ttsState.liveWordHighlightEnabled
     val listState = rememberLazyListState()
 
-    LaunchedEffect(activeIdx, sentences.size) {
-        if (sentences.isNotEmpty() && activeIdx in sentences.indices) {
-            val viewportHeight = listState.layoutInfo.viewportSize.height
-            val scrollOffset = if (viewportHeight > 0) -(viewportHeight / 3) else 0
-            listState.animateScrollToItem(index = activeIdx, scrollOffset = scrollOffset)
+    if (!liveEnabled) {
+        // Classic whole-sentence synced text view (100% unchanged when toggle is OFF)
+        LaunchedEffect(activeIdx, sentences.size) {
+            if (sentences.isNotEmpty() && activeIdx in sentences.indices) {
+                val viewportHeight = listState.layoutInfo.viewportSize.height
+                val scrollOffset = if (viewportHeight > 0) -(viewportHeight / 3) else 0
+                listState.animateScrollToItem(index = activeIdx, scrollOffset = scrollOffset)
+            }
+        }
+
+        Box(modifier = modifier.fillMaxWidth()) {
+            if (sentences.isEmpty()) {
+                Box(
+                    modifier = Modifier.fillMaxSize(),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(
+                        text = stringResource(R.string.tts_no_synced_text),
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = sheetOnSurface.copy(alpha = 0.68f),
+                    )
+                }
+            } else {
+                LazyColumn(
+                    state = listState,
+                    contentPadding = PaddingValues(top = 42.dp, bottom = 48.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                    modifier = Modifier.fillMaxSize(),
+                ) {
+                    itemsIndexed(sentences) { index, speakSentence ->
+                        val isActive = index == activeIdx
+                        Text(
+                            text = speakSentence.sentence,
+                            style = if (isActive) {
+                                MaterialTheme.typography.titleLarge.copy(
+                                    fontSize = 20.5.sp,
+                                    lineHeight = 29.sp,
+                                )
+                            } else {
+                                MaterialTheme.typography.bodyLarge.copy(
+                                    fontSize = 17.sp,
+                                    lineHeight = 25.sp,
+                                )
+                            },
+                            fontWeight = if (isActive) FontWeight.Bold else FontWeight.Normal,
+                            color = if (isActive) {
+                                activeTextColor
+                            } else {
+                                sheetOnSurface.copy(alpha = 0.45f)
+                            },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(12.dp))
+                                .clickable(
+                                    interactionSource = remember { MutableInteractionSource() },
+                                    indication = ripple(),
+                                ) { onSeekToSentence(index) }
+                                .padding(horizontal = 2.dp, vertical = 6.dp),
+                        )
+                    }
+                }
+            }
+
+            SyncedTextEdgeFades(sheetBg = sheetBg)
+        }
+        return
+    }
+
+    // === Live Word-Fill & Dancing Lyric Clause Mode ===
+    val clauses = remember(sentences) {
+        buildList {
+            sentences.forEachIndexed { idx, s ->
+                addAll(splitSentenceIntoLyricClauses(idx, s.sentence))
+            }
         }
     }
 
-    Box(modifier = modifier.fillMaxWidth()) {
+    val isPlaying = ttsState.isPlaying
+    val timingSentenceIdx = ttsState.activeSentenceIndex
+    val anchorPosMs = ttsState.activeSentencePositionMs
+    val anchorDurMs = ttsState.activeSentenceDurationMs
+    val anchorRate = ttsState.activeSentencePlaybackRate
+    val anchorElapsedMs = ttsState.activeSentenceSyncedAtElapsedMs
+
+    var liveSentenceProgress by remember(activeIdx) {
+        mutableFloatStateOf(
+            if (timingSentenceIdx == activeIdx && anchorDurMs > 0L) {
+                (anchorPosMs.toFloat() / anchorDurMs.toFloat()).coerceIn(0f, 1f)
+            } else {
+                0f
+            },
+        )
+    }
+
+    LaunchedEffect(activeIdx, isPlaying, timingSentenceIdx, anchorPosMs, anchorDurMs, anchorRate, anchorElapsedMs) {
         if (sentences.isEmpty()) {
+            liveSentenceProgress = 0f
+            return@LaunchedEffect
+        }
+        val activeSentenceLen = sentences.getOrNull(activeIdx)?.sentence?.length?.coerceAtLeast(1) ?: 40
+        val effectiveDurMs = if (timingSentenceIdx == activeIdx && anchorDurMs > 0L) {
+            anchorDurMs
+        } else {
+            (activeSentenceLen * 66.7).toLong().coerceAtLeast(450L)
+        }
+        val basePosMs = if (timingSentenceIdx == activeIdx) {
+            anchorPosMs.coerceIn(0L, effectiveDurMs)
+        } else {
+            0L
+        }
+        val baseElapsedMs = if (timingSentenceIdx == activeIdx && anchorElapsedMs > 0L) {
+            anchorElapsedMs
+        } else {
+            SystemClock.elapsedRealtime()
+        }
+        val rate = if (timingSentenceIdx == activeIdx && anchorRate > 0f) anchorRate else ttsState.speed.coerceIn(0.25f, 3.0f)
+
+        if (!isPlaying) {
+            // Freeze cleanly on the exact spoken word when paused
+            liveSentenceProgress = (basePosMs.toFloat() / effectiveDurMs.toFloat()).coerceIn(0f, 1f)
+            return@LaunchedEffect
+        }
+
+        while (true) {
+            withFrameNanos {
+                val nowElapsed = SystemClock.elapsedRealtime()
+                val elapsedDeltaMs = ((nowElapsed - baseElapsedMs).coerceAtLeast(0L) * rate).toLong()
+                val currentPosMs = (basePosMs + elapsedDeltaMs).coerceIn(0L, effectiveDurMs)
+                liveSentenceProgress = (currentPosMs.toFloat() / effectiveDurMs.toFloat()).coerceIn(0f, 1f)
+            }
+            if (liveSentenceProgress >= 1f) break
+        }
+    }
+
+    val activeClauseIndex = remember(clauses, activeIdx, liveSentenceProgress) {
+        if (clauses.isEmpty()) {
+            -1
+        } else {
+            val match = clauses.indexOfFirst { clause ->
+                clause.parentSentenceIndex == activeIdx &&
+                    liveSentenceProgress >= clause.startFrac &&
+                    liveSentenceProgress < clause.endFrac
+            }
+            if (match >= 0) {
+                match
+            } else {
+                val lastForSentence = clauses.indexOfLast { it.parentSentenceIndex == activeIdx }
+                val firstForSentence = clauses.indexOfFirst { it.parentSentenceIndex == activeIdx }
+                when {
+                    lastForSentence >= 0 && liveSentenceProgress >= 0.99f -> lastForSentence
+                    firstForSentence >= 0 -> firstForSentence
+                    else -> clauses.indexOfFirst { it.parentSentenceIndex >= activeIdx }.takeIf { it >= 0 } ?: 0
+                }
+            }
+        }
+    }
+
+    // Track manual user scroll so auto-centering yields cleanly while scrolling
+    var userScrolledAtMs by remember { mutableLongStateOf(0L) }
+    LaunchedEffect(listState) {
+        snapshotFlow { listState.isScrollInProgress }.collect { scrolling ->
+            if (scrolling) {
+                userScrolledAtMs = SystemClock.elapsedRealtime()
+            }
+        }
+    }
+    LaunchedEffect(activeClauseIndex, clauses.size) {
+        if (clauses.isNotEmpty() && activeClauseIndex in clauses.indices) {
+            val sinceManualMs = SystemClock.elapsedRealtime() - userScrolledAtMs
+            if (!listState.isScrollInProgress && (userScrolledAtMs == 0L || sinceManualMs > 2800L)) {
+                val viewportHeight = listState.layoutInfo.viewportSize.height
+                val scrollOffset = if (viewportHeight > 0) -(viewportHeight / 3) else 0
+                listState.animateScrollToItem(index = activeClauseIndex, scrollOffset = scrollOffset)
+            }
+        }
+    }
+
+    val density = LocalDensity.current
+    val danceLiftPx = with(density) { 2.2.dp.toPx() }
+
+    Box(modifier = modifier.fillMaxWidth()) {
+        if (clauses.isEmpty()) {
             Box(
                 modifier = Modifier.fillMaxSize(),
                 contentAlignment = Alignment.Center,
@@ -3078,72 +3376,146 @@ private fun FadedSyncedTextView(
         } else {
             LazyColumn(
                 state = listState,
-                contentPadding = PaddingValues(top = 42.dp, bottom = 48.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp),
+                contentPadding = PaddingValues(top = 42.dp, bottom = 52.dp),
+                verticalArrangement = Arrangement.spacedBy(14.dp),
                 modifier = Modifier.fillMaxSize(),
             ) {
-                itemsIndexed(sentences) { index, speakSentence ->
-                    val isActive = index == activeIdx
-                    Text(
-                        text = speakSentence.sentence,
-                        style = if (isActive) {
-                            MaterialTheme.typography.titleLarge.copy(
-                                fontSize = 20.5.sp,
-                                lineHeight = 29.sp,
-                            )
-                        } else {
-                            MaterialTheme.typography.bodyLarge.copy(
-                                fontSize = 17.sp,
+                itemsIndexed(
+                    items = clauses,
+                    key = { _, clause -> clause.key },
+                ) { index, clause ->
+                    val isActive = index == activeClauseIndex
+                    val isAlreadySpoken = index < activeClauseIndex
+
+                    if (isActive) {
+                        val clauseSpan = (clause.endFrac - clause.startFrac).coerceAtLeast(0.001f)
+                        val clauseLocalProgress = ((liveSentenceProgress - clause.startFrac) / clauseSpan)
+                            .coerceIn(0f, 1f)
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(14.dp))
+                                .clickable(
+                                    interactionSource = remember { MutableInteractionSource() },
+                                    indication = ripple(),
+                                ) { onSeekToSentence(clause.parentSentenceIndex) }
+                                .padding(horizontal = 4.dp, vertical = 6.dp),
+                        ) {
+                            clause.words.forEach { word ->
+                                val wSpan = (word.endFrac - word.startFrac).coerceAtLeast(0.001f)
+                                val wordFill = ((clauseLocalProgress - word.startFrac) / wSpan).coerceIn(0f, 1f)
+                                val isCurrentWord = isPlaying &&
+                                    clauseLocalProgress >= word.startFrac &&
+                                    clauseLocalProgress < word.endFrac
+                                val liftTarget = if (isCurrentWord) {
+                                    // Smooth arch peak in the middle of the word sweep, settling cleanly to 0
+                                    sin(wordFill * Math.PI).toFloat().coerceIn(0f, 1f)
+                                } else {
+                                    0f
+                                }
+                                val animatedLift by animateFloatAsState(
+                                    targetValue = liftTarget,
+                                    animationSpec = spring(
+                                        dampingRatio = Spring.DampingRatioNoBouncy,
+                                        stiffness = 460f,
+                                    ),
+                                    label = "lyricWordLift",
+                                )
+                                val wordStyle = MaterialTheme.typography.titleLarge.copy(
+                                    fontSize = 21.sp,
+                                    lineHeight = 29.sp,
+                                    fontWeight = FontWeight.Bold,
+                                )
+                                Box(
+                                    modifier = Modifier.graphicsLayer {
+                                        translationY = -danceLiftPx * animatedLift
+                                        val s = 1f + 0.045f * animatedLift
+                                        scaleX = s
+                                        scaleY = s
+                                    },
+                                ) {
+                                    Text(
+                                        text = word.text,
+                                        style = wordStyle,
+                                        color = activeTextColor.copy(alpha = 0.36f),
+                                        maxLines = 1,
+                                        softWrap = false,
+                                    )
+                                    if (wordFill > 0.005f) {
+                                        Text(
+                                            text = word.text,
+                                            style = wordStyle,
+                                            color = activeTextColor,
+                                            maxLines = 1,
+                                            softWrap = false,
+                                            modifier = Modifier.drawWithContent {
+                                                clipRect(right = size.width * wordFill) {
+                                                    this@drawWithContent.drawContent()
+                                                }
+                                            },
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    } else {
+                        Text(
+                            text = clause.displayText,
+                            style = MaterialTheme.typography.bodyLarge.copy(
+                                fontSize = 17.5.sp,
                                 lineHeight = 25.sp,
-                            )
-                        },
-                        fontWeight = if (isActive) FontWeight.Bold else FontWeight.Normal,
-                        color = if (isActive) {
-                            activeTextColor
-                        } else {
-                            sheetOnSurface.copy(alpha = 0.45f)
-                        },
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(12.dp))
-                            .clickable(
-                                interactionSource = remember { MutableInteractionSource() },
-                                indication = ripple(),
-                            ) { onSeekToSentence(index) }
-                            .padding(horizontal = 2.dp, vertical = 6.dp),
-                    )
+                            ),
+                            fontWeight = FontWeight.Medium,
+                            color = sheetOnSurface.copy(alpha = if (isAlreadySpoken) 0.52f else 0.36f),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(12.dp))
+                                .clickable(
+                                    interactionSource = remember { MutableInteractionSource() },
+                                    indication = ripple(),
+                                ) { onSeekToSentence(clause.parentSentenceIndex) }
+                                .padding(horizontal = 4.dp, vertical = 5.dp),
+                        )
+                    }
                 }
             }
         }
 
-        // Smooth top edge fade using exact uniform canvas color
-        Box(
-            modifier = Modifier
-                .align(Alignment.TopCenter)
-                .fillMaxWidth()
-                .height(44.dp)
-                .background(
-                    Brush.verticalGradient(
-                        0.0f to sheetBg,
-                        0.40f to sheetBg.copy(alpha = 0.72f),
-                        1.0f to Color.Transparent,
-                    ),
-                ),
-        )
-
-        // Smooth bottom edge fade using exact uniform canvas color
-        Box(
-            modifier = Modifier
-                .align(Alignment.BottomCenter)
-                .fillMaxWidth()
-                .height(48.dp)
-                .background(
-                    Brush.verticalGradient(
-                        0.0f to Color.Transparent,
-                        0.60f to sheetBg.copy(alpha = 0.72f),
-                        1.0f to sheetBg,
-                    ),
-                ),
-        )
+        SyncedTextEdgeFades(sheetBg = sheetBg)
     }
+}
+
+@Composable
+private fun BoxScope.SyncedTextEdgeFades(sheetBg: Color) {
+    // Smooth top edge fade using exact uniform canvas color
+    Box(
+        modifier = Modifier
+            .align(Alignment.TopCenter)
+            .fillMaxWidth()
+            .height(44.dp)
+            .background(
+                Brush.verticalGradient(
+                    0.0f to sheetBg,
+                    0.40f to sheetBg.copy(alpha = 0.72f),
+                    1.0f to Color.Transparent,
+                ),
+            ),
+    )
+
+    // Smooth bottom edge fade using exact uniform canvas color
+    Box(
+        modifier = Modifier
+            .align(Alignment.BottomCenter)
+            .fillMaxWidth()
+            .height(48.dp)
+            .background(
+                Brush.verticalGradient(
+                    0.0f to Color.Transparent,
+                    0.60f to sheetBg.copy(alpha = 0.72f),
+                    1.0f to sheetBg,
+                ),
+            ),
+    )
 }

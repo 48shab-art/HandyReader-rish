@@ -386,4 +386,178 @@ object GeminiPcmPolish {
         }
         return mutable
     }
+
+    /**
+     * Lightweight local CPU scan (~1-2 ms, zero API quota) for brief internal breath/clause
+     * troughs (~90-420 ms) strictly inside a single sentence segment [segStartMs..segEndMs].
+     * Returned timestamps are relative to [segStartMs].
+     */
+    fun detectInternalPauseAnchorsMs(
+        audio: PcmAudio,
+        segStartMs: Long,
+        segEndMs: Long,
+        minSilenceMs: Int = 90,
+        maxSilenceMs: Int = 420,
+        silenceThreshold: Float = 0.011f,
+    ): List<Long> {
+        val segDurationMs = segEndMs - segStartMs
+        if (segDurationMs < 1400L || audio.pcmBytes.size < 4) return emptyList()
+        val channels = audio.channelCount.coerceIn(1, 2)
+        val sampleRate = audio.sampleRate.coerceAtLeast(8000)
+        val bytesPerFrame = 2 * channels
+        val totalFrames = audio.pcmBytes.size / bytesPerFrame
+        if (totalFrames <= 0) return emptyList()
+
+        val innerStartMs = (segStartMs + 160L).coerceAtLeast(0L)
+        val innerEndMs = (segEndMs - 160L).coerceAtLeast(innerStartMs)
+        val startFrameBound = ((innerStartMs * sampleRate) / 1000L).toInt().coerceIn(0, totalFrames)
+        val endFrameBound = ((innerEndMs * sampleRate) / 1000L).toInt().coerceIn(startFrameBound, totalFrames)
+        if (endFrameBound - startFrameBound <= 0) return emptyList()
+
+        val windowFrames = ((sampleRate * 15) / 1000).coerceAtLeast(1) // 15 ms RMS window
+        val minSilentWindows = ((minSilenceMs + 14) / 15).coerceAtLeast(4)
+        val maxSilentWindows = ((maxSilenceMs + 14) / 15).coerceAtLeast(minSilentWindows)
+        val buf = ByteBuffer.wrap(audio.pcmBytes).order(ByteOrder.LITTLE_ENDIAN)
+
+        val pauses = ArrayList<Long>(6)
+        var silentStartFrame = -1
+        var silentWindows = 0
+        var sawSpeech = false
+        var frame = startFrameBound
+
+        while (frame < endFrameBound) {
+            val winEnd = minOf(frame + windowFrames, endFrameBound)
+            var sumSq = 0.0
+            var count = 0
+            for (f in frame until winEnd) {
+                val base = f * channels
+                for (ch in 0 until channels) {
+                    val v = buf.getShort((base + ch) * 2).toDouble() / 32768.0
+                    sumSq += v * v
+                    count++
+                }
+            }
+            val rms = if (count > 0) sqrt(sumSq / count).toFloat() else 0f
+            if (rms >= silenceThreshold) {
+                if (sawSpeech && silentWindows in minSilentWindows..maxSilentWindows && silentStartFrame >= 0) {
+                    val midFrame = (silentStartFrame + frame) / 2L
+                    val absMs = (midFrame * 1000L) / sampleRate
+                    val relMs = (absMs - segStartMs).coerceIn(120L, segDurationMs - 120L)
+                    pauses.add(relMs)
+                }
+                sawSpeech = true
+                silentStartFrame = -1
+                silentWindows = 0
+            } else if (sawSpeech) {
+                if (silentStartFrame < 0) silentStartFrame = frame
+                silentWindows++
+            }
+            frame = winEnd
+        }
+        return pauses
+    }
+
+    /**
+     * Builds monotonic piecewise-linear anchor pairs (audioFrac -> textFrac) aligning internal
+     * clause punctuation in long sentences (>12 words) to real local PCM breath troughs.
+     */
+    fun buildClausePauseWarp(
+        segmentText: String,
+        segDurationMs: Long,
+        internalPauseRelMs: List<Long>,
+        maxSnapFraction: Float = 0.18f,
+    ): List<Pair<Float, Float>> {
+        if (segDurationMs < 1400L || internalPauseRelMs.isEmpty()) return emptyList()
+        val trimmed = segmentText.trim()
+        if (trimmed.isEmpty()) return emptyList()
+        val words = trimmed.split(Regex("\\s+")).filter { it.isNotEmpty() }
+        if (words.size <= 12) return emptyList()
+
+        // Compute weighted cumulative progress after each word + punctuation pause weight
+        val cumulativeWeights = FloatArray(words.size)
+        var totalWeight = 0f
+        val candidateBreakFracs = ArrayList<Float>(6)
+        for (i in words.indices) {
+            val w = words[i]
+            val lastChar = w.lastOrNull()
+            val wordWeight = w.length.coerceAtLeast(1).toFloat()
+            val isClauseBreak = i < words.lastIndex && (
+                lastChar == ',' || lastChar == ';' || lastChar == ':' ||
+                    lastChar == '—' || lastChar == '–' || lastChar == '।'
+                )
+            val pauseWeight = when {
+                isClauseBreak && (lastChar == ';' || lastChar == ':' || lastChar == '—') -> 3.0f
+                isClauseBreak -> 2.0f
+                else -> 0.5f
+            }
+            totalWeight += wordWeight + pauseWeight
+            cumulativeWeights[i] = totalWeight
+            if (isClauseBreak) {
+                candidateBreakFracs.add(i.toFloat()) // store word index temporarily
+            }
+        }
+        if (totalWeight <= 0f || candidateBreakFracs.isEmpty()) return emptyList()
+
+        val textFracs = candidateBreakFracs
+            .map { idx -> (cumulativeWeights[idx.toInt()] / totalWeight).coerceIn(0.08f, 0.92f) }
+        val anchors = ArrayList<Pair<Float, Float>>(textFracs.size)
+        var lastAudioFrac = 0.04f
+        var lastTextFrac = 0.04f
+        var lastPauseIdx = -1
+
+        for (tFrac in textFracs) {
+            if (tFrac <= lastTextFrac + 0.06f || tFrac >= 0.94f) continue
+            var bestIdx = -1
+            var bestDist = maxSnapFraction + 0.001f
+            for (pIdx in (lastPauseIdx + 1) until internalPauseRelMs.size) {
+                val aFrac = (internalPauseRelMs[pIdx].toFloat() / segDurationMs.toFloat()).coerceIn(0.05f, 0.95f)
+                if (aFrac <= lastAudioFrac + 0.06f) continue
+                if (aFrac > tFrac + maxSnapFraction) break
+                val dist = abs(aFrac - tFrac)
+                if (dist < bestDist) {
+                    bestDist = dist
+                    bestIdx = pIdx
+                }
+            }
+            if (bestIdx >= 0) {
+                val aFrac = (internalPauseRelMs[bestIdx].toFloat() / segDurationMs.toFloat()).coerceIn(0.05f, 0.95f)
+                anchors.add(aFrac to tFrac)
+                lastAudioFrac = aFrac
+                lastTextFrac = tFrac
+                lastPauseIdx = bestIdx
+            }
+        }
+        return anchors
+    }
+
+    /**
+     * Maps raw playback position [rawPosMs] inside a sentence of length [durationMs] through
+     * monotonic (audioFrac -> textFrac) clause-pause anchors.
+     */
+    fun applyClausePauseWarp(
+        rawPosMs: Long,
+        durationMs: Long,
+        anchors: List<Pair<Float, Float>>,
+    ): Long {
+        if (durationMs <= 0L) return 0L
+        val clamped = rawPosMs.coerceIn(0L, durationMs)
+        if (anchors.isEmpty()) return clamped
+        val audioFrac = clamped.toFloat() / durationMs.toFloat()
+        var prevA = 0f
+        var prevT = 0f
+        for ((a, t) in anchors) {
+            if (audioFrac <= a) {
+                val span = (a - prevA).coerceAtLeast(0.0001f)
+                val local = ((audioFrac - prevA) / span).coerceIn(0f, 1f)
+                val warpedFrac = prevT + local * (t - prevT)
+                return (warpedFrac * durationMs).toLong().coerceIn(0L, durationMs)
+            }
+            prevA = a
+            prevT = t
+        }
+        val tailSpan = (1f - prevA).coerceAtLeast(0.0001f)
+        val local = ((audioFrac - prevA) / tailSpan).coerceIn(0f, 1f)
+        val warpedFrac = prevT + local * (1f - prevT)
+        return (warpedFrac * durationMs).toLong().coerceIn(0L, durationMs)
+    }
 }

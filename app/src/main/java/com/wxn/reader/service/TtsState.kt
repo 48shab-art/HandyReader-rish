@@ -43,6 +43,7 @@ data class TtsState(
     val dualVoiceHindiDialogue: Boolean = false,
     val hindiDialogueVoice: String = "hi-IN-SwaraNeural",
     val highlightStyle: TtsHighlightStyle = TtsHighlightStyle.EXPRESSIVE_TYPE,
+    val liveWordHighlightEnabled: Boolean = true,
     val miniBarThumbnailShape: MiniBarThumbnailShape = MiniBarThumbnailShape.CLOVER_4_LEAF,
     val miniBarSpinEnabled: Boolean = true,
     val nowPlayingSheetDefaultMode: NowPlayingSheetDefaultMode = NowPlayingSheetDefaultMode.COVER,
@@ -59,6 +60,11 @@ data class TtsState(
     val currentChunkDurationMs: Long = 0L,
     val chapterPositionMs: Long = 0L,
     val chapterDurationMs: Long = 0L,
+    val activeSentenceIndex: Int = -1,
+    val activeSentencePositionMs: Long = 0L,
+    val activeSentenceDurationMs: Long = 0L,
+    val activeSentencePlaybackRate: Float = 1.0f,
+    val activeSentenceSyncedAtElapsedMs: Long = 0L,
 
     val speakingSentences: List<SpeakSentence> = emptyList(),
 

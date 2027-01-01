@@ -4,6 +4,7 @@ import android.content.Context
 import android.graphics.Canvas
 import android.graphics.Paint
 import android.graphics.RectF
+import android.os.SystemClock
 import android.text.TextPaint
 import android.util.DisplayMetrics
 import android.view.WindowManager
@@ -61,7 +62,9 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.State
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -70,6 +73,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawBehind
@@ -106,12 +110,16 @@ import com.wxn.base.bean.TextCssInfo
 import com.wxn.base.bean.TextTag
 import com.wxn.base.bean.TtsHighlightStyle
 import com.wxn.base.bean.TtsPlaybackStatus
+import com.wxn.reader.service.TtsState
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextIndent
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.em
 import androidx.compose.ui.unit.sp
 import androidx.compose.runtime.derivedStateOf
@@ -595,7 +603,14 @@ fun ContinuousScrollContent(
     val ttsPlayerDockStage by viewModel.ttsPlayerDockStage.collectAsStateWithLifecycle()
     val isTtsPlayerMinimized = ttsPlayerDockStage != TtsPlayerDockStage.FULL
     val autoScrollEnabled = ttsPrefs?.autoScrollWithNarration ?: true
+    val liveWordHighlightEnabled = ttsPrefs?.liveWordHighlightEnabled ?: true
     val isTtsPlaying = ttsState.ttsPlayerStatus == TtsPlaybackStatus.PLAYING
+    val isTtsPaused = ttsState.ttsPlayerStatus == TtsPlaybackStatus.PAUSED
+    val liveWordFrontierState = rememberLiveSentenceProgressState(
+        ttsState = ttsState,
+        enabled = liveWordHighlightEnabled && (isTtsPlaying || isTtsPaused) && ttsState.currentLocator != null,
+        isPlaying = isTtsPlaying,
+    )
     val density = LocalDensity.current
     val playerOccludedPx = with(density) {
         when {
@@ -1123,6 +1138,18 @@ fun ContinuousScrollContent(
                     pageProvider = pageProvider,
                     context = context,
                     globalPageIndex = index,
+                    liveWordHighlightEnabled = liveWordHighlightEnabled,
+                    activeSpokenChapter = if (isTtsPlaying || ttsState.ttsPlayerStatus == TtsPlaybackStatus.PAUSED) {
+                        ttsState.currentLocator?.chapterIndex ?: -1
+                    } else {
+                        -1
+                    },
+                    activeSpokenParagraph = if (isTtsPlaying || ttsState.ttsPlayerStatus == TtsPlaybackStatus.PAUSED) {
+                        ttsState.currentLocator?.startParagraphIndex ?: -1
+                    } else {
+                        -1
+                    },
+                    liveWordFrontierState = liveWordFrontierState,
                     onTextContentLaidOut = if (!firstRealTextLaidOut &&
                         hasActiveBookPagesForTarget &&
                         mergedPageItem.chapterIndex == targetChapterIndex
@@ -1390,7 +1417,14 @@ internal fun ChapterTranslatedOverlay(
     if (effectiveWindow.isEmpty()) return
 
     val isPlaying = ttsPlayStatus == TtsPlaybackStatus.PLAYING || ttsState.ttsPlayerStatus == TtsPlaybackStatus.PLAYING
+    val isPausedWithTts = ttsPlayStatus == TtsPlaybackStatus.PAUSED || ttsState.ttsPlayerStatus == TtsPlaybackStatus.PAUSED
     val highlightStyle = ttsPrefs?.highlightStyle ?: TtsHighlightStyle.EXPRESSIVE_TYPE
+    val liveWordHighlightEnabled = ttsPrefs?.liveWordHighlightEnabled ?: true
+    val liveWordFrontierState = rememberLiveSentenceProgressState(
+        ttsState = ttsState,
+        enabled = liveWordHighlightEnabled && (isPlaying || isPausedWithTts),
+        isPlaying = isPlaying,
+    )
     val activeTtsChapterIdx = ttsState.currentLocator?.chapterIndex ?: translateState.activeChapterIndex
     val activeParaIndex = ttsState.currentLocator?.startParagraphIndex ?: -1
     val isBilingual = translateState.displayMode == com.wxn.reader.util.translation.TranslationDisplayMode.BILINGUAL
@@ -2004,28 +2038,45 @@ internal fun ChapterTranslatedOverlay(
                                                 modifier = Modifier.fillMaxWidth(),
                                             )
                                         }
-                                        Text(
-                                            text = item.primaryText,
-                                            fontFamily = bodyFontFamily,
-                                            fontSize = bodyFontSp,
-                                            lineHeight = lineHeightSp,
-                                            letterSpacing = letterSpacingEm,
-                                            textAlign = bodyTextAlign,
-                                            fontWeight = if (isSpoken && highlightStyle == TtsHighlightStyle.EXPRESSIVE_TYPE) {
-                                                FontWeight.SemiBold
-                                            } else {
-                                                FontWeight.Normal
-                                            },
-                                            style = MaterialTheme.typography.bodyLarge.copy(
+                                        if (isSpoken && liveWordHighlightEnabled) {
+                                            LiveWordSweepTranslatedText(
+                                                text = item.primaryText,
+                                                frontierState = liveWordFrontierState,
+                                                highlightStyle = highlightStyle,
+                                                resolvedTextColor = resolvedTextColor,
+                                                accentColor = MaterialTheme.colorScheme.primary,
+                                                fontFamily = bodyFontFamily,
+                                                fontSize = bodyFontSp,
+                                                lineHeight = lineHeightSp,
+                                                letterSpacing = letterSpacingEm,
+                                                textAlign = bodyTextAlign,
                                                 textIndent = bodyTextIndent,
-                                            ),
-                                            color = if (isSpoken && highlightStyle == TtsHighlightStyle.EXPRESSIVE_TYPE) {
-                                                MaterialTheme.colorScheme.primary
-                                            } else {
-                                                resolvedTextColor.copy(alpha = dimAlpha)
-                                            },
-                                            modifier = Modifier.fillMaxWidth(),
-                                        )
+                                                modifier = Modifier.fillMaxWidth(),
+                                            )
+                                        } else {
+                                            Text(
+                                                text = item.primaryText,
+                                                fontFamily = bodyFontFamily,
+                                                fontSize = bodyFontSp,
+                                                lineHeight = lineHeightSp,
+                                                letterSpacing = letterSpacingEm,
+                                                textAlign = bodyTextAlign,
+                                                fontWeight = if (isSpoken && highlightStyle == TtsHighlightStyle.EXPRESSIVE_TYPE) {
+                                                    FontWeight.SemiBold
+                                                } else {
+                                                    FontWeight.Normal
+                                                },
+                                                style = MaterialTheme.typography.bodyLarge.copy(
+                                                    textIndent = bodyTextIndent,
+                                                ),
+                                                color = if (isSpoken && highlightStyle == TtsHighlightStyle.EXPRESSIVE_TYPE) {
+                                                    MaterialTheme.colorScheme.primary
+                                                } else {
+                                                    resolvedTextColor.copy(alpha = dimAlpha)
+                                                },
+                                                modifier = Modifier.fillMaxWidth(),
+                                            )
+                                        }
                                     }
                                 }
                             }
@@ -2564,17 +2615,151 @@ private fun isBoldTag(name: String): Boolean =
     name == "strong" || name == "b" || name == "big"
 
 @Composable
+private fun rememberLiveSentenceProgressState(
+    ttsState: TtsState,
+    enabled: Boolean,
+    isPlaying: Boolean,
+): State<Float> {
+    val activeIdx = ttsState.currentSentenceIndex
+    val timingIdx = ttsState.activeSentenceIndex
+    val anchorPosMs = ttsState.activeSentencePositionMs
+    val anchorDurMs = ttsState.activeSentenceDurationMs
+    val anchorRate = ttsState.activeSentencePlaybackRate
+    val anchorElapsedMs = ttsState.activeSentenceSyncedAtElapsedMs
+    val sentenceLen = ttsState.speakingSentences.getOrNull(activeIdx)?.sentence?.length?.coerceAtLeast(1) ?: 40
+    val fallbackSpeed = ttsState.speed
+
+    val progressState = remember { mutableFloatStateOf(1f) }
+    LaunchedEffect(
+        enabled,
+        isPlaying,
+        activeIdx,
+        timingIdx,
+        anchorPosMs,
+        anchorDurMs,
+        anchorRate,
+        anchorElapsedMs,
+        sentenceLen,
+        fallbackSpeed,
+    ) {
+        if (!enabled) {
+            progressState.floatValue = 1f
+            return@LaunchedEffect
+        }
+        val effectiveDurMs = if (timingIdx == activeIdx && anchorDurMs > 0L) {
+            anchorDurMs
+        } else {
+            (sentenceLen * 66.7).toLong().coerceAtLeast(450L)
+        }
+        val basePosMs = if (timingIdx == activeIdx) anchorPosMs.coerceIn(0L, effectiveDurMs) else 0L
+        val baseElapsedMs = if (timingIdx == activeIdx && anchorElapsedMs > 0L) {
+            anchorElapsedMs
+        } else {
+            SystemClock.elapsedRealtime()
+        }
+        val rate = if (timingIdx == activeIdx && anchorRate > 0f) anchorRate else fallbackSpeed.coerceIn(0.25f, 3.0f)
+
+        if (!isPlaying) {
+            progressState.floatValue = (basePosMs.toFloat() / effectiveDurMs.toFloat()).coerceIn(0f, 1f)
+            return@LaunchedEffect
+        }
+
+        while (true) {
+            withFrameNanos {
+                val nowElapsed = SystemClock.elapsedRealtime()
+                val deltaMs = ((nowElapsed - baseElapsedMs).coerceAtLeast(0L) * rate).toLong()
+                val currentPosMs = (basePosMs + deltaMs).coerceIn(0L, effectiveDurMs)
+                progressState.floatValue = (currentPosMs.toFloat() / effectiveDurMs.toFloat()).coerceIn(0f, 1f)
+            }
+            if (progressState.floatValue >= 1f) break
+        }
+    }
+    return progressState
+}
+
+@Composable
+private fun LiveWordSweepTranslatedText(
+    text: String,
+    frontierState: State<Float>,
+    highlightStyle: TtsHighlightStyle,
+    resolvedTextColor: Color,
+    accentColor: Color,
+    fontFamily: FontFamily,
+    fontSize: androidx.compose.ui.unit.TextUnit,
+    lineHeight: androidx.compose.ui.unit.TextUnit,
+    letterSpacing: androidx.compose.ui.unit.TextUnit,
+    textAlign: TextAlign,
+    textIndent: TextIndent,
+    modifier: Modifier = Modifier,
+) {
+    val frontier = frontierState.value.coerceIn(0f, 1f)
+    val splitOffset = (text.length * frontier).toInt().coerceIn(0, text.length)
+    val activeWeight = if (highlightStyle == TtsHighlightStyle.EXPRESSIVE_TYPE) {
+        FontWeight.SemiBold
+    } else {
+        FontWeight.Normal
+    }
+    val spokenColor = when (highlightStyle) {
+        TtsHighlightStyle.EXPRESSIVE_TYPE -> accentColor
+        TtsHighlightStyle.FOCUS_DIMMING,
+        TtsHighlightStyle.SOFT_TONAL_PILL,
+        TtsHighlightStyle.LEFT_ACCENT_BAR -> resolvedTextColor
+    }
+    val unreadColor = when (highlightStyle) {
+        TtsHighlightStyle.EXPRESSIVE_TYPE -> resolvedTextColor.copy(alpha = 0.50f)
+        TtsHighlightStyle.FOCUS_DIMMING -> resolvedTextColor.copy(alpha = 0.50f)
+        TtsHighlightStyle.SOFT_TONAL_PILL -> resolvedTextColor.copy(alpha = 0.52f)
+        TtsHighlightStyle.LEFT_ACCENT_BAR -> resolvedTextColor.copy(alpha = 0.52f)
+    }
+    val annotated = remember(text, splitOffset, spokenColor, unreadColor) {
+        buildAnnotatedString {
+            if (splitOffset > 0) {
+                withStyle(SpanStyle(color = spokenColor)) {
+                    append(text.substring(0, splitOffset))
+                }
+            }
+            if (splitOffset < text.length) {
+                withStyle(SpanStyle(color = unreadColor)) {
+                    append(text.substring(splitOffset))
+                }
+            }
+        }
+    }
+    Text(
+        text = annotated,
+        fontFamily = fontFamily,
+        fontSize = fontSize,
+        lineHeight = lineHeight,
+        letterSpacing = letterSpacing,
+        textAlign = textAlign,
+        fontWeight = activeWeight,
+        style = MaterialTheme.typography.bodyLarge.copy(textIndent = textIndent),
+        modifier = modifier,
+    )
+}
+
+@Composable
 fun TextPageCanvas(
     textPage: TextPage,
     book: Book?,
     pageProvider: ContinuousPageProvider,
     context: Context,
     globalPageIndex: Int,
+    liveWordHighlightEnabled: Boolean = true,
+    activeSpokenChapter: Int = -1,
+    activeSpokenParagraph: Int = -1,
+    liveWordFrontierState: State<Float>? = null,
     onTextContentLaidOut: (() -> Unit)? = null,
 ) {
     val density = LocalDensity.current
     val pageHeight = remember(textPage.height) {
         with(density) { maxOf(textPage.height, 1f).toDp() }
+    }
+    val containsSpokenSentence = remember(textPage, activeSpokenChapter, activeSpokenParagraph) {
+        activeSpokenChapter >= 0 &&
+            activeSpokenParagraph >= 0 &&
+            textPage.chapterIndex == activeSpokenChapter &&
+            textPage.textLines.any { !it.isImage && !it.isLine && it.paragraphIndex == activeSpokenParagraph }
     }
 
     Box(
@@ -2643,7 +2828,20 @@ fun TextPageCanvas(
                 )
                 .drawBehind {
                     pageProvider.contentRenderRevision
-                    drawPageContent(this, context, book, textPage, pageProvider)
+                    // Read live word-fill state strictly in draw phase on the single active page only
+                    val sweepFraction: Float? = if (liveWordHighlightEnabled && containsSpokenSentence) {
+                        liveWordFrontierState?.value
+                    } else {
+                        null
+                    }
+                    drawPageContent(
+                        drawScope = this,
+                        context = context,
+                        book = book,
+                        textPage = textPage,
+                        pageProvider = pageProvider,
+                        liveWordSweepFraction = sweepFraction,
+                    )
                 })
 
         // Layer 3: 选区手柄（顶层，文字之上）
@@ -2740,6 +2938,7 @@ private fun drawPageContent(
     book: Book?,
     textPage: TextPage,
     pageProvider: ContinuousPageProvider,
+    liveWordSweepFraction: Float? = null,
 ) {
     val canvas = drawScope.drawContext.canvas.nativeCanvas
     val chapterIndex = textPage.chapterIndex
@@ -2841,7 +3040,8 @@ private fun drawPageContent(
                     cssInfo,
                     speakStatus,
                     isTitle = textLine.isTitle,
-                    cachedInlineStyles
+                    cachedInlineStyles,
+                    liveWordSweepFraction = liveWordSweepFraction,
                 )
             }
         }
@@ -2870,7 +3070,8 @@ private fun drawTextChars(
     textCssInfo: TextCssInfo?,
     speakStatus: com.wxn.bookread.data.model.SpeekBookStatus,
     isTitle: Boolean,
-    inlineStyles: List<InlineStyle>? = null
+    inlineStyles: List<InlineStyle>? = null,
+    liveWordSweepFraction: Float? = null,
 ) {
     var lineTextTag: TextTag? = null
 
@@ -3007,11 +3208,46 @@ private fun drawTextChars(
                 val isSpoken = spokenLocator.chapterIndex == chapterIndex &&
                     spokenLocator.startParagraphIndex == textLine.paragraphIndex &&
                     charIndex in spokenLocator.startTextOffset until spokenLocator.endTextOffset
-                RenderResources.applyTtsSpokenTextStyle(
-                    paint = RenderResources.drawingPaint,
-                    isSpokenChar = isSpoken,
-                    style = speakStatus.highlightStyle,
-                )
+                if (liveWordSweepFraction != null && isSpoken) {
+                    val spanLen = (spokenLocator.endTextOffset - spokenLocator.startTextOffset).coerceAtLeast(1)
+                    val frontierOffset = spokenLocator.startTextOffset +
+                        (spanLen * liveWordSweepFraction.coerceIn(0f, 1f)).toInt()
+                    val isReached = charIndex < frontierOffset
+                    if (isReached) {
+                        RenderResources.applyTtsSpokenTextStyle(
+                            paint = RenderResources.drawingPaint,
+                            isSpokenChar = true,
+                            style = speakStatus.highlightStyle,
+                        )
+                    } else {
+                        // Unread tail inside the active sentence sweeps cleanly into full ink (no layout shift / no vertical bounce)
+                        when (speakStatus.highlightStyle) {
+                            TtsHighlightStyle.EXPRESSIVE_TYPE -> {
+                                RenderResources.drawingPaint.alpha =
+                                    (RenderResources.drawingPaint.alpha * 0.48f).toInt().coerceAtLeast(95)
+                            }
+                            TtsHighlightStyle.FOCUS_DIMMING -> {
+                                RenderResources.drawingPaint.isFakeBoldText = false
+                                RenderResources.drawingPaint.alpha =
+                                    (RenderResources.drawingPaint.alpha * 0.50f).toInt().coerceAtLeast(95)
+                            }
+                            TtsHighlightStyle.SOFT_TONAL_PILL -> {
+                                RenderResources.drawingPaint.alpha =
+                                    (RenderResources.drawingPaint.alpha * 0.50f).toInt().coerceAtLeast(100)
+                            }
+                            TtsHighlightStyle.LEFT_ACCENT_BAR -> {
+                                RenderResources.drawingPaint.alpha =
+                                    (RenderResources.drawingPaint.alpha * 0.52f).toInt().coerceAtLeast(100)
+                            }
+                        }
+                    }
+                } else {
+                    RenderResources.applyTtsSpokenTextStyle(
+                        paint = RenderResources.drawingPaint,
+                        isSpokenChar = isSpoken,
+                        style = speakStatus.highlightStyle,
+                    )
+                }
             }
             RenderResources.shapedRunBuffer.draw(
                 canvas,

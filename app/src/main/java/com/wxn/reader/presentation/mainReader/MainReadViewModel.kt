@@ -7191,6 +7191,12 @@ class MainReadViewModel @Inject constructor(
         }
     }
 
+    fun updateLiveWordHighlightEnabled(enabled: Boolean) {
+        viewModelScope.launchIO {
+            ttsPreferencesUtil.updateLiveWordHighlightEnabled(enabled)
+        }
+    }
+
     fun observeOfflineChapterStatuses(): Flow<Map<Int, OfflineChapterDownloadState>> {
         val bookId = _book.value?.id ?: _currentBookId.value ?: return kotlinx.coroutines.flow.flowOf(emptyMap())
         return offlineTtsDownloadManager.observeBookStatus(bookId)

@@ -2,6 +2,7 @@ package com.wxn.reader.util.tts
 
 import android.content.Context
 import android.media.AudioManager
+import android.os.SystemClock
 import android.speech.tts.TextToSpeech
 import androidx.lifecycle.DefaultLifecycleObserver
 import androidx.lifecycle.LifecycleOwner
@@ -18,6 +19,7 @@ import com.wxn.base.util.withMain
 import com.wxn.bookread.data.source.local.TtsPreferencesUtil
 import com.wxn.reader.data.source.local.PerfColorTelemetry
 import com.wxn.reader.service.TtsEngineStatus
+import com.wxn.reader.service.TtsStateHolder
 import com.wxn.reader.ui.theme.stringResource
 import com.wxn.reader.util.ErrorReportManager
 import com.wxn.reader.util.LanguageUtil
@@ -208,6 +210,22 @@ class TtsNavigator(
                 chunkDurationMs = chunkDurationMs,
                 chapterPositionMs = chapterPositionMs,
                 chapterDurationMs = chapterDurationMs,
+            )
+        }
+
+        override fun onActiveSentenceTiming(
+            sentenceIndex: Int,
+            positionMs: Long,
+            durationMs: Long,
+            playbackRate: Float,
+            syncedAtElapsedMs: Long,
+        ) {
+            TtsStateHolder.activeInstance?.updateActiveSentenceTiming(
+                sentenceIndex = sentenceIndex,
+                positionMs = positionMs,
+                durationMs = durationMs,
+                playbackRate = playbackRate,
+                syncedAtElapsedMs = syncedAtElapsedMs,
             )
         }
 
@@ -784,6 +802,16 @@ class TtsNavigator(
                     chunkDurationMs = totalDurMs,
                     chapterPositionMs = chapterPosMs,
                     chapterDurationMs = totalDurMs,
+                )
+                val estSentenceDurationMs = (targetSentence.sentence.length.coerceAtLeast(1) * 66.7)
+                    .toLong()
+                    .coerceAtLeast(240L)
+                TtsStateHolder.activeInstance?.updateActiveSentenceTiming(
+                    sentenceIndex = targetIndex,
+                    positionMs = 0L,
+                    durationMs = estSentenceDurationMs,
+                    playbackRate = speed.coerceIn(0.25f, 3.0f),
+                    syncedAtElapsedMs = SystemClock.elapsedRealtime(),
                 )
             }
         }

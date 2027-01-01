@@ -2,6 +2,7 @@ package com.wxn.reader.presentation.bookReader.components
 
 import android.content.Context
 import android.content.res.Configuration
+import android.os.SystemClock
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
@@ -128,14 +129,17 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import kotlinx.coroutines.launch
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.draw.scale
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.TransformOrigin
+import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.luminance
@@ -193,6 +197,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import kotlin.math.abs
+import kotlin.math.sin
 import kotlin.math.round
 
 internal data class TintedPlayerSurfaces(
@@ -434,6 +439,7 @@ fun TtsPlayer(
         onSaveGeminiApiKey = { viewModel.updateGeminiApiKey(it) },
         onPlayerButtonStyleChange = { viewModel.updatePlayerButtonStyle(it) },
         onHighlightStyleChange = { viewModel.updateTtsHighlightStyle(it) },
+        onLiveWordHighlightChange = { viewModel.updateLiveWordHighlightEnabled(it) },
         onAutoScrollChange = { viewModel.setAutoScrollWithNarration(it) },
         onHighlightSyncOffsetChange = { viewModel.setHighlightSyncOffsetSec(it) },
         onDownloadChapter = { mode -> viewModel.downloadOfflineChapter(activeChapterIdx, mode) },
@@ -530,6 +536,7 @@ fun TtsPlayerContent(
     onSaveGeminiApiKey: (String) -> Unit = {},
     onPlayerButtonStyleChange: (PlayerButtonStyle) -> Unit,
     onHighlightStyleChange: (TtsHighlightStyle) -> Unit,
+    onLiveWordHighlightChange: (Boolean) -> Unit = {},
     onAutoScrollChange: (Boolean) -> Unit,
     onHighlightSyncOffsetChange: (Float) -> Unit,
     onDownloadChapter: (OfflineTtsMode) -> Unit,
@@ -1417,6 +1424,7 @@ fun TtsPlayerContent(
                                     onGeminiModelSelect = onGeminiModelSelect,
                                     onPlayerButtonStyleChange = onPlayerButtonStyleChange,
                                     onHighlightStyleChange = onHighlightStyleChange,
+                                    onLiveWordHighlightChange = onLiveWordHighlightChange,
                                     onAutoScrollChange = onAutoScrollChange,
                                     onHighlightSyncOffsetChange = onHighlightSyncOffsetChange,
                                     onSpeedChange = onSpeedChange,
@@ -4027,6 +4035,7 @@ internal fun TtsSettingsCardContent(
     onGeminiModelSelect: (String) -> Unit = {},
     onPlayerButtonStyleChange: (PlayerButtonStyle) -> Unit = {},
     onHighlightStyleChange: (TtsHighlightStyle) -> Unit = {},
+    onLiveWordHighlightChange: (Boolean) -> Unit = {},
     onAutoScrollChange: (Boolean) -> Unit = {},
     onHighlightSyncOffsetChange: (Float) -> Unit = {},
     onSpeedChange: (Float) -> Unit = {},
@@ -4217,6 +4226,7 @@ internal fun TtsSettingsCardContent(
                 modifier = Modifier.fillMaxWidth(),
             ) {
                 val activeHighlight = ttsPrefs?.highlightStyle ?: TtsHighlightStyle.EXPRESSIVE_TYPE
+                val liveWordHighlightOn = ttsPrefs?.liveWordHighlightEnabled ?: true
                 Column(
                     modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
                     verticalArrangement = Arrangement.spacedBy(10.dp),
@@ -4232,6 +4242,7 @@ internal fun TtsSettingsCardContent(
                     HighlightStyleMiniPreviewCard(
                         activeStyle = activeHighlight,
                         pageBackgroundColor = pageBackgroundColor,
+                        liveWordHighlightEnabled = liveWordHighlightOn,
                     )
 
                     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -4269,6 +4280,50 @@ internal fun TtsSettingsCardContent(
                                 modifier = Modifier.weight(1f),
                             )
                         }
+                    }
+
+                    // Compact full-row Live Word-Fill & Dance toggle
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 48.dp)
+                            .clip(RoundedCornerShape(12.dp))
+                            .toggleable(
+                                value = liveWordHighlightOn,
+                                role = Role.Switch,
+                                onValueChange = onLiveWordHighlightChange,
+                            )
+                            .padding(vertical = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "Live Word-Fill & Dance",
+                                style = MaterialTheme.typography.titleSmall,
+                                color = MaterialTheme.colorScheme.onSurface,
+                                fontWeight = FontWeight.Bold,
+                                letterSpacing = (-0.25).sp,
+                            )
+                            Text(
+                                text = "Word-by-word ink sweep & gentle lift",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                        Switch(
+                            checked = liveWordHighlightOn,
+                            onCheckedChange = null,
+                            thumbContent = {
+                                Icon(
+                                    imageVector = if (liveWordHighlightOn) Icons.Rounded.Check else Icons.Rounded.Close,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(SwitchDefaults.IconSize),
+                                )
+                            },
+                        )
                     }
                 }
             }
@@ -4404,10 +4459,12 @@ internal fun TtsSettingsCardContent(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun HighlightStyleMiniPreviewCard(
     activeStyle: TtsHighlightStyle,
     pageBackgroundColor: Color,
+    liveWordHighlightEnabled: Boolean = true,
     modifier: Modifier = Modifier,
 ) {
     val resolvedPageBg = if (pageBackgroundColor == Color.Unspecified || pageBackgroundColor.alpha == 0f) {
@@ -4464,6 +4521,27 @@ private fun HighlightStyleMiniPreviewCard(
         label = "previewActiveStartPad",
     )
 
+    val previewWords = remember {
+        listOf("Every", "spoken", "word", "glides", "cleanly", "with", "the", "page.")
+    }
+    var loopProgress by remember { mutableFloatStateOf(1f) }
+    LaunchedEffect(liveWordHighlightEnabled) {
+        if (!liveWordHighlightEnabled) {
+            loopProgress = 1f
+            return@LaunchedEffect
+        }
+        val cycleMs = 3200L
+        val startMs = SystemClock.elapsedRealtime()
+        while (true) {
+            withFrameNanos {
+                val elapsed = (SystemClock.elapsedRealtime() - startMs) % cycleMs
+                loopProgress = (elapsed.toFloat() / (cycleMs * 0.85f)).coerceIn(0f, 1f)
+            }
+        }
+    }
+    val density = LocalDensity.current
+    val danceLiftPx = with(density) { 1.8.dp.toPx() }
+
     Surface(
         shape = RoundedCornerShape(16.dp),
         color = resolvedPageBg,
@@ -4503,27 +4581,94 @@ private fun HighlightStyleMiniPreviewCard(
                             .background(MaterialTheme.colorScheme.primary),
                     )
                 }
-                Text(
-                    text = "Every spoken word glides cleanly with the page.",
-                    style = MaterialTheme.typography.bodySmall.copy(
-                        fontWeight = if (activeStyle == TtsHighlightStyle.EXPRESSIVE_TYPE) {
-                            FontWeight.Bold
-                        } else {
-                            FontWeight.SemiBold
-                        },
-                        lineHeight = 17.sp,
-                    ),
-                    color = activeInk,
-                    maxLines = 2,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(
-                            start = activeStartPad,
-                            end = 6.dp,
-                            top = 3.dp,
-                            bottom = 3.dp,
-                        ),
+                val textStyle = MaterialTheme.typography.bodySmall.copy(
+                    fontWeight = if (activeStyle == TtsHighlightStyle.EXPRESSIVE_TYPE) {
+                        FontWeight.Bold
+                    } else {
+                        FontWeight.SemiBold
+                    },
+                    lineHeight = 17.sp,
                 )
+                if (!liveWordHighlightEnabled) {
+                    Text(
+                        text = "Every spoken word glides cleanly with the page.",
+                        style = textStyle,
+                        color = activeInk,
+                        maxLines = 2,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(
+                                start = activeStartPad,
+                                end = 6.dp,
+                                top = 3.dp,
+                                bottom = 3.dp,
+                            ),
+                    )
+                } else {
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        verticalArrangement = Arrangement.spacedBy(2.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(
+                                start = activeStartPad,
+                                end = 6.dp,
+                                top = 3.dp,
+                                bottom = 3.dp,
+                            ),
+                    ) {
+                        val wordCount = previewWords.size.coerceAtLeast(1)
+                        previewWords.forEachIndexed { idx, word ->
+                            val wStart = idx.toFloat() / wordCount
+                            val wEnd = (idx + 1).toFloat() / wordCount
+                            val wordFill = ((loopProgress - wStart) / (wEnd - wStart)).coerceIn(0f, 1f)
+                            val isCurrent = loopProgress >= wStart && loopProgress < wEnd
+                            val liftTarget = if (isCurrent) {
+                                sin(wordFill * Math.PI).toFloat().coerceIn(0f, 1f)
+                            } else {
+                                0f
+                            }
+                            val animatedLift by animateFloatAsState(
+                                targetValue = liftTarget,
+                                animationSpec = spring(
+                                    dampingRatio = Spring.DampingRatioNoBouncy,
+                                    stiffness = 460f,
+                                ),
+                                label = "miniPreviewWordLift",
+                            )
+                            Box(
+                                modifier = Modifier.graphicsLayer {
+                                    translationY = -danceLiftPx * animatedLift
+                                    val s = 1f + 0.04f * animatedLift
+                                    scaleX = s
+                                    scaleY = s
+                                },
+                            ) {
+                                Text(
+                                    text = word,
+                                    style = textStyle,
+                                    color = baseInk.copy(alpha = 0.38f),
+                                    maxLines = 1,
+                                    softWrap = false,
+                                )
+                                if (wordFill > 0.005f) {
+                                    Text(
+                                        text = word,
+                                        style = textStyle,
+                                        color = activeInk,
+                                        maxLines = 1,
+                                        softWrap = false,
+                                        modifier = Modifier.drawWithContent {
+                                            clipRect(right = size.width * wordFill) {
+                                                this@drawWithContent.drawContent()
+                                            }
+                                        },
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
             }
         }
     }

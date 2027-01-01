@@ -3,9 +3,14 @@ package com.wxn.reader.presentation.settings.components
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
+import android.os.SystemClock
 import android.widget.Toast
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -89,11 +94,19 @@ import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.drawscope.clipRect
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.lerp
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
@@ -101,6 +114,7 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.wxn.base.bean.MiniBarThumbnailShape
@@ -129,6 +143,7 @@ import com.wxn.reader.util.tts.TtsVoiceCatalog
 import com.wxn.reader.util.tts.TtsVoicePreviewPlayer
 import com.wxn.reader.util.tts.offline.OfflineTtsMode
 import java.util.Locale
+import kotlin.math.sin
 
 /**
  * Shared sub-page container providing an M3 Expressive borderless header,
@@ -1480,175 +1495,239 @@ fun AudioEnginesVoicesScreen(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun AudioPlayerHighlightsScreen(
     viewModel: AudioPlayerSettingsViewModel = hiltViewModel(),
 ) {
+    val navController = LocalNavController.current
     val ttsPrefs by viewModel.ttsPreferences.collectAsStateWithLifecycle()
     val regionalGeminiVoices by viewModel.regionalGeminiVoices.collectAsStateWithLifecycle()
     val playingPreviewId by viewModel.playingPreviewVoiceId.collectAsStateWithLifecycle()
     val loadingPreviewId by viewModel.loadingPreviewVoiceId.collectAsStateWithLifecycle()
     val availablePreviewKeys by viewModel.availablePreviewKeys.collectAsStateWithLifecycle()
+    val listState = rememberLazyListState()
+    val density = LocalDensity.current
+    val collapseThresholdPx = with(density) { 48.dp.roundToPx() }
+    val expandThresholdPx = with(density) { 12.dp.roundToPx() }
+    var isPreviewCollapsed by remember { mutableStateOf(false) }
 
-    AudioSubPageContainer(
+    val scrollDepthPx by remember(collapseThresholdPx) {
+        derivedStateOf {
+            if (listState.firstVisibleItemIndex > 0) collapseThresholdPx + 1
+            else listState.firstVisibleItemScrollOffset
+        }
+    }
+    LaunchedEffect(scrollDepthPx, collapseThresholdPx, expandThresholdPx) {
+        when {
+            !isPreviewCollapsed && scrollDepthPx > collapseThresholdPx -> isPreviewCollapsed = true
+            isPreviewCollapsed && scrollDepthPx < expandThresholdPx -> isPreviewCollapsed = false
+        }
+    }
+    val isScrolled by remember {
+        derivedStateOf {
+            listState.firstVisibleItemIndex > 0 || listState.firstVisibleItemScrollOffset > 8
+        }
+    }
+    val navBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
+
+    ExpressiveSubPageScaffold(
         title = stringResource(R.string.audio_player_highlights_title),
-        ttsPrefs = ttsPrefs,
-    ) { prefs ->
-        // Top Live Player & Highlight Preview Stage
-        item {
-            AudioPlayerHighlightsLivePreviewStage(
-                playerButtonStyle = prefs.playerButtonStyle,
-                highlightStyle = prefs.highlightStyle,
-            )
-        }
+        onBack = { navController.navigateUp() },
+        isScrolled = isScrolled,
+    ) { topContentPadding ->
+        val prefs = ttsPrefs ?: return@ExpressiveSubPageScaffold
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(top = topContentPadding + 4.dp),
+        ) {
+            // Pinned Collapsing Sticky Live Preview Header (hysteresis-guarded, zero bounce oscillation)
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 6.dp),
+            ) {
+                CollapsingStickyHighlightsPreviewHeader(
+                    playerButtonStyle = prefs.playerButtonStyle,
+                    highlightStyle = prefs.highlightStyle,
+                    liveWordHighlightEnabled = prefs.liveWordHighlightEnabled,
+                    isCollapsed = isPreviewCollapsed,
+                )
+            }
 
-        // Player Layout (M3 1.5.0 Connected ButtonGroup)
-        item {
-            AudioSettingsCard(title = stringResource(R.string.tts_player_layout_label)) {
-                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                    ConnectedOptionButtonGroup(
-                        options = listOf(
-                            PlayerButtonStyle.CLASSIC_CENTERED,
-                            PlayerButtonStyle.EXPRESSIVE_ASYMMETRIC,
-                        ),
-                        selectedOption = prefs.playerButtonStyle,
-                        labelProvider = { style ->
-                            if (style == PlayerButtonStyle.CLASSIC_CENTERED) {
-                                stringResource(R.string.tts_player_layout_classic)
-                            } else {
-                                stringResource(R.string.tts_player_layout_asymmetric)
-                            }
-                        },
-                        onSelect = { viewModel.updatePlayerButtonStyle(it) },
-                    )
-                    Text(
-                        text = if (prefs.playerButtonStyle == PlayerButtonStyle.CLASSIC_CENTERED) {
-                            stringResource(R.string.player_layout_classic_desc)
-                        } else {
-                            stringResource(R.string.player_layout_asymmetric_desc)
-                        },
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+            LazyColumn(
+                state = listState,
+                contentPadding = PaddingValues(
+                    start = 16.dp,
+                    top = 8.dp,
+                    end = 16.dp,
+                    bottom = navBottom + 32.dp,
+                ),
+                verticalArrangement = Arrangement.spacedBy(16.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .weight(1f),
+            ) {
+                // Live Word-Fill & Dance M3 Expressive toggle
+                item {
+                    AudioSegmentedSwitchRow(
+                        title = "Live Word-Fill & Dance",
+                        subtitle = "Word-by-word ink sweep & gentle outer-player lift across all 4 highlight styles",
+                        checked = prefs.liveWordHighlightEnabled,
+                        onCheckedChange = { viewModel.updateLiveWordHighlightEnabled(it) },
+                        shape = RoundedCornerShape(24.dp),
+                        icon = Icons.Rounded.AutoAwesome,
                     )
                 }
-            }
-        }
 
-        // In-Reader Collapse Behavior (3-Stage vs Direct Circle)
-        item {
-            val context = LocalContext.current
-            val uiPrefs = remember(context) {
-                context.applicationContext.getSharedPreferences("tts_player_ui_prefs", Context.MODE_PRIVATE)
-            }
-            var directCollapseToCircle by remember {
-                mutableStateOf(uiPrefs.getBoolean("direct_collapse_to_circle", false))
-            }
-            AudioSettingsCard(title = "Collapse Behavior") {
-                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                    ConnectedOptionButtonGroup(
-                        options = listOf(false, true),
-                        selectedOption = directCollapseToCircle,
-                        labelProvider = { direct ->
-                            if (direct) "Direct Circle" else "3-Stage"
-                        },
-                        onSelect = { direct ->
-                            directCollapseToCircle = direct
-                            uiPrefs.edit().putBoolean("direct_collapse_to_circle", direct).apply()
-                        },
-                    )
-                    Text(
-                        text = if (directCollapseToCircle) {
-                            "Skips the mini-pill and collapses directly between the Full player and the floating Corner Circle."
-                        } else {
-                            "Collapses Full player -> Shortcut Mini-Pill -> floating Corner Circle."
-                        },
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
+                // Player Layout (M3 1.5.0 Connected ButtonGroup)
+                item {
+                    AudioSettingsCard(title = stringResource(R.string.tts_player_layout_label)) {
+                        Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                            ConnectedOptionButtonGroup(
+                                options = listOf(
+                                    PlayerButtonStyle.CLASSIC_CENTERED,
+                                    PlayerButtonStyle.EXPRESSIVE_ASYMMETRIC,
+                                ),
+                                selectedOption = prefs.playerButtonStyle,
+                                labelProvider = { style ->
+                                    if (style == PlayerButtonStyle.CLASSIC_CENTERED) {
+                                        stringResource(R.string.tts_player_layout_classic)
+                                    } else {
+                                        stringResource(R.string.tts_player_layout_asymmetric)
+                                    }
+                                },
+                                onSelect = { viewModel.updatePlayerButtonStyle(it) },
+                            )
+                            Text(
+                                text = if (prefs.playerButtonStyle == PlayerButtonStyle.CLASSIC_CENTERED) {
+                                    stringResource(R.string.player_layout_classic_desc)
+                                } else {
+                                    stringResource(R.string.player_layout_asymmetric_desc)
+                                },
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                    }
                 }
-            }
-        }
 
-        // Highlight Style — clean 2x2 Bento grid (zero orphan rows)
-        item {
-            val highlightOptions = listOf(
-                TtsHighlightStyle.EXPRESSIVE_TYPE to R.string.tts_highlight_expressive_type,
-                TtsHighlightStyle.FOCUS_DIMMING to R.string.tts_highlight_focus_dimming,
-                TtsHighlightStyle.SOFT_TONAL_PILL to R.string.tts_highlight_soft_pill,
-                TtsHighlightStyle.LEFT_ACCENT_BAR to R.string.tts_highlight_left_bar,
-            )
-            val rows = remember { highlightOptions.chunked(2) }
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                AudioSectionHeader(title = stringResource(R.string.tts_highlight_style_label))
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    rows.forEach { rowItems ->
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        ) {
-                            rowItems.forEach { (style, labelRes) ->
-                                val selected = prefs.highlightStyle == style
-                                val bg = if (selected) {
-                                    MaterialTheme.colorScheme.primaryContainer
+                // In-Reader Collapse Behavior (3-Stage vs Direct Circle)
+                item {
+                    val context = LocalContext.current
+                    val uiPrefs = remember(context) {
+                        context.applicationContext.getSharedPreferences("tts_player_ui_prefs", Context.MODE_PRIVATE)
+                    }
+                    var directCollapseToCircle by remember {
+                        mutableStateOf(uiPrefs.getBoolean("direct_collapse_to_circle", false))
+                    }
+                    AudioSettingsCard(title = "Collapse Behavior") {
+                        Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                            ConnectedOptionButtonGroup(
+                                options = listOf(false, true),
+                                selectedOption = directCollapseToCircle,
+                                labelProvider = { direct ->
+                                    if (direct) "Direct Circle" else "3-Stage"
+                                },
+                                onSelect = { direct ->
+                                    directCollapseToCircle = direct
+                                    uiPrefs.edit().putBoolean("direct_collapse_to_circle", direct).apply()
+                                },
+                            )
+                            Text(
+                                text = if (directCollapseToCircle) {
+                                    "Skips the mini-pill and collapses directly between the Full player and the floating Corner Circle."
                                 } else {
-                                    audioCardSurfaceColor()
-                                }
-                                val fg = if (selected) {
-                                    MaterialTheme.colorScheme.onPrimaryContainer
-                                } else {
-                                    MaterialTheme.colorScheme.onSurface
-                                }
-                                Surface(
-                                    onClick = { viewModel.updateHighlightStyle(style) },
-                                    shape = RoundedCornerShape(18.dp),
-                                    color = bg,
-                                    contentColor = fg,
-                                    shadowElevation = 0.dp,
-                                    modifier = Modifier.weight(1f),
+                                    "Collapses Full player -> Shortcut Mini-Pill -> floating Corner Circle."
+                                },
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                    }
+                }
+
+                // Highlight Style — clean 2x2 Bento grid (zero orphan rows)
+                item {
+                    val highlightOptions = listOf(
+                        TtsHighlightStyle.EXPRESSIVE_TYPE to R.string.tts_highlight_expressive_type,
+                        TtsHighlightStyle.FOCUS_DIMMING to R.string.tts_highlight_focus_dimming,
+                        TtsHighlightStyle.SOFT_TONAL_PILL to R.string.tts_highlight_soft_pill,
+                        TtsHighlightStyle.LEFT_ACCENT_BAR to R.string.tts_highlight_left_bar,
+                    )
+                    val rows = remember { highlightOptions.chunked(2) }
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        AudioSectionHeader(title = stringResource(R.string.tts_highlight_style_label))
+                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            rows.forEach { rowItems ->
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
                                 ) {
-                                    Row(
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .heightIn(min = 52.dp)
-                                            .padding(horizontal = 14.dp, vertical = 12.dp),
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                    ) {
-                                        Box(
-                                            modifier = Modifier
-                                                .size(22.dp)
-                                                .clip(CircleShape)
-                                                .background(
-                                                    if (selected) MaterialTheme.colorScheme.primary
-                                                    else MaterialTheme.colorScheme.surfaceContainerHighest,
-                                                ),
-                                            contentAlignment = Alignment.Center,
+                                    rowItems.forEach { (style, labelRes) ->
+                                        val selected = prefs.highlightStyle == style
+                                        val bg = if (selected) {
+                                            MaterialTheme.colorScheme.primaryContainer
+                                        } else {
+                                            audioCardSurfaceColor()
+                                        }
+                                        val fg = if (selected) {
+                                            MaterialTheme.colorScheme.onPrimaryContainer
+                                        } else {
+                                            MaterialTheme.colorScheme.onSurface
+                                        }
+                                        Surface(
+                                            onClick = { viewModel.updateHighlightStyle(style) },
+                                            shape = RoundedCornerShape(18.dp),
+                                            color = bg,
+                                            contentColor = fg,
+                                            shadowElevation = 0.dp,
+                                            modifier = Modifier.weight(1f),
                                         ) {
-                                            if (selected) {
-                                                Icon(
-                                                    imageVector = Icons.Default.Check,
-                                                    contentDescription = null,
-                                                    tint = MaterialTheme.colorScheme.onPrimary,
-                                                    modifier = Modifier.size(14.dp),
+                                            Row(
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .heightIn(min = 52.dp)
+                                                    .padding(horizontal = 14.dp, vertical = 12.dp),
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                            ) {
+                                                Box(
+                                                    modifier = Modifier
+                                                        .size(22.dp)
+                                                        .clip(CircleShape)
+                                                        .background(
+                                                            if (selected) MaterialTheme.colorScheme.primary
+                                                            else MaterialTheme.colorScheme.surfaceContainerHighest,
+                                                        ),
+                                                    contentAlignment = Alignment.Center,
+                                                ) {
+                                                    if (selected) {
+                                                        Icon(
+                                                            imageVector = Icons.Default.Check,
+                                                            contentDescription = null,
+                                                            tint = MaterialTheme.colorScheme.onPrimary,
+                                                            modifier = Modifier.size(14.dp),
+                                                        )
+                                                    }
+                                                }
+                                                Text(
+                                                    text = stringResource(labelRes),
+                                                    style = MaterialTheme.typography.titleSmall,
+                                                    fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                                                    maxLines = 1,
+                                                    softWrap = false,
+                                                    overflow = TextOverflow.Ellipsis,
                                                 )
                                             }
                                         }
-                                        Text(
-                                            text = stringResource(labelRes),
-                                            style = MaterialTheme.typography.titleSmall,
-                                            fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
-                                            maxLines = 1,
-                                            softWrap = false,
-                                            overflow = TextOverflow.Ellipsis,
-                                        )
                                     }
                                 }
                             }
                         }
                     }
                 }
-            }
-        }
 
         // Dual-Voice Hindi Dialogue — unclipped 2-line segmented cards with 40dp circular preview button
         if (prefs.ttsEngineType != TTSEngineType.GEMINI) {
@@ -1823,6 +1902,365 @@ fun AudioPlayerHighlightsScreen(
                                     activeTrackColor = MaterialTheme.colorScheme.primary,
                                 ),
                                 modifier = Modifier.fillMaxWidth(),
+                            )
+                        }
+                    }
+                    }
+                }
+            }
+        }
+    }
+}
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun CollapsingStickyHighlightsPreviewHeader(
+    playerButtonStyle: PlayerButtonStyle,
+    highlightStyle: TtsHighlightStyle,
+    liveWordHighlightEnabled: Boolean,
+    isCollapsed: Boolean,
+) {
+    val isLight = MaterialTheme.colorScheme.surface.luminance() > 0.5f
+    val topColor = if (isLight) {
+        lerp(MaterialTheme.colorScheme.primaryContainer, MaterialTheme.colorScheme.surfaceContainerLow, 0.38f)
+    } else {
+        lerp(MaterialTheme.colorScheme.primaryContainer, MaterialTheme.colorScheme.surfaceContainer, 0.50f)
+    }
+    val bottomColor = if (isLight) {
+        lerp(MaterialTheme.colorScheme.secondaryContainer, MaterialTheme.colorScheme.surfaceContainer, 0.54f)
+    } else {
+        lerp(MaterialTheme.colorScheme.surfaceContainerLow, MaterialTheme.colorScheme.secondaryContainer, 0.16f)
+    }
+    val proseBg = MaterialTheme.colorScheme.surface.copy(alpha = if (isLight) 0.78f else 0.65f)
+    val layoutLabel = if (playerButtonStyle == PlayerButtonStyle.CLASSIC_CENTERED) {
+        stringResource(R.string.tts_player_layout_classic)
+    } else {
+        stringResource(R.string.tts_player_layout_asymmetric)
+    }
+    val highlightLabel = when (highlightStyle) {
+        TtsHighlightStyle.EXPRESSIVE_TYPE -> stringResource(R.string.tts_highlight_expressive_type)
+        TtsHighlightStyle.FOCUS_DIMMING -> stringResource(R.string.tts_highlight_focus_dimming)
+        TtsHighlightStyle.SOFT_TONAL_PILL -> stringResource(R.string.tts_highlight_soft_pill)
+        TtsHighlightStyle.LEFT_ACCENT_BAR -> stringResource(R.string.tts_highlight_left_bar)
+    }
+
+    val sampleWords = remember {
+        listOf("Morning", "light", "drifted", "softly", "across", "the", "quiet", "courtyard.")
+    }
+    var loopProgress by remember { mutableFloatStateOf(0f) }
+    LaunchedEffect(liveWordHighlightEnabled) {
+        if (!liveWordHighlightEnabled) {
+            loopProgress = 0.58f
+            return@LaunchedEffect
+        }
+        val cycleMs = 3400L
+        val startMs = SystemClock.elapsedRealtime()
+        while (true) {
+            withFrameNanos {
+                val elapsed = (SystemClock.elapsedRealtime() - startMs) % cycleMs
+                loopProgress = (elapsed.toFloat() / (cycleMs * 0.84f)).coerceIn(0f, 1f)
+            }
+        }
+    }
+
+    val containerHeight by animateDpAsState(
+        targetValue = if (isCollapsed) 78.dp else 156.dp,
+        animationSpec = tween(durationMillis = 220),
+        label = "stickyPreviewHeight",
+    )
+    val cornerRadius by animateDpAsState(
+        targetValue = if (isCollapsed) 20.dp else 26.dp,
+        animationSpec = tween(durationMillis = 220),
+        label = "stickyPreviewCorner",
+    )
+    val contentPadH by animateDpAsState(
+        targetValue = if (isCollapsed) 12.dp else 14.dp,
+        animationSpec = tween(durationMillis = 220),
+        label = "stickyPreviewPadH",
+    )
+    val contentPadV by animateDpAsState(
+        targetValue = if (isCollapsed) 8.dp else 12.dp,
+        animationSpec = tween(durationMillis = 220),
+        label = "stickyPreviewPadV",
+    )
+    val density = LocalDensity.current
+    val danceLiftPx = with(density) { 2.0.dp.toPx() }
+
+    val baseInk = MaterialTheme.colorScheme.onSurface
+    val activeInkColor = when (highlightStyle) {
+        TtsHighlightStyle.EXPRESSIVE_TYPE -> MaterialTheme.colorScheme.primary
+        TtsHighlightStyle.SOFT_TONAL_PILL -> MaterialTheme.colorScheme.onPrimaryContainer
+        TtsHighlightStyle.FOCUS_DIMMING,
+        TtsHighlightStyle.LEFT_ACCENT_BAR -> baseInk
+    }
+    val unreadAlpha = when (highlightStyle) {
+        TtsHighlightStyle.FOCUS_DIMMING -> 0.34f
+        TtsHighlightStyle.EXPRESSIVE_TYPE -> 0.42f
+        TtsHighlightStyle.SOFT_TONAL_PILL -> 0.46f
+        TtsHighlightStyle.LEFT_ACCENT_BAR -> 0.46f
+    }
+    val proseInnerBg = when (highlightStyle) {
+        TtsHighlightStyle.SOFT_TONAL_PILL -> MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.72f)
+        TtsHighlightStyle.LEFT_ACCENT_BAR -> MaterialTheme.colorScheme.primary.copy(alpha = 0.08f)
+        else -> Color.Transparent
+    }
+
+    Surface(
+        shape = RoundedCornerShape(cornerRadius),
+        color = Color.Transparent,
+        shadowElevation = if (isCollapsed) 2.dp else 0.dp,
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(containerHeight),
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(Brush.verticalGradient(listOf(topColor, bottomColor)))
+                .padding(horizontal = contentPadH, vertical = contentPadV),
+            verticalArrangement = Arrangement.SpaceBetween,
+        ) {
+            if (!isCollapsed) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Surface(
+                            shape = CircleShape,
+                            color = MaterialTheme.colorScheme.surface.copy(alpha = 0.72f),
+                            shadowElevation = 0.dp,
+                        ) {
+                            Text(
+                                text = "LIVE PREVIEW",
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.Bold,
+                                color = MaterialTheme.colorScheme.onSurface,
+                                maxLines = 1,
+                                softWrap = false,
+                                modifier = Modifier.padding(horizontal = 9.dp, vertical = 3.dp),
+                            )
+                        }
+                        Surface(
+                            shape = CircleShape,
+                            color = if (liveWordHighlightEnabled) {
+                                MaterialTheme.colorScheme.primary.copy(alpha = 0.16f)
+                            } else {
+                                MaterialTheme.colorScheme.surfaceContainerHighest.copy(alpha = 0.75f)
+                            },
+                            shadowElevation = 0.dp,
+                        ) {
+                            Text(
+                                text = if (liveWordHighlightEnabled) "Word-Fill" else "Classic",
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.SemiBold,
+                                color = if (liveWordHighlightEnabled) {
+                                    MaterialTheme.colorScheme.primary
+                                } else {
+                                    MaterialTheme.colorScheme.onSurfaceVariant
+                                },
+                                maxLines = 1,
+                                softWrap = false,
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+                            )
+                        }
+                    }
+                    Text(
+                        text = highlightLabel,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        softWrap = false,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
+
+            // Live 1-2 line animated prose strip (both expanded and collapsed)
+            Surface(
+                shape = RoundedCornerShape(if (isCollapsed) 14.dp else 16.dp),
+                color = proseBg,
+                shadowElevation = 0.dp,
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(
+                            horizontal = if (isCollapsed) 10.dp else 12.dp,
+                            vertical = if (isCollapsed) 8.dp else 10.dp,
+                        ),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    if (highlightStyle == TtsHighlightStyle.LEFT_ACCENT_BAR) {
+                        Box(
+                            modifier = Modifier
+                                .width(3.5.dp)
+                                .height(if (isCollapsed) 28.dp else 36.dp)
+                                .clip(CircleShape)
+                                .background(MaterialTheme.colorScheme.primary),
+                        )
+                    }
+                    Box(
+                        modifier = Modifier
+                            .weight(1f)
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(proseInnerBg)
+                            .padding(horizontal = 6.dp, vertical = 3.dp),
+                    ) {
+                        if (!liveWordHighlightEnabled) {
+                            Text(
+                                text = sampleWords.joinToString(" "),
+                                style = MaterialTheme.typography.bodyMedium.copy(
+                                    fontSize = if (isCollapsed) 13.sp else 14.5.sp,
+                                    lineHeight = if (isCollapsed) 17.sp else 20.sp,
+                                    fontWeight = if (highlightStyle == TtsHighlightStyle.EXPRESSIVE_TYPE) {
+                                        FontWeight.Bold
+                                    } else {
+                                        FontWeight.SemiBold
+                                    },
+                                ),
+                                color = activeInkColor,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        } else {
+                            FlowRow(
+                                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                verticalArrangement = Arrangement.spacedBy(2.dp),
+                                modifier = Modifier.fillMaxWidth(),
+                            ) {
+                                val wordCount = sampleWords.size.coerceAtLeast(1)
+                                sampleWords.forEachIndexed { idx, word ->
+                                    val wStart = idx.toFloat() / wordCount
+                                    val wEnd = (idx + 1).toFloat() / wordCount
+                                    val wordFill = ((loopProgress - wStart) / (wEnd - wStart)).coerceIn(0f, 1f)
+                                    val isCurrent = loopProgress >= wStart && loopProgress < wEnd
+                                    val liftTarget = if (isCurrent) {
+                                        sin(wordFill * Math.PI).toFloat().coerceIn(0f, 1f)
+                                    } else {
+                                        0f
+                                    }
+                                    val animatedLift by animateFloatAsState(
+                                        targetValue = liftTarget,
+                                        animationSpec = spring(
+                                            dampingRatio = Spring.DampingRatioNoBouncy,
+                                            stiffness = 460f,
+                                        ),
+                                        label = "stickyPreviewWordLift",
+                                    )
+                                    val wStyle = MaterialTheme.typography.bodyMedium.copy(
+                                        fontSize = if (isCollapsed) 13.sp else 14.5.sp,
+                                        lineHeight = if (isCollapsed) 17.sp else 20.sp,
+                                        fontWeight = if (highlightStyle == TtsHighlightStyle.EXPRESSIVE_TYPE) {
+                                            FontWeight.Bold
+                                        } else {
+                                            FontWeight.SemiBold
+                                        },
+                                    )
+                                    Box(
+                                        modifier = Modifier.graphicsLayer {
+                                            translationY = -danceLiftPx * animatedLift
+                                            val s = 1f + 0.04f * animatedLift
+                                            scaleX = s
+                                            scaleY = s
+                                        },
+                                    ) {
+                                        Text(
+                                            text = word,
+                                            style = wStyle,
+                                            color = baseInk.copy(alpha = unreadAlpha),
+                                            maxLines = 1,
+                                            softWrap = false,
+                                        )
+                                        if (wordFill > 0.005f) {
+                                            Text(
+                                                text = word,
+                                                style = wStyle,
+                                                color = activeInkColor,
+                                                maxLines = 1,
+                                                softWrap = false,
+                                                modifier = Modifier.drawWithContent {
+                                                    clipRect(right = size.width * wordFill) {
+                                                        this@drawWithContent.drawContent()
+                                                    }
+                                                },
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            if (!isCollapsed) {
+                // Compact layout badge row reflecting Classic vs Asymmetric player controls
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        text = layoutLabel,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                    )
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(
+                            if (playerButtonStyle == PlayerButtonStyle.CLASSIC_CENTERED) 10.dp else 6.dp,
+                        ),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(22.dp)
+                                .clip(CircleShape)
+                                .background(MaterialTheme.colorScheme.surfaceContainerHighest),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.SkipPrevious,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.size(13.dp),
+                            )
+                        }
+                        Box(
+                            modifier = Modifier
+                                .height(26.dp)
+                                .width(if (playerButtonStyle == PlayerButtonStyle.EXPRESSIVE_ASYMMETRIC) 42.dp else 26.dp)
+                                .clip(CircleShape)
+                                .background(MaterialTheme.colorScheme.primary),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.PlayArrow,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.onPrimary,
+                                modifier = Modifier.size(15.dp),
+                            )
+                        }
+                        Box(
+                            modifier = Modifier
+                                .size(22.dp)
+                                .clip(CircleShape)
+                                .background(MaterialTheme.colorScheme.surfaceContainerHighest),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.SkipNext,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.size(13.dp),
                             )
                         }
                     }

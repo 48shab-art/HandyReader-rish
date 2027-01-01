@@ -210,6 +210,10 @@ class AudioPlayerSettingsViewModel @Inject constructor(
         updatePrefs { it.copy(highlightStyle = style) }
     }
 
+    fun updateLiveWordHighlightEnabled(enabled: Boolean) {
+        updatePrefs { it.copy(liveWordHighlightEnabled = enabled) }
+    }
+
     fun updateMiniBarThumbnailShape(shape: MiniBarThumbnailShape) {
         updatePrefs { it.copy(miniBarThumbnailShape = shape) }
     }
