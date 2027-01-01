@@ -211,7 +211,7 @@ fun PdfReaderScreen(
     val isReadingTextMode by viewModel.isReadingTextMode.collectAsStateWithLifecycle()
     val readingFontSizeSp by viewModel.readingTextFontSizeSp.collectAsStateWithLifecycle()
     val readingLineHeightMult by viewModel.readingTextLineHeightMult.collectAsStateWithLifecycle()
-    val readingHeadingScale by viewModel.readingTextHeadingScale.collectAsStateWithLifecycle()
+    val readingHeadingScale by viewModel.readingHeadingScale.collectAsStateWithLifecycle()
     val isTtsPlayerMinimized by viewModel.isTtsPlayerMinimized.collectAsStateWithLifecycle()
     val autoMinimizeFixedPages by viewModel.autoMinimizeFixedPages.collectAsStateWithLifecycle()
     val isBookmarked by viewModel.isBookmarked.collectAsStateWithLifecycle()

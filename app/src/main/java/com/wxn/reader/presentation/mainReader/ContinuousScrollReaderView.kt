@@ -1021,12 +1021,20 @@ fun ContinuousScrollContent(
                         targetScrollChapter.totalWordCount > 0L &&
                         targetScrollChapter.wordCount <= targetScrollChapter.totalWordCount
                     ) {
-                        val pageObj = targetScrollChapter.pages.getOrNull(newPageIndex)
-                        if (pageObj != null) {
-                            ((targetScrollChapter.chapterStartWordCount + pageObj.endWordCount).toDouble() /
-                                targetScrollChapter.totalWordCount.toDouble()).coerceIn(0.0, 1.0)
+                        val chapterStart = targetScrollChapter.chapterProgress.toDouble()
+                            .takeIf { it in 0.0..1.0 && (newChapterIndex == 0 || it > 0.0) }
+                        if (chapterStart != null) {
+                            val pageCount = targetScrollChapter.pages.size.coerceAtLeast(1)
+                            val chapterShare = (targetScrollChapter.wordCount.toDouble() /
+                                targetScrollChapter.totalWordCount.toDouble()).coerceIn(0.0, 1.0 - chapterStart)
+                            val inChapterFrac = if (pageCount > 1) {
+                                (newPageIndex.toDouble() / (pageCount - 1).toDouble()).coerceIn(0.0, 1.0)
+                            } else {
+                                0.0
+                            }
+                            (chapterStart + chapterShare * inChapterFrac).coerceIn(0.0, 1.0)
                         } else {
-                            targetScrollChapter.chapterProgress.toDouble().takeIf { it in 0.0..1.0 } ?: -1.0
+                            -1.0
                         }
                     } else {
                         -1.0
