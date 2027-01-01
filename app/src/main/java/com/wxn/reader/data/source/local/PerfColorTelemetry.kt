@@ -5,14 +5,17 @@ import android.app.ActivityManager
 import android.app.Application
 import android.content.ClipData
 import android.content.ClipboardManager
+import android.content.ContentValues
 import android.content.Context
 import android.content.Intent
 import android.os.Build
 import android.os.Bundle
 import android.os.Debug
+import android.os.Environment
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
+import android.provider.MediaStore
 import android.view.FrameMetrics
 import android.view.Window
 import android.widget.Toast
@@ -32,6 +35,9 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 
 object PerfColorTelemetry {
@@ -310,6 +316,10 @@ object PerfColorTelemetry {
     private var activeFirstPaintLogged: Boolean = false
     private var lastManualJumpMs: Long = 0L
     private var activeOpenFinished: Boolean = true
+    @Volatile
+    private var paintStateBookId: Long = -1L
+    private val _activeBookFirstPainted = MutableStateFlow(false)
+    val activeBookFirstPainted: StateFlow<Boolean> = _activeBookFirstPainted.asStateFlow()
 
     // Live color palette snapshot
     private var paletteMeta: String = "Not captured yet"
@@ -560,6 +570,8 @@ object PerfColorTelemetry {
     }
 
     fun beginBookOpen(bookId: Long, title: String, fileType: String, source: String) {
+        paintStateBookId = bookId
+        _activeBookFirstPainted.value = false
         if (!BuildConfig.ENABLE_UI_LAB) return
         val now = SystemClock.elapsedRealtime()
         synchronized(lock) {
@@ -581,6 +593,10 @@ object PerfColorTelemetry {
     }
 
     fun markReaderInit(bookId: Long) {
+        if (paintStateBookId != bookId) {
+            paintStateBookId = bookId
+            _activeBookFirstPainted.value = false
+        }
         if (!BuildConfig.ENABLE_UI_LAB) return
         val now = SystemClock.elapsedRealtime()
         synchronized(lock) {
@@ -651,8 +667,13 @@ object PerfColorTelemetry {
         chapterName: String,
         chaptersCount: Int,
     ): Long {
-        if (!BuildConfig.ENABLE_UI_LAB || bookId <= 0L) return 0L
+        if (bookId <= 0L) return 0L
         if (isReaderLoadingOverlayActive) return 0L
+        if (paintStateBookId <= 0L || paintStateBookId == bookId) {
+            paintStateBookId = bookId
+            _activeBookFirstPainted.value = true
+        }
+        if (!BuildConfig.ENABLE_UI_LAB) return 0L
         val now = SystemClock.elapsedRealtime()
         val totalVisibleMs: Long = synchronized(lock) {
             if (!activeOpenFinished && activeBookId > 0L && activeBookId != bookId) {
@@ -742,6 +763,8 @@ object PerfColorTelemetry {
     }
 
     fun markReaderClosed(wasStillLoading: Boolean) {
+        paintStateBookId = -1L
+        _activeBookFirstPainted.value = false
         if (!BuildConfig.ENABLE_UI_LAB) return
         val now = SystemClock.elapsedRealtime()
         synchronized(lock) {
@@ -1252,14 +1275,7 @@ object PerfColorTelemetry {
         }
     }
 
-    /**
-     * Builds a timestamped .txt report inside FileProvider's exposed cache/shared_cards/ directory,
-     * with Current Session at the top followed by rolling Previous Sessions History.
-     * Safe to invoke from Dispatchers.IO.
-     */
-    fun exportSpeedLogFile(context: Context): File {
-        val appCtx = context.applicationContext
-        captureContext(appCtx)
+    private fun buildExportSpeedLogContent(appCtx: Context): Pair<String, String> {
         val curId = currentSessionId
         val curStarted = currentSessionStartedAt
         val currentReport = buildReport(appCtx).trimEnd()
@@ -1271,17 +1287,8 @@ object PerfColorTelemetry {
                 .asReversed()
         }
 
-        val shareDir = File(appCtx.cacheDir, SHARE_CACHE_DIR).apply { mkdirs() }
-        val cutoffMs = System.currentTimeMillis() - 24L * 60L * 60L * 1000L
-        shareDir.listFiles { file ->
-            file.isFile &&
-                file.name.startsWith("HandyReader_SpeedLog_") &&
-                file.name.endsWith(".txt") &&
-                file.lastModified() < cutoffMs
-        }?.forEach { stale -> runCatching { stale.delete() } }
-
         val timestamp = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date())
-        val outFile = File(shareDir, "HandyReader_SpeedLog_${timestamp}.txt")
+        val fileName = "HandyReader_SpeedLog_${timestamp}.txt"
         val fullText = buildString {
             appendLine("========================================================================")
             appendLine("CURRENT SESSION (id=$curId | started=$curStarted)")
@@ -1301,8 +1308,89 @@ object PerfColorTelemetry {
                 }
             }
         }
+        return fileName to fullText
+    }
+
+    /**
+     * Builds a timestamped .txt report inside FileProvider's exposed cache/shared_cards/ directory,
+     * with Current Session at the top followed by rolling Previous Sessions History.
+     * Safe to invoke from Dispatchers.IO.
+     */
+    fun exportSpeedLogFile(context: Context): File {
+        val appCtx = context.applicationContext
+        captureContext(appCtx)
+        val (fileName, fullText) = buildExportSpeedLogContent(appCtx)
+
+        val shareDir = File(appCtx.cacheDir, SHARE_CACHE_DIR).apply { mkdirs() }
+        val cutoffMs = System.currentTimeMillis() - 24L * 60L * 60L * 1000L
+        shareDir.listFiles { file ->
+            file.isFile &&
+                file.name.startsWith("HandyReader_SpeedLog_") &&
+                file.name.endsWith(".txt") &&
+                file.lastModified() < cutoffMs
+        }?.forEach { stale -> runCatching { stale.delete() } }
+
+        val outFile = File(shareDir, fileName)
         outFile.writeText(fullText, Charsets.UTF_8)
         return outFile
+    }
+
+    /**
+     * Saves a timestamped Speed & Color Log `.txt` directly into the public Downloads directory
+     * (using [MediaStore.Downloads] on Android 10+ with zero extra permissions, or a safe fallback
+     * on older APIs). Safe to invoke from Dispatchers.IO.
+     *
+     * @return the saved filename (`HandyReader_SpeedLog_yyyyMMdd_HHmmss.txt`) or null on failure.
+     */
+    fun saveSpeedLogToDownloads(context: Context): String? {
+        val appCtx = context.applicationContext
+        captureContext(appCtx)
+        val (fileName, fullText) = buildExportSpeedLogContent(appCtx)
+
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            val resolver = appCtx.contentResolver
+            val values = ContentValues().apply {
+                put(MediaStore.Downloads.DISPLAY_NAME, fileName)
+                put(MediaStore.Downloads.MIME_TYPE, "text/plain")
+                put(MediaStore.Downloads.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS)
+                put(MediaStore.Downloads.IS_PENDING, 1)
+            }
+            val uri = runCatching {
+                resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values)
+            }.getOrNull() ?: return null
+
+            val wrote = runCatching {
+                resolver.openOutputStream(uri)?.use { stream ->
+                    stream.write(fullText.toByteArray(Charsets.UTF_8))
+                    stream.flush()
+                } ?: error("Null output stream for $uri")
+                val doneValues = ContentValues().apply {
+                    put(MediaStore.Downloads.IS_PENDING, 0)
+                }
+                resolver.update(uri, doneValues, null, null)
+            }.isSuccess
+
+            if (!wrote) {
+                runCatching { resolver.delete(uri, null, null) }
+                null
+            } else {
+                fileName
+            }
+        } else {
+            runCatching {
+                @Suppress("DEPRECATION")
+                val publicDownloads = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS)
+                val targetDir = when {
+                    publicDownloads != null && (publicDownloads.exists() || publicDownloads.mkdirs()) && publicDownloads.canWrite() -> {
+                        publicDownloads
+                    }
+                    else -> appCtx.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS)?.apply { mkdirs() }
+                } ?: return@runCatching null
+                val outFile = File(targetDir, fileName)
+                outFile.writeText(fullText, Charsets.UTF_8)
+                outFile.name
+            }.getOrNull()
+        }
     }
 
     fun copyAndShareReport(context: Context) {

@@ -332,10 +332,49 @@ class CloudTtsAudioEngine(
             }
             offlineChunks to idx
         } else if (isGemini) {
+            val gear2PreviewChunks = TtsChunker.buildChunks(
+                sentences = sentences,
+                targetMinChars = TtsChunker.GEMINI_TARGET_MIN_CHUNK_CHARS,
+                targetMaxChars = TtsChunker.GEMINI_TARGET_MAX_CHUNK_CHARS,
+            )
+            val gear2TargetIdx = if (resumeChunkIndex != null && resumeChunkIndex in gear2PreviewChunks.indices) {
+                resumeChunkIndex
+            } else {
+                TtsChunker.findChunkForSentence(gear2PreviewChunks, clampedStart)
+            }
+            val startGear2Chunk = gear2PreviewChunks.getOrNull(gear2TargetIdx)
+            val probeAlreadyCached = if (config != null && config.bookId > 0L && startGear2Chunk != null) {
+                val primaryKey = cacheKeyFor(
+                    config = config,
+                    chapterIndex = chapterIdx,
+                    chunkIndex = startGear2Chunk.chunkIndex,
+                    engine = TTSEngineType.GEMINI,
+                    contentHash = startGear2Chunk.contentHash,
+                )
+                val lookupKeys = buildList {
+                    add(primaryKey)
+                    GeminiTtsClient.alternateModelFor(primaryKey.model)?.let { altModel ->
+                        add(primaryKey.copy(model = altModel))
+                    }
+                }
+                lookupKeys.any { key ->
+                    chunkCache?.contains(key) == true ||
+                        offlineRepo?.loadChunkAudio(
+                            bookId = config.bookId,
+                            chapterIndex = chapterIdx,
+                            chunkIndex = key.chunkIndex,
+                            engine = key.engine,
+                            voice = key.voice,
+                            model = key.model,
+                        ) != null
+                }
+            } else {
+                false
+            }
             val (adaptive, adaptiveTarget) = TtsChunker.buildGeminiAdaptiveChunks(
                 sentences = sentences,
                 startSentenceIndex = clampedStart,
-                probeAlreadyCached = false,
+                probeAlreadyCached = probeAlreadyCached,
             )
             val idx = if (resumeChunkIndex != null && resumeChunkIndex in adaptive.indices) {
                 resumeChunkIndex
@@ -1451,6 +1490,8 @@ class CloudTtsAudioEngine(
             }
         }
 
+        val shouldLogCacheDiag = !isPrefetch || chunk.chunkIndex == 0
+
         // 1. Check Offline Chapter Downloader store first (strictly isolated by engine & voice pool,
         // allowing Flash <-> Flash-Lite disk hits without network refetch)
         if (config.bookId > 0L) {
@@ -1463,14 +1504,24 @@ class CloudTtsAudioEngine(
                     voice = lookupKey.voice,
                     isFallbackVoice = false,
                     displayName = lookupKey.voice,
-                )?.let { return it }
+                )?.let { hit ->
+                    if (shouldLogCacheDiag) {
+                        PerfColorTelemetry.recordAudioEvent(
+                            "TTS_CACHE_HIT ch=$chapterIndex chunk=${chunk.chunkIndex} " +
+                                "src=offline_repo folder=${lookupKey.engine}_${lookupKey.model}_${lookupKey.voice} pre=$isPrefetch"
+                        )
+                    }
+                    return hit
+                }
             }
         }
 
-        // 2. Check disk lookahead cache across Flash <-> Flash-Lite (validates contentHash on unpinned live chunks)
+        // 2. Check disk lookahead & partial-chapter pool across compatible voice variants (exact first,
+        // then compatible voice pools such as Flash <-> Flash-Lite, style/accent/dv1 variants)
         if (config.bookId > 0L) {
             for (lookupKey in candidateKeys) {
-                chunkCache?.get(lookupKey)?.let { cached ->
+                chunkCache?.getDetailed(lookupKey)?.let { lookup ->
+                    val cached = lookup.cached
                     val rawVoice = when (config.engineType) {
                         TTSEngineType.GEMINI -> GeminiTtsClient.sanitizeCoreVoiceName(config.geminiVoice)
                         else -> config.edgeVoice
@@ -1480,11 +1531,17 @@ class CloudTtsAudioEngine(
                     } else {
                         cached.audio
                     }
+                    if (shouldLogCacheDiag) {
+                        PerfColorTelemetry.recordAudioEvent(
+                            "TTS_CACHE_HIT ch=$chapterIndex chunk=${chunk.chunkIndex} " +
+                                "src=${lookup.hitKind.name.lowercase()} folder=${lookup.resolvedFolder} pre=$isPrefetch"
+                        )
+                    }
                     return SynthesizedChunk(
                         audio = finalAudio,
                         boundaries = cached.boundaries,
                         usedEngine = config.engineType,
-                        usedModel = lookupKey.model,
+                        usedModel = lookup.resolvedModel,
                         usedVoice = rawVoice,
                     )
                 }
@@ -1505,7 +1562,15 @@ class CloudTtsAudioEngine(
                     voice = fallbackSource.voice,
                     isFallbackVoice = true,
                     displayName = fallbackSource.displayName,
-                )?.let { return it }
+                )?.let { hit ->
+                    if (shouldLogCacheDiag) {
+                        PerfColorTelemetry.recordAudioEvent(
+                            "TTS_CACHE_HIT ch=$chapterIndex chunk=${chunk.chunkIndex} " +
+                                "src=offline_fallback folder=${fallbackSource.engine}_${fallbackSource.model}_${fallbackSource.voice} pre=$isPrefetch"
+                        )
+                    }
+                    return hit
+                }
             }
         }
 
@@ -1513,6 +1578,24 @@ class CloudTtsAudioEngine(
             throw TtsSynthesisException(
                 userMessage = "Offline-only policy active and chunk is not cached.",
                 isNetworkIssue = false,
+            )
+        }
+
+        if (shouldLogCacheDiag) {
+            val missReason = when {
+                config.bookId <= 0L -> "no_book_id"
+                chunk.isProbeChunk -> "gear1_probe"
+                candidateKeys.all { k ->
+                    chunkCache?.resolveExistingDirs(k, chunkIndexFilter = null).isNullOrEmpty()
+                } -> "no_compatible_folder"
+                candidateKeys.none { k ->
+                    chunkCache?.resolveExistingDirs(k, chunkIndexFilter = chunk.chunkIndex).isNullOrEmpty().not()
+                } -> "chunk_not_on_disk"
+                else -> "content_hash_mismatch"
+            }
+            PerfColorTelemetry.recordAudioEvent(
+                "TTS_CACHE_MISS ch=$chapterIndex chunk=${chunk.chunkIndex} reason=$missReason " +
+                    "key=${primaryKey.engine}_${primaryKey.model}_${primaryKey.voice} pre=$isPrefetch"
             )
         }
 
@@ -1826,12 +1909,16 @@ class CloudTtsAudioEngine(
         val chapterIndex = chunk.locator.chapterIndex
         val edgeKey = cacheKeyFor(singleVoiceConfig, chapterIndex, chunk.chunkIndex, TTSEngineType.EDGE_TTS, chunk.contentHash)
         if (singleVoiceConfig.bookId > 0L) {
-            runCatching { chunkCache?.get(edgeKey) }.getOrNull()?.let { cached ->
+            runCatching { chunkCache?.getDetailed(edgeKey) }.getOrNull()?.let { lookup ->
+                PerfColorTelemetry.recordAudioEvent(
+                    "TTS_CACHE_HIT ch=$chapterIndex chunk=${chunk.chunkIndex} " +
+                        "src=${lookup.hitKind.name.lowercase()} folder=${lookup.resolvedFolder} edge=true"
+                )
                 return SynthesizedChunk(
-                    audio = cached.audio,
-                    boundaries = cached.boundaries,
+                    audio = lookup.cached.audio,
+                    boundaries = lookup.cached.boundaries,
                     usedEngine = TTSEngineType.EDGE_TTS,
-                    usedModel = edgeKey.model,
+                    usedModel = lookup.resolvedModel,
                     usedVoice = singleVoiceConfig.edgeVoice,
                 )
             }

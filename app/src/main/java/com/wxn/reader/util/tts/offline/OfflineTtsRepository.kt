@@ -70,6 +70,11 @@ class OfflineTtsRepository @Inject constructor(
         return File(poolDir, TtsChunkCache.MANIFEST_FILE_NAME)
     }
 
+    private fun countValidWavs(dir: File): Int {
+        return dir.listFiles().orEmpty()
+            .count { it.isFile && it.name.startsWith("seg_") && it.name.endsWith(".wav") && it.length() > 44L }
+    }
+
     private fun resolvePoolDirAndManifest(
         bookId: Long,
         chapterIndex: Int,
@@ -81,62 +86,92 @@ class OfflineTtsRepository @Inject constructor(
         if (!engine.isNullOrBlank() && !voice.isNullOrBlank()) {
             val resolvedModel = model.orEmpty().ifBlank { "default" }
             val dir = poolDir(bookId, chapterIndex, engine, resolvedModel, voice)
-            loadManifestForPool(dir)?.let { return dir to it }
+            val canonicalManifest = loadManifestForPool(dir)
+            if (canonicalManifest != null && (canonicalManifest.pinned || countValidWavs(dir) > 0)) {
+                return dir to canonicalManifest
+            }
 
-            // Check if a folder on disk matches (engine, voice, model) in its manifest
             val chDir = chapterBaseDir(bookId, chapterIndex)
             if (chDir.exists()) {
-                val subDirs = chDir.listFiles().orEmpty().filter { it.isDirectory }
-                // Prefer exact voice match first
-                for (sub in subDirs) {
+                val queryLang = extractLangTag(voice)
+                val queryBaseVoice = when (engine) {
+                    TTSEngineType.GEMINI.name -> GeminiTtsClient.sanitizeCoreVoiceName(voice)
+                    TTSEngineType.EDGE_TTS.name -> voice.substringBefore("_pr_").substringBefore("_lang_")
+                    else -> voice.substringBefore("_")
+                }
+
+                data class ScoredPool(
+                    val dir: File,
+                    val manifest: OfflineChapterManifest,
+                    val exactVoice: Boolean,
+                    val exactModel: Boolean,
+                    val nonDualVoice: Boolean,
+                    val wavCount: Int,
+                )
+
+                val scored = ArrayList<ScoredPool>()
+                for (sub in chDir.listFiles().orEmpty()) {
+                    if (!sub.isDirectory) continue
                     val m = loadManifestForPool(sub) ?: continue
-                    val modelMatches = model.isNullOrBlank() ||
-                        m.model.isBlank() ||
-                        m.model == model ||
-                        (engine == TTSEngineType.EDGE_TTS.name && (model == "default" || m.model == "default"))
-                    if (m.engine == engine && modelMatches && m.voice == voice) {
-                        return sub to m
-                    }
-                }
-                // For Gemini, allow matching base voice when caller passes unhashed voice name (excluding translated _lang_ pools)
-                if (engine == TTSEngineType.GEMINI.name && !voice.contains("_dv1_") && !voice.contains("_lang_")) {
-                    val queryBase = GeminiTtsClient.sanitizeCoreVoiceName(voice)
-                    var dualVoiceCandidate: Pair<File, OfflineChapterManifest>? = null
-                    for (sub in subDirs) {
-                        val m = loadManifestForPool(sub) ?: continue
-                        val modelMatches = model.isNullOrBlank() || m.model.isBlank() || m.model == model
-                        if (m.engine == engine &&
-                            modelMatches &&
-                            !m.voice.contains("_lang_") &&
-                            m.voice.substringBefore("_") == queryBase
-                        ) {
-                            if (!m.voice.contains("_dv1_")) {
-                                return sub to m
-                            } else if (dualVoiceCandidate == null) {
-                                dualVoiceCandidate = sub to m
-                            }
+                    if (m.engine != engine) continue
+                    if (extractLangTag(m.voice) != queryLang) continue
+
+                    val modelMatches = when (engine) {
+                        TTSEngineType.GEMINI.name -> {
+                            val alt = if (!model.isNullOrBlank()) GeminiTtsClient.alternateModelFor(model) else null
+                            model.isNullOrBlank() ||
+                                m.model == model ||
+                                (alt != null && m.model == alt)
                         }
-                    }
-                    if (dualVoiceCandidate != null) return dualVoiceCandidate
-                }
-                // For Edge TTS, allow matching base voice when custom pronunciations add _pr_<hash>
-                if (engine == TTSEngineType.EDGE_TTS.name && !voice.contains("_pr_")) {
-                    for (sub in subDirs) {
-                        val m = loadManifestForPool(sub) ?: continue
-                        val modelMatches = model.isNullOrBlank() ||
-                            m.model.isBlank() ||
-                            m.model == model ||
-                            model == "default" ||
-                            m.model == "default"
-                        if (m.engine == engine &&
-                            modelMatches &&
-                            m.voice.substringBefore("_pr_") == voice
-                        ) {
-                            return sub to m
+                        TTSEngineType.EDGE_TTS.name -> {
+                            model.isNullOrBlank() ||
+                                m.model == model ||
+                                model == "default" ||
+                                model == "neural" ||
+                                m.model == "default" ||
+                                m.model == "neural"
                         }
+                        else -> model.isNullOrBlank() || m.model == model || (model == "default" && m.model.isNotBlank())
                     }
+                    if (!modelMatches) continue
+
+                    val manifestBaseVoice = when (engine) {
+                        TTSEngineType.GEMINI.name -> GeminiTtsClient.sanitizeCoreVoiceName(m.voice)
+                        TTSEngineType.EDGE_TTS.name -> m.voice.substringBefore("_pr_").substringBefore("_lang_")
+                        else -> m.voice.substringBefore("_")
+                    }
+                    val voiceMatches = manifestBaseVoice.equals(
+                        queryBaseVoice,
+                        ignoreCase = engine == TTSEngineType.GEMINI.name,
+                    )
+                    if (!voiceMatches) continue
+
+                    val wavCount = countValidWavs(sub)
+                    if (wavCount <= 0 && !m.pinned) continue
+
+                    scored.add(
+                        ScoredPool(
+                            dir = sub,
+                            manifest = m,
+                            exactVoice = m.voice == voice,
+                            exactModel = model.isNullOrBlank() || m.model == model,
+                            nonDualVoice = !m.voice.contains("_dv1_"),
+                            wavCount = wavCount,
+                        )
+                    )
                 }
+
+                scored.maxWithOrNull(
+                    compareBy<ScoredPool> { it.wavCount > 0 }
+                        .thenBy { it.manifest.pinned && it.wavCount > 0 }
+                        .thenBy { it.exactVoice }
+                        .thenBy { it.exactModel }
+                        .thenBy { it.nonDualVoice }
+                        .thenBy { it.wavCount }
+                )?.let { return it.dir to it.manifest }
             }
+
+            if (canonicalManifest != null) return dir to canonicalManifest
             return null
         }
 
@@ -291,6 +326,10 @@ class OfflineTtsRepository @Inject constructor(
     }
 
     private fun folderMatchesIdentity(folderName: String, identity: VoicePoolIdentity): Boolean {
+        val queryLang = extractLangTag(identity.voice)
+        val folderLang = extractLangTag(folderName)
+        if (queryLang != folderLang) return false
+
         val exact = TtsChunkCache.poolFolderName(identity.engine, identity.model, identity.voice)
         if (folderName == exact) return true
         return when (identity.engine) {
@@ -308,19 +347,33 @@ class OfflineTtsRepository @Inject constructor(
                 }
             }
             TTSEngineType.EDGE_TTS.name -> {
-                val baseVoice = TtsChunkCache.sanitizeSegment(identity.voice.substringBefore("_pr_"))
-                val prefix = "${TtsChunkCache.sanitizeSegment(identity.engine)}_${TtsChunkCache.sanitizeSegment(identity.model)}_$baseVoice"
-                folderName == prefix || folderName.startsWith("${prefix}_pr_")
+                val baseVoice = TtsChunkCache.sanitizeSegment(
+                    identity.voice.substringBefore("_pr_").substringBefore("_lang_")
+                )
+                val models = listOf(identity.model.ifBlank { "default" }, "default", "neural").distinct()
+                models.any { m ->
+                    val prefix = "${TtsChunkCache.sanitizeSegment(identity.engine)}_${TtsChunkCache.sanitizeSegment(m)}_$baseVoice"
+                    folderName == prefix || folderName.startsWith("${prefix}_pr_")
+                }
             }
             TTSEngineType.OFFLINE_NEURAL_AI.name -> {
                 val engineSeg = TtsChunkCache.sanitizeSegment(identity.engine)
                 val voiceSeg = TtsChunkCache.sanitizeSegment(identity.voice)
-                identity.model == "default" &&
-                    folderName.startsWith("${engineSeg}_") &&
-                    folderName.endsWith("_$voiceSeg")
+                if (identity.model == "default" || identity.model.isBlank()) {
+                    folderName.startsWith("${engineSeg}_") && folderName.endsWith("_$voiceSeg")
+                } else {
+                    val modelSeg = TtsChunkCache.sanitizeSegment(identity.model)
+                    folderName == "${engineSeg}_${modelSeg}_$voiceSeg"
+                }
             }
             else -> false
         }
+    }
+
+    private fun extractLangTag(voiceOrFolder: String): String? {
+        val idx = voiceOrFolder.indexOf("_lang_")
+        if (idx < 0) return null
+        return voiceOrFolder.substring(idx + "_lang_".length).substringBefore("_").ifBlank { null }
     }
 
     private fun resolveInMemoryStateForIdentity(

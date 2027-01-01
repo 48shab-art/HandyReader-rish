@@ -845,7 +845,7 @@ fun HomeMinePanel(
                         if (uiLabState.unlocked) {
                             MineSectionGroup(title = "Developer UI Lab") {
                                 Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                                    MineStackItem(index = 0, count = 9, containerColor = stackColor) {
+                                    MineStackItem(index = 0, count = 10, containerColor = stackColor) {
                                         UiLabChoiceRow(
                                             title = "Player Style",
                                             options = com.wxn.reader.data.source.local.PlayerStylePref.entries,
@@ -863,7 +863,7 @@ fun HomeMinePanel(
                                             },
                                         )
                                     }
-                                    MineStackItem(index = 1, count = 9, containerColor = stackColor) {
+                                    MineStackItem(index = 1, count = 10, containerColor = stackColor) {
                                         UiLabChoiceRow(
                                             title = "Engine Switcher Placement",
                                             options = com.wxn.reader.data.source.local.EnginePlacementPref.entries,
@@ -872,7 +872,7 @@ fun HomeMinePanel(
                                             onSelect = { com.wxn.reader.data.source.local.UiLabPreferences.setEnginePlacement(it) },
                                         )
                                     }
-                                    MineStackItem(index = 2, count = 9, containerColor = stackColor) {
+                                    MineStackItem(index = 2, count = 10, containerColor = stackColor) {
                                         UiLabChoiceRow(
                                             title = "Player Height",
                                             options = com.wxn.reader.data.source.local.PlayerHeightPref.entries,
@@ -881,7 +881,7 @@ fun HomeMinePanel(
                                             onSelect = { com.wxn.reader.data.source.local.UiLabPreferences.setPlayerHeight(it) },
                                         )
                                     }
-                                    MineStackItem(index = 3, count = 9, containerColor = stackColor) {
+                                    MineStackItem(index = 3, count = 10, containerColor = stackColor) {
                                         UiLabChoiceRow(
                                             title = "Scroll Physics",
                                             options = com.wxn.reader.data.source.local.ScrollPhysicsPref.entries,
@@ -890,7 +890,7 @@ fun HomeMinePanel(
                                             onSelect = { com.wxn.reader.data.source.local.UiLabPreferences.setScrollPhysics(it) },
                                         )
                                     }
-                                    MineStackItem(index = 4, count = 9, containerColor = stackColor) {
+                                    MineStackItem(index = 4, count = 10, containerColor = stackColor) {
                                         UiLabChoiceRow(
                                             title = "Cover Seed",
                                             options = com.wxn.reader.data.source.local.CoverSeedModePref.entries,
@@ -899,7 +899,7 @@ fun HomeMinePanel(
                                             onSelect = { com.wxn.reader.data.source.local.UiLabPreferences.setCoverSeedMode(it) },
                                         )
                                     }
-                                    MineStackItem(index = 5, count = 9, containerColor = stackColor) {
+                                    MineStackItem(index = 5, count = 10, containerColor = stackColor) {
                                         MineCardSwitchRow(
                                             title = "Debug Timing HUD",
                                             subtitle = "Show cold-start & book-open ms readout",
@@ -909,7 +909,7 @@ fun HomeMinePanel(
                                             onCheckedChange = { com.wxn.reader.data.source.local.UiLabPreferences.setDebugTimingHud(it) },
                                         )
                                     }
-                                    MineStackItem(index = 6, count = 9, containerColor = stackColor) {
+                                    MineStackItem(index = 6, count = 10, containerColor = stackColor) {
                                         MineCardSwitchRow(
                                             title = "Natural Indian English Accent",
                                             subtitle = "Locks urban Indian English cadence on Gemini Hinglish books (A/B test)",
@@ -921,7 +921,7 @@ fun HomeMinePanel(
                                             },
                                         )
                                     }
-                                    MineStackItem(index = 7, count = 9, containerColor = stackColor) {
+                                    MineStackItem(index = 7, count = 10, containerColor = stackColor) {
                                         MineCardRow(
                                             title = "Share Speed & Color Log",
                                             subtitle = "Export multi-session .txt log (perf, book opens & color palette)",
@@ -970,7 +970,33 @@ fun HomeMinePanel(
                                             },
                                         )
                                     }
-                                    MineStackItem(index = 8, count = 9, containerColor = stackColor) {
+                                    MineStackItem(index = 8, count = 10, containerColor = stackColor) {
+                                        MineCardRow(
+                                            title = "Save Speed Log to Downloads",
+                                            subtitle = "Write timestamped .txt directly to public Downloads/",
+                                            icon = Icons.Outlined.FileDownloadDone,
+                                            badge = badgeIndigo,
+                                            isAmoled = isAmoled,
+                                            onClick = {
+                                                coroutineScope.launch {
+                                                    val savedFileName = withContext(Dispatchers.IO) {
+                                                        com.wxn.reader.data.source.local.PerfColorTelemetry.saveSpeedLogToDownloads(context)
+                                                    }
+                                                    val message = if (savedFileName != null) {
+                                                        "Saved to Downloads: $savedFileName"
+                                                    } else {
+                                                        "Could not save Speed Log to Downloads"
+                                                    }
+                                                    android.widget.Toast.makeText(
+                                                        context.applicationContext,
+                                                        message,
+                                                        android.widget.Toast.LENGTH_LONG,
+                                                    ).show()
+                                                }
+                                            },
+                                        )
+                                    }
+                                    MineStackItem(index = 9, count = 10, containerColor = stackColor) {
                                         MineCardRow(
                                             title = "Reset Speed Log Session",
                                             subtitle = "Clear events & frame counters for a fresh test",

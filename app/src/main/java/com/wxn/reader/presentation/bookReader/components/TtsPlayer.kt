@@ -90,13 +90,16 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ButtonGroup
 import androidx.compose.material3.ButtonGroupDefaults
+import androidx.compose.material.ripple.RippleAlpha
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LocalRippleConfiguration
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.RippleConfiguration
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
@@ -106,11 +109,14 @@ import androidx.compose.material3.TextField
 import androidx.compose.material3.TextFieldDefaults
 import androidx.compose.material3.ToggleButton
 import androidx.compose.material3.ToggleButtonDefaults
+import androidx.compose.material3.ripple
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.wxn.reader.BuildConfig
 import com.wxn.reader.data.source.local.PlayerStylePref
 import com.wxn.reader.data.source.local.UiLabPreferences
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
@@ -704,26 +710,52 @@ fun TtsPlayerContent(
     val isExpandedPanel = ttsPanelStatus != TtsPlayerPanelStatus.PanelShowPlayer &&
         ttsPanelStatus != TtsPlayerPanelStatus.PanelClose
 
-    // 4-5 word Live Captions preference persisted cleanly in SharedPreferences
+    // 4-5 word Live Captions & collapse-mode preferences persisted cleanly in SharedPreferences
     val captionPrefs = remember(context) {
         context.applicationContext.getSharedPreferences("tts_player_ui_prefs", Context.MODE_PRIVATE)
     }
     var showLiveCaptions by remember {
         mutableStateOf(captionPrefs.getBoolean("live_captions_enabled", false))
     }
+    var directCollapseToCircle by remember {
+        mutableStateOf(captionPrefs.getBoolean("direct_collapse_to_circle", false))
+    }
+    DisposableEffect(captionPrefs) {
+        val listener = android.content.SharedPreferences.OnSharedPreferenceChangeListener { sp, key ->
+            if (key == "direct_collapse_to_circle") {
+                directCollapseToCircle = sp.getBoolean("direct_collapse_to_circle", false)
+            }
+        }
+        captionPrefs.registerOnSharedPreferenceChangeListener(listener)
+        onDispose { captionPrefs.unregisterOnSharedPreferenceChangeListener(listener) }
+    }
 
     // Internal fallback 3-stage dock state if caller doesn't supply external ViewModel state
     var localDockStage by remember { mutableStateOf(TtsPlayerDockStage.FULL) }
     val effectiveDockStage = when {
         onDockStageChange != null -> dockStage
-        onToggleMinimize != null -> if (isMinimized) TtsPlayerDockStage.MINI_PILL else TtsPlayerDockStage.FULL
+        onToggleMinimize != null -> if (isMinimized) {
+            if (directCollapseToCircle) TtsPlayerDockStage.CORNER_CIRCLE else TtsPlayerDockStage.MINI_PILL
+        } else {
+            TtsPlayerDockStage.FULL
+        }
         else -> localDockStage
     }
     val setDockStage: (TtsPlayerDockStage) -> Unit = { next ->
+        val resolvedNext = if (directCollapseToCircle && next == TtsPlayerDockStage.MINI_PILL) {
+            TtsPlayerDockStage.CORNER_CIRCLE
+        } else {
+            next
+        }
         when {
-            onDockStageChange != null -> onDockStageChange(next)
-            onToggleMinimize != null -> onToggleMinimize(next != TtsPlayerDockStage.FULL)
-            else -> localDockStage = next
+            onDockStageChange != null -> onDockStageChange(resolvedNext)
+            onToggleMinimize != null -> onToggleMinimize(resolvedNext != TtsPlayerDockStage.FULL)
+            else -> localDockStage = resolvedNext
+        }
+    }
+    LaunchedEffect(directCollapseToCircle, effectiveDockStage) {
+        if (directCollapseToCircle && effectiveDockStage == TtsPlayerDockStage.MINI_PILL) {
+            setDockStage(TtsPlayerDockStage.CORNER_CIRCLE)
         }
     }
 
@@ -863,6 +895,19 @@ fun TtsPlayerContent(
     val totalMsProvider: () -> Long = remember(totalChapterMsState) { { totalChapterMsState.value } }
     val bufferedRangesProvider: () -> List<ClosedFloatingPointRange<Float>> = remember(effectiveBufferedRangesState) { { effectiveBufferedRangesState.value } }
 
+    val isDarkPlayerSurface = !isLightPage
+    val playerRippleConfig = remember(isDarkPlayerSurface) {
+        RippleConfiguration(
+            rippleAlpha = RippleAlpha(
+                draggedAlpha = 0.16f,
+                focusedAlpha = 0.16f,
+                hoveredAlpha = 0.12f,
+                pressedAlpha = if (isDarkPlayerSurface) 0.22f else 0.24f,
+            ),
+        )
+    }
+
+    CompositionLocalProvider(LocalRippleConfiguration provides playerRippleConfig) {
     Box(modifier = Modifier.fillMaxSize()) {
         AnimatedContent(
             targetState = effectiveDockStage,
@@ -897,29 +942,38 @@ fun TtsPlayerContent(
                             onTogglePlayPause = {
                                 if (ttsPlayStatus.isPlaying) onPause() else onPlay()
                             },
-                            onSwipeUpRestore = { setDockStage(TtsPlayerDockStage.MINI_PILL) },
+                            onSwipeUpRestore = {
+                                setDockStage(
+                                    if (directCollapseToCircle) {
+                                        TtsPlayerDockStage.FULL
+                                    } else {
+                                        TtsPlayerDockStage.MINI_PILL
+                                    },
+                                )
+                            },
                             modifier = Modifier
                                 .align(Alignment.BottomEnd)
                                 .displayCutoutPadding(),
                         )
                     }
                     TtsPlayerDockStage.MINI_PILL -> {
-                        // Stage 2: Sleek horizontal Mini-Pill matching Outer Player mini-bar proportions
-                        val miniPillTitle = uiSnapshot.chapterTitle.trim().takeUnless {
-                            it.isBlank() || it.equals("untitled", ignoreCase = true)
-                        } ?: engineBadgeLabel
-                        val miniPillSubtitle = if (miniPillTitle != engineBadgeLabel) engineBadgeLabel else null
+                        // Stage 2: Compact Shortcut Mini-Pill [ ⏮ | ▶/❚❚ (wavy ring) | ⏭ | 1.0x | ⌃ ]
                         HorizontalMiniPill(
-                            title = miniPillTitle,
-                            subtitle = miniPillSubtitle,
                             isPlaying = ttsPlayStatus.isPlaying,
                             isBuffering = ttsPlayStatus == TtsPlaybackStatus.PENDING_PLAYING || uiSnapshot.isBuffering,
+                            canSkipPrev = uiSnapshot.canSkipPrev,
+                            canSkipNext = uiSnapshot.canSkipNext,
+                            speed = speed,
                             progressProvider = chapterProgressProvider,
                             bottomClearance = effectiveControlsBottom + 8.dp,
+                            onSkipPrev = onSkipPrev,
                             onTogglePlayPause = {
                                 if (ttsPlayStatus.isPlaying) onPause() else onPlay()
                             },
+                            onSkipNext = onSkipNext,
+                            onSpeedChange = onSpeedChange,
                             onExpand = { setDockStage(TtsPlayerDockStage.FULL) },
+                            onCollapseToCircle = { setDockStage(TtsPlayerDockStage.CORNER_CIRCLE) },
                             modifier = Modifier
                                 .align(Alignment.BottomCenter)
                                 .displayCutoutPadding(),
@@ -971,7 +1025,15 @@ fun TtsPlayerContent(
                                     onEngineSelect = onEngineSelect,
                                     onGeminiModelSelect = onGeminiModelSelect,
                                     onOpenSettings = { onSetTtsPanelStatus(TtsPlayerPanelStatus.PanelShowSettings) },
-                                    onMinimize = { setDockStage(TtsPlayerDockStage.MINI_PILL) },
+                                    onMinimize = {
+                                        setDockStage(
+                                            if (directCollapseToCircle) {
+                                                TtsPlayerDockStage.CORNER_CIRCLE
+                                            } else {
+                                                TtsPlayerDockStage.MINI_PILL
+                                            },
+                                        )
+                                    },
                                     onEnd = onEnd,
                                 )
                             }
@@ -1071,7 +1133,15 @@ fun TtsPlayerContent(
                                             onScrubFinished = onScrubFinished,
                                             onPlay = onPlay,
                                             onPause = onPause,
-                                            onMinimize = { setDockStage(TtsPlayerDockStage.MINI_PILL) },
+                                            onMinimize = {
+                                        setDockStage(
+                                            if (directCollapseToCircle) {
+                                                TtsPlayerDockStage.CORNER_CIRCLE
+                                            } else {
+                                                TtsPlayerDockStage.MINI_PILL
+                                            },
+                                        )
+                                    },
                                             onEnd = onEnd,
                                             onSkipPrev = onSkipPrev,
                                             onSkipNext = onSkipNext,
@@ -1422,6 +1492,7 @@ fun TtsPlayerContent(
                 }
             },
         )
+    }
     }
 }
 
@@ -2317,23 +2388,29 @@ private fun TtsScrubberWithTimestamps(
 
 @Composable
 private fun HorizontalMiniPill(
-    title: String,
-    subtitle: String?,
     isPlaying: Boolean,
     isBuffering: Boolean,
+    canSkipPrev: Boolean,
+    canSkipNext: Boolean,
+    speed: Float,
     progressProvider: () -> Float,
     bottomClearance: Dp,
+    onSkipPrev: () -> Unit,
     onTogglePlayPause: () -> Unit,
+    onSkipNext: () -> Unit,
+    onSpeedChange: (Float) -> Unit,
     onExpand: () -> Unit,
+    onCollapseToCircle: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val showLoadingRing = rememberDebouncedLoading(isBuffering)
     val density = LocalDensity.current
-    val expandThresholdPx = with(density) { 28.dp.toPx() }
+    val swipeThresholdPx = with(density) { 26.dp.toPx() }
     var dragAccum by remember { mutableFloatStateOf(0f) }
     val isAmoled = LocalAmoledBlack.current || MaterialTheme.colorScheme.background == Color.Black
     val tintedSurfaces = rememberTintedSurfaceTokens()
     val containerColor = if (isAmoled) Color(0xFF0E0E11) else tintedSurfaces.dockOuter
+    val tileBg = if (isAmoled) Color(0xFF1A1A20) else tintedSurfaces.dockTile
     val tonalElev = if (isAmoled) 0.dp else 4.dp
 
     Box(
@@ -2348,117 +2425,141 @@ private fun HorizontalMiniPill(
         contentAlignment = Alignment.BottomCenter,
     ) {
         Surface(
-            onClick = onExpand,
             shape = CircleShape,
             color = containerColor,
             contentColor = MaterialTheme.colorScheme.onSurface,
             tonalElevation = tonalElev,
             shadowElevation = 6.dp,
             modifier = Modifier
-                .widthIn(max = 520.dp)
-                .fillMaxWidth()
                 .height(56.dp)
-                .pointerInput(onExpand) {
+                .pointerInput(onExpand, onCollapseToCircle) {
                     detectVerticalDragGestures(
                         onDragStart = { dragAccum = 0f },
                         onDragEnd = {
-                            if (dragAccum <= -expandThresholdPx) {
-                                onExpand()
+                            when {
+                                dragAccum <= -swipeThresholdPx -> onExpand()
+                                dragAccum >= swipeThresholdPx -> onCollapseToCircle()
                             }
                             dragAccum = 0f
                         },
                         onDragCancel = { dragAccum = 0f },
                         onVerticalDrag = { change, dragAmount ->
-                            if (dragAmount < 0f || dragAccum < 0f) {
-                                change.consume()
-                                dragAccum += dragAmount
-                            }
+                            change.consume()
+                            dragAccum += dragAmount
                         },
                     )
                 },
         ) {
             Row(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .padding(horizontal = 8.dp),
+                modifier = Modifier.padding(horizontal = 8.dp),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                // Left: 40dp Play/Pause circle with outer wavy progress/loading ring
-                Box(
-                    modifier = Modifier
-                        .size(40.dp)
-                        .clip(CircleShape)
-                        .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.10f))
-                        .clickable(onClick = onTogglePlayPause),
-                    contentAlignment = Alignment.Center,
+                // Skip Previous
+                Surface(
+                    onClick = onSkipPrev,
+                    enabled = canSkipPrev,
+                    shape = CircleShape,
+                    color = tileBg.copy(alpha = if (canSkipPrev) 1f else 0.42f),
+                    contentColor = MaterialTheme.colorScheme.onSurface.copy(
+                        alpha = if (canSkipPrev) 1f else 0.38f,
+                    ),
+                    modifier = Modifier.size(38.dp),
                 ) {
-                    if (showLoadingRing) {
-                        ExpressiveLoadingIndicator(
-                            modifier = Modifier.size(38.dp),
-                            strokeWidth = 2.6.dp,
-                            color = MaterialTheme.colorScheme.primary,
-                            trackColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.30f),
-                        )
-                    } else {
-                        ExpressiveLoadingIndicator(
-                            progress = { progressProvider().coerceIn(0f, 1f) },
-                            modifier = Modifier.size(38.dp),
-                            strokeWidth = 2.4.dp,
-                            color = MaterialTheme.colorScheme.primary,
-                            trackColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.30f),
-                        )
+                    Box(contentAlignment = Alignment.Center) {
                         Icon(
-                            imageVector = if (isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
-                            contentDescription = if (isPlaying) {
-                                stringResource(R.string.tts_action_pause)
-                            } else {
-                                stringResource(R.string.tts_action_play)
-                            },
-                            tint = MaterialTheme.colorScheme.primary,
+                            imageVector = Icons.Rounded.SkipPrevious,
+                            contentDescription = stringResource(R.string.tts_action_prev),
                             modifier = Modifier.size(20.dp),
                         )
                     }
                 }
 
-                // Center: Short chapter/voice title
-                Column(
-                    modifier = Modifier.weight(1f),
-                    verticalArrangement = Arrangement.Center,
+                // Play / Pause with outer wavy circular progress ring
+                Surface(
+                    onClick = onTogglePlayPause,
+                    shape = CircleShape,
+                    color = MaterialTheme.colorScheme.primary.copy(alpha = 0.14f),
+                    contentColor = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.size(44.dp),
                 ) {
-                    Text(
-                        text = title,
-                        style = MaterialTheme.typography.titleSmall,
-                        fontWeight = FontWeight.SemiBold,
-                        color = MaterialTheme.colorScheme.onSurface,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                    if (!subtitle.isNullOrBlank()) {
-                        Text(
-                            text = subtitle,
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
+                    Box(contentAlignment = Alignment.Center) {
+                        if (showLoadingRing) {
+                            ExpressiveLoadingIndicator(
+                                modifier = Modifier.size(42.dp),
+                                strokeWidth = 2.6.dp,
+                                color = MaterialTheme.colorScheme.primary,
+                                trackColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.30f),
+                            )
+                        } else {
+                            ExpressiveLoadingIndicator(
+                                progress = { progressProvider().coerceIn(0f, 1f) },
+                                modifier = Modifier.size(42.dp),
+                                strokeWidth = 2.6.dp,
+                                color = MaterialTheme.colorScheme.primary,
+                                trackColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.30f),
+                            )
+                            Icon(
+                                imageVector = if (isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
+                                contentDescription = if (isPlaying) {
+                                    stringResource(R.string.tts_action_pause)
+                                } else {
+                                    stringResource(R.string.tts_action_play)
+                                },
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(22.dp),
+                            )
+                        }
+                    }
+                }
+
+                // Skip Next
+                Surface(
+                    onClick = onSkipNext,
+                    enabled = canSkipNext,
+                    shape = CircleShape,
+                    color = tileBg.copy(alpha = if (canSkipNext) 1f else 0.42f),
+                    contentColor = MaterialTheme.colorScheme.onSurface.copy(
+                        alpha = if (canSkipNext) 1f else 0.38f,
+                    ),
+                    modifier = Modifier.size(38.dp),
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Icon(
+                            imageVector = Icons.Rounded.SkipNext,
+                            contentDescription = stringResource(R.string.tts_action_next),
+                            modifier = Modifier.size(20.dp),
                         )
                     }
                 }
 
-                // Right: Compact expand chevron-up button
-                Box(
-                    modifier = Modifier
-                        .size(40.dp)
-                        .clip(CircleShape)
-                        .clickable(onClick = onExpand),
-                    contentAlignment = Alignment.Center,
+                // Hold-to-slide or tap speed shortcut pill
+                GboardSpeedPill(
+                    speed = speed,
+                    onSpeedChange = onSpeedChange,
+                    containerColor = tileBg,
+                    contentColor = MaterialTheme.colorScheme.onSurface,
+                    showIcon = false,
+                    shape = CircleShape,
+                    fillTile = false,
+                    modifier = Modifier.height(38.dp),
+                )
+
+                // Expand chevron-up button
+                Surface(
+                    onClick = onExpand,
+                    shape = CircleShape,
+                    color = tileBg,
+                    contentColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.size(38.dp),
                 ) {
-                    Icon(
-                        imageVector = Icons.Rounded.KeyboardArrowUp,
-                        contentDescription = "Expand player",
-                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.size(22.dp),
-                    )
+                    Box(contentAlignment = Alignment.Center) {
+                        Icon(
+                            imageVector = Icons.Rounded.KeyboardArrowUp,
+                            contentDescription = "Expand player",
+                            modifier = Modifier.size(22.dp),
+                        )
+                    }
                 }
             }
         }

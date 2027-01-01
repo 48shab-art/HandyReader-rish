@@ -48,6 +48,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.wrapContentSize
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
@@ -70,15 +71,22 @@ import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.RecordVoiceOver
 import androidx.compose.material.icons.rounded.SkipNext
 import androidx.compose.material.icons.rounded.SkipPrevious
+import androidx.compose.material.ripple.RippleAlpha
 import androidx.compose.material3.ButtonGroup
+import androidx.compose.material3.ColorScheme
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LocalRippleConfiguration
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.RippleConfiguration
+import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.ripple
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
@@ -106,6 +114,7 @@ import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.input.pointer.changedToUpIgnoreConsumed
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.positionChange
@@ -477,6 +486,64 @@ private fun deriveCoverAccentButtonColors(
     return accent to onAccent
 }
 
+private fun deriveUnifiedCoverCanvasColors(
+    seedColor: Color?,
+    cs: ColorScheme,
+    isDarkSurface: Boolean,
+    isAmoled: Boolean,
+): Pair<Color, Color> {
+    val hsv = FloatArray(3)
+    val source = seedColor ?: cs.primary
+    android.graphics.Color.colorToHSV(source.toArgb(), hsv)
+    if (hsv[1] < 0.08f) {
+        android.graphics.Color.colorToHSV(cs.primary.toArgb(), hsv)
+    }
+    val hue = hsv[0]
+    val baseSat = hsv[1]
+
+    if (isAmoled) {
+        val amoledTint = Color(
+            android.graphics.Color.HSVToColor(
+                floatArrayOf(hue, baseSat.coerceIn(0.30f, 0.65f), 0.56f),
+            ),
+        )
+        val miniBar = lerp(Color(0xFF111116), amoledTint, 0.28f)
+        return miniBar to Color.Black
+    }
+
+    if (isDarkSurface) {
+        val sat = baseSat.coerceIn(0.28f, 0.48f)
+        var expanded = Color(android.graphics.Color.HSVToColor(floatArrayOf(hue, sat, 0.21f)))
+        if (expanded.luminance() > 0.09f) {
+            expanded = lerp(expanded, Color(0xFF0E0E12), 0.35f)
+        }
+        val miniTint = Color(
+            android.graphics.Color.HSVToColor(
+                floatArrayOf(hue, (sat + 0.06f).coerceIn(0.32f, 0.54f), 0.27f),
+            ),
+        )
+        val miniBar = lerp(expanded, miniTint, 0.45f)
+        return miniBar to expanded
+    }
+
+    // Light Mode: unmistakable pastel cover-tinted canvas clamped for crisp dark ink contrast
+    val lightSat = baseSat.coerceIn(0.22f, 0.35f)
+    var expanded = Color(android.graphics.Color.HSVToColor(floatArrayOf(hue, lightSat, 0.94f)))
+    if (expanded.luminance() < 0.72f) {
+        expanded = lerp(expanded, Color(0xFFFDFCFE), 0.36f)
+    }
+    val miniPastel = Color(
+        android.graphics.Color.HSVToColor(
+            floatArrayOf(hue, (lightSat + 0.04f).coerceIn(0.24f, 0.40f), 0.91f),
+        ),
+    )
+    var miniBar = lerp(expanded, miniPastel, 0.35f)
+    if (miniBar.luminance() < 0.68f) {
+        miniBar = lerp(miniBar, Color(0xFFFDFCFE), 0.30f)
+    }
+    return miniBar to expanded
+}
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun MiniNowPlayingBar(
@@ -513,7 +580,6 @@ fun MiniNowPlayingBar(
 
     // 0f = collapsed floating Mini-Bar pill, 1f = full-bleed Expanded Pixel Music Player
     val expandProgress = remember { Animatable(0f) }
-    val detentPop = remember { Animatable(1f) }
     var isExpandedTarget by rememberSaveable { mutableStateOf(false) }
     var isActivelyDragging by remember { mutableStateOf(false) }
 
@@ -531,11 +597,10 @@ fun MiniNowPlayingBar(
         if (abs(expandProgress.value - target) > 0.01f) {
             expandProgress.animateTo(
                 targetValue = target,
-                animationSpec = if (target == 0f) {
-                    spring(dampingRatio = 0.72f, stiffness = 720f)
-                } else {
-                    spring(dampingRatio = 0.80f, stiffness = 820f)
-                },
+                animationSpec = spring(
+                    dampingRatio = Spring.DampingRatioNoBouncy,
+                    stiffness = 580f,
+                ),
             )
         }
     }
@@ -556,8 +621,8 @@ fun MiniNowPlayingBar(
             expandProgress.animateTo(
                 targetValue = 0f,
                 animationSpec = spring(
-                    dampingRatio = 0.72f,
-                    stiffness = 720f,
+                    dampingRatio = Spring.DampingRatioNoBouncy,
+                    stiffness = 580f,
                 ),
             )
         }
@@ -570,8 +635,8 @@ fun MiniNowPlayingBar(
             expandProgress.animateTo(
                 targetValue = 1f,
                 animationSpec = spring(
-                    dampingRatio = 0.80f,
-                    stiffness = 820f,
+                    dampingRatio = Spring.DampingRatioNoBouncy,
+                    stiffness = 580f,
                 ),
             )
         }
@@ -701,6 +766,52 @@ fun MiniNowPlayingBar(
         }
         bufferedRanges = spans
     }
+    val effectiveBufferedRanges = remember(
+        bufferedRanges,
+        ttsState.ttsPlayerStatus,
+        chapterProgress,
+        ttsState.chapterDurationMs,
+        ttsState.currentChunkDurationMs,
+        ttsState.currentPositionMs,
+    ) {
+        val activeRemainingSpan = if (
+            ttsState.ttsPlayerStatus != TtsPlaybackStatus.IDLE &&
+            ttsState.chapterDurationMs > 0L &&
+            ttsState.currentChunkDurationMs > 0L
+        ) {
+            val remainingMs = (ttsState.currentChunkDurationMs - ttsState.currentPositionMs).coerceAtLeast(0L)
+            val endFrac = (chapterProgress + remainingMs.toFloat() / ttsState.chapterDurationMs.toFloat())
+                .coerceIn(chapterProgress, 1f)
+            if (endFrac - chapterProgress > 0.002f) chapterProgress..endFrac else null
+        } else {
+            null
+        }
+        val combined = if (activeRemainingSpan != null) bufferedRanges + activeRemainingSpan else bufferedRanges
+        val merged = if (combined.size <= 1) {
+            combined
+        } else {
+            val sorted = combined.sortedBy { it.start }
+            val out = mutableListOf(sorted.first())
+            for (i in 1 until sorted.size) {
+                val cur = sorted[i]
+                val last = out.last()
+                if (cur.start <= last.endInclusive + 0.004f) {
+                    out[out.lastIndex] = last.start..maxOf(last.endInclusive, cur.endInclusive)
+                } else {
+                    out.add(cur)
+                }
+            }
+            out
+        }
+        val frontier = merged.firstOrNull { span ->
+            span.start <= chapterProgress + 0.012f && span.endInclusive >= chapterProgress - 0.004f
+        }
+        if (frontier != null && frontier.endInclusive > chapterProgress + 0.002f) {
+            listOf(chapterProgress.coerceIn(0f, 1f)..frontier.endInclusive.coerceIn(chapterProgress, 1f))
+        } else {
+            emptyList()
+        }
+    }
 
     if (expandProgress.value > 0.55f) {
         SystemBarContrastEffect()
@@ -708,6 +819,7 @@ fun MiniNowPlayingBar(
 
     // Horizontal swipe-to-dismiss + 5s inline undo state
     val swipeX = remember { Animatable(0f) }
+    val unhookOffset = remember { Animatable(0f) }
     var miniBarWidthPx by remember { mutableFloatStateOf(with(density) { 360.dp.toPx() }) }
     var dismissedWithUndo by remember { mutableStateOf(false) }
     var wasPlayingBeforeDismiss by remember { mutableStateOf(false) }
@@ -739,6 +851,7 @@ fun MiniNowPlayingBar(
     }
 
     BoxWithConstraints(modifier = modifier.fillMaxSize()) {
+        val fullWidthDp = maxWidth
         val fullHeightDp = maxHeight
         val fullHeightPx = with(density) { fullHeightDp.toPx() }.coerceAtLeast(1f)
         val t = expandProgress.value.coerceIn(0f, 1f)
@@ -754,32 +867,35 @@ fun MiniNowPlayingBar(
                 isDarkSurface = isDarkSurface,
             )
         }
-        val expandedTopTint = when {
-            coverSeedColor != null && isAmoled -> lerp(Color.Black, coverSeedColor!!, 0.34f)
-            coverSeedColor != null && isDarkSurface -> lerp(cs.surfaceContainerLow, coverSeedColor!!, 0.42f)
-            coverSeedColor != null -> lerp(cs.surfaceContainerLow, coverSeedColor!!, 0.24f)
-            isAmoled -> lerp(Color.Black, cs.primaryContainer, 0.22f)
-            else -> lerp(cs.surfaceContainerLow, cs.primaryContainer, 0.28f)
+        val (miniBarContainerColor, expandedCanvasColor) = remember(
+            coverSeedColor,
+            cs,
+            isDarkSurface,
+            isAmoled,
+        ) {
+            deriveUnifiedCoverCanvasColors(
+                seedColor = coverSeedColor,
+                cs = cs,
+                isDarkSurface = isDarkSurface,
+                isAmoled = isAmoled,
+            )
         }
-        val expandedBottomTint = if (isAmoled) {
-            Color.Black
-        } else if (coverSeedColor != null) {
-            lerp(cs.surfaceContainerLow, coverSeedColor!!, if (isDarkSurface) 0.14f else 0.08f)
-        } else {
-            cs.surfaceContainerLow
-        }
-        val miniBarContainerColor = when {
-            coverSeedColor != null && isAmoled -> lerp(Color(0xFF101014), coverSeedColor!!, 0.28f)
-            coverSeedColor != null && isDarkSurface -> lerp(cs.surfaceContainerHigh, coverSeedColor!!, 0.34f)
-            coverSeedColor != null -> lerp(cs.surfaceContainerHigh, coverSeedColor!!, 0.18f)
-            isAmoled -> Color(0xFF141418)
-            else -> cs.surfaceContainerHigh
-        }
+        val liveCanvasColor = lerp(miniBarContainerColor, expandedCanvasColor, t)
         val miniBarOnSurface = if (miniBarContainerColor.luminance() > 0.45f) Color(0xFF141418) else Color(0xFFF6F6F8)
         val miniBarOnSurfaceVariant = miniBarOnSurface.copy(alpha = 0.72f)
         val progressAccentColor = coverSeedColor?.let {
-            if (isDarkSurface) lerp(it, Color.White, 0.26f) else lerp(it, Color.Black, 0.18f)
+            if (isDarkSurface) lerp(it, Color.White, 0.26f) else lerp(it, Color.Black, 0.22f)
         } ?: cs.primary
+        val playerRippleConfig = remember(isDarkSurface) {
+            RippleConfiguration(
+                rippleAlpha = RippleAlpha(
+                    draggedAlpha = 0.16f,
+                    focusedAlpha = 0.18f,
+                    hoveredAlpha = 0.12f,
+                    pressedAlpha = if (isDarkSurface) 0.22f else 0.24f,
+                ),
+            )
+        }
 
         val pillHeightDp = 74.dp
         val currentWidthPad = lerp(16.dp, 0.dp, t)
@@ -787,8 +903,9 @@ fun MiniNowPlayingBar(
         val currentHeightDp = lerp(pillHeightDp, fullHeightDp, t)
         val currentCornerDp = lerp(37.dp, 0.dp, t)
 
-        val miniContentAlpha = (1f - ((t - 0.10f) / 0.14f)).coerceIn(0f, 1f)
-        val expandedContentAlpha = ((t - 0.18f) / 0.20f).coerceIn(0f, 1f)
+        // Non-overlapping morph windows: Mini-Bar out (0.00->0.22), pure canvas stretch (0.22->0.52), Expanded in (0.52->0.88)
+        val miniContentAlpha = (1f - (t / 0.22f)).coerceIn(0f, 1f)
+        val expandedContentAlpha = ((t - 0.52f) / 0.36f).coerceIn(0f, 1f)
 
         // Scrim smoothly darkens Home underneath during mid-morph
         if (t > 0.005f) {
@@ -802,460 +919,500 @@ fun MiniNowPlayingBar(
             )
         }
 
-        Box(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(horizontal = currentWidthPad)
-                .padding(bottom = currentBottomPad),
-            contentAlignment = Alignment.BottomCenter,
-        ) {
-            if (dismissedWithUndo && t <= 0.02f) {
-                // Inline dark tonal Undo pill sitting cleanly in the exact Mini-Bar slot
-                Surface(
-                    shape = CircleShape,
-                    color = if (isAmoled) Color(0xFF1E1E24) else cs.inverseSurface,
-                    contentColor = if (isAmoled) Color(0xFFF4F4F6) else cs.inverseOnSurface,
-                    shadowElevation = 6.dp,
-                    modifier = Modifier
-                        .widthIn(max = 520.dp)
-                        .fillMaxWidth()
-                        .height(54.dp),
-                ) {
+        CompositionLocalProvider(LocalRippleConfiguration provides playerRippleConfig) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(horizontal = currentWidthPad)
+                    .padding(bottom = currentBottomPad),
+                contentAlignment = Alignment.BottomCenter,
+            ) {
+                if (dismissedWithUndo && t <= 0.02f) {
+                    // PixelMusic 2-piece theme-matched Undo row (54dp capsule + 8dp gap + 54x54 circular X)
+                    val undoCapsuleBg = if (isAmoled) Color(0xFF1C1C22) else cs.surfaceContainerHigh
+                    val undoPillBg = if (isAmoled) Color(0xFF2B2B34) else cs.secondaryContainer
+                    val undoPillFg = if (isAmoled) cs.primary else cs.onSecondaryContainer
                     Row(
                         modifier = Modifier
-                            .fillMaxSize()
-                            .padding(start = 18.dp, end = 8.dp),
+                            .widthIn(max = 520.dp)
+                            .fillMaxWidth()
+                            .height(54.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween,
                     ) {
-                        Text(
-                            text = "Playback dismissed",
-                            style = MaterialTheme.typography.bodyMedium,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.weight(1f),
-                        )
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        Surface(
+                            shape = CircleShape,
+                            color = undoCapsuleBg,
+                            contentColor = cs.onSurface,
+                            tonalElevation = if (isAmoled) 0.dp else 2.dp,
+                            shadowElevation = if (isAmoled) 0.dp else 4.dp,
+                            modifier = Modifier
+                                .weight(1f)
+                                .fillMaxHeight(),
                         ) {
-                            Surface(
-                                onClick = {
-                                    val shouldResume = wasPlayingBeforeDismiss
-                                    dismissedWithUndo = false
-                                    wasPlayingBeforeDismiss = false
-                                    scope.launch { swipeX.snapTo(0f) }
-                                    if (shouldResume && !ttsState.ttsPlayerStatus.isPlaying) {
-                                        onTogglePlayPause()
-                                    }
-                                },
-                                shape = CircleShape,
-                                color = Color.Transparent,
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .padding(start = 18.dp, end = 6.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween,
                             ) {
                                 Text(
-                                    text = "Undo",
-                                    style = MaterialTheme.typography.labelLarge,
-                                    color = if (isAmoled) cs.primary else cs.inversePrimary,
-                                    fontWeight = FontWeight.Bold,
-                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                                    text = "Playback dismissed",
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    fontWeight = FontWeight.Medium,
+                                    color = cs.onSurface,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f),
                                 )
+                                Surface(
+                                    onClick = {
+                                        val shouldResume = wasPlayingBeforeDismiss
+                                        dismissedWithUndo = false
+                                        wasPlayingBeforeDismiss = false
+                                        scope.launch {
+                                            swipeX.snapTo(0f)
+                                            unhookOffset.snapTo(0f)
+                                        }
+                                        if (shouldResume && !ttsState.ttsPlayerStatus.isPlaying) {
+                                            onTogglePlayPause()
+                                        }
+                                    },
+                                    shape = CircleShape,
+                                    color = undoPillBg,
+                                    contentColor = undoPillFg,
+                                ) {
+                                    Text(
+                                        text = "Undo",
+                                        style = MaterialTheme.typography.labelLarge,
+                                        fontWeight = FontWeight.SemiBold,
+                                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
+                                    )
+                                }
                             }
-                            IconButton(
-                                onClick = {
-                                    dismissedWithUndo = false
-                                    wasPlayingBeforeDismiss = false
-                                    onClose()
-                                },
-                                modifier = Modifier.size(34.dp),
-                            ) {
+                        }
+
+                        Surface(
+                            onClick = {
+                                dismissedWithUndo = false
+                                wasPlayingBeforeDismiss = false
+                                onClose()
+                            },
+                            shape = CircleShape,
+                            color = undoCapsuleBg,
+                            contentColor = cs.onSurfaceVariant,
+                            tonalElevation = if (isAmoled) 0.dp else 2.dp,
+                            shadowElevation = if (isAmoled) 0.dp else 4.dp,
+                            modifier = Modifier.size(54.dp),
+                        ) {
+                            Box(contentAlignment = Alignment.Center) {
                                 Icon(
                                     imageVector = Icons.Rounded.Close,
                                     contentDescription = stringResource(R.string.close),
-                                    modifier = Modifier.size(18.dp),
+                                    modifier = Modifier.size(20.dp),
                                 )
                             }
                         }
                     }
-                }
-            } else {
-                // Single morphing container: Pill (t=0) <-> Full-Bleed Edge-to-Edge Player (t=1)
-                val dismissThresholdPx = (miniBarWidthPx * 0.35f).coerceAtLeast(with(density) { 100.dp.toPx() })
-                val breakawayPx = with(density) { 36.dp.toPx() }
-                val tensionFrac = (t / 0.10f).coerceIn(0f, 1f)
-                val liftScale = if (t <= 0.14f) (1f + tensionFrac * 0.025f) * detentPop.value else detentPop.value
-                val liftOffsetPx = with(density) {
-                    val liftDp = if (t <= 0.10f) {
-                        -18.dp * tensionFrac
-                    } else {
-                        -18.dp * (1f - ((t - 0.10f) / 0.14f).coerceIn(0f, 1f))
+                } else {
+                    // Single morphing container: Pill (t=0) <-> Full-Bleed Edge-to-Edge Player (t=1)
+                    val dismissThresholdPx = (miniBarWidthPx * 0.32f).coerceAtLeast(with(density) { 96.dp.toPx() })
+                    val rightGuardCapPx = with(density) { 36.dp.toPx() }
+                    val unhookPullPx = with(density) { 10.dp.toPx() }
+                    val breakawayPx = with(density) { 36.dp.toPx() }
+                    val dynamicShadowDp = when {
+                        isAmoled -> 0.dp
+                        t <= 0.10f -> lerp(6.dp, 8.dp, (t / 0.10f).coerceIn(0f, 1f))
+                        else -> lerp(8.dp, 0.dp, ((t - 0.10f) / 0.90f).coerceIn(0f, 1f))
                     }
-                    liftDp.toPx()
-                }
-                val dynamicShadowDp = when {
-                    isAmoled -> 0.dp
-                    t <= 0.10f -> lerp(6.dp, 12.dp, tensionFrac)
-                    else -> lerp(12.dp, 0.dp, ((t - 0.10f) / 0.90f).coerceIn(0f, 1f))
-                }
-                Surface(
-                    shape = RoundedCornerShape(currentCornerDp),
-                    color = lerp(miniBarContainerColor, expandedBottomTint, t),
-                    tonalElevation = if (isAmoled) 0.dp else lerp(4.dp, 0.dp, t),
-                    shadowElevation = dynamicShadowDp,
-                    modifier = Modifier
-                        .then(if (t < 0.98f) Modifier.widthIn(max = lerp(520.dp, 1200.dp, t)) else Modifier)
-                        .fillMaxWidth()
-                        .height(currentHeightDp)
-                        .graphicsLayer {
-                            scaleX = liftScale
-                            scaleY = liftScale
-                            translationY = liftOffsetPx
-                            if (t < 0.05f) {
-                                translationX = swipeX.value
-                                alpha = 1f
-                            }
-                        }
-                        .onSizeChanged { sz ->
-                            if (t <= 0.05f) {
-                                miniBarWidthPx = sz.width.toFloat().coerceAtLeast(1f)
-                                onPillHeightChanged(sz.height)
-                            }
-                        }
-                        // CRITICAL: NEVER wrap pointerInput in `if (t < 0.05f)` — tearing down mid-drag cancels morph!
-                        .pointerInput(fullHeightPx, breakawayPx) {
-                            val touchSlop = viewConfiguration.touchSlop
-                            awaitEachGesture {
-                                val down = awaitFirstDown(requireUnconsumed = false)
-                                val pointerId = down.id
-                                val startExpanded = expandProgress.value >= 0.5f
-                                if (startExpanded || dismissedWithUndo) {
-                                    return@awaitEachGesture
-                                }
-
-                                val velocityTracker = VelocityTracker()
-                                velocityTracker.addPointerInputChange(down)
-                                var totalDx = 0f
-                                var totalDy = 0f
-                                var lockedAxis = 0 // 0 = undecided, 1 = horizontal, 2 = vertical
-                                var consumedByChild = false
-                                var rawUpPx = 0f
-                                var rawSwipeX = 0f
-                                var hasDetached = false
-                                var hasCrossedDismiss = false
-
-                                while (true) {
-                                    val event = awaitPointerEvent()
-                                    val change = event.changes.firstOrNull { it.id == pointerId } ?: break
-                                    if (change.changedToUpIgnoreConsumed()) {
-                                        velocityTracker.addPointerInputChange(change)
-                                        break
-                                    }
-                                    if (change.isConsumed && lockedAxis == 0) {
-                                        consumedByChild = true
-                                    }
-                                    val delta = change.positionChange()
-                                    velocityTracker.addPointerInputChange(change)
-                                    totalDx += delta.x
-                                    totalDy += delta.y
-
-                                    if (lockedAxis == 0) {
-                                        if (abs(totalDx) > touchSlop && abs(totalDx) > abs(totalDy)) {
-                                            lockedAxis = 1
-                                            isActivelyDragging = true
-                                            scope.launch(start = CoroutineStart.UNDISPATCHED) { swipeX.stop() }
-                                        } else if (abs(totalDy) > touchSlop && totalDy < 0f && abs(totalDy) >= abs(totalDx)) {
-                                            lockedAxis = 2
-                                            isActivelyDragging = true
-                                            scope.launch(start = CoroutineStart.UNDISPATCHED) { expandProgress.stop() }
-                                        }
-                                    }
-
-                                    if (lockedAxis == 1) {
-                                        change.consume()
-                                        rawSwipeX += delta.x
-                                        val absRaw = abs(rawSwipeX)
-                                        val mappedX = if (absRaw <= dismissThresholdPx) {
-                                            rawSwipeX * 0.65f
-                                        } else {
-                                            val sign = if (rawSwipeX >= 0f) 1f else -1f
-                                            sign * (dismissThresholdPx * 0.65f + (absRaw - dismissThresholdPx))
-                                        }
-                                        val crossedNow = absRaw >= dismissThresholdPx
-                                        if (crossedNow != hasCrossedDismiss) {
-                                            hasCrossedDismiss = crossedNow
-                                            hostView.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
-                                        }
-                                        scope.launch(start = CoroutineStart.UNDISPATCHED) { swipeX.snapTo(mappedX) }
-                                    } else if (lockedAxis == 2) {
-                                        change.consume()
-                                        rawUpPx = (rawUpPx - delta.y).coerceAtLeast(0f)
-                                        val detachedNow = rawUpPx >= breakawayPx
-                                        if (detachedNow && !hasDetached) {
-                                            hasDetached = true
-                                            hostView.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
-                                            scope.launch(start = CoroutineStart.UNDISPATCHED) {
-                                                detentPop.snapTo(1.036f)
-                                                detentPop.animateTo(
-                                                    1f,
-                                                    spring(
-                                                        dampingRatio = 0.56f,
-                                                        stiffness = Spring.StiffnessMedium,
-                                                    ),
-                                                )
-                                            }
-                                        } else if (!detachedNow && hasDetached) {
-                                            hasDetached = false
-                                            hostView.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
-                                        }
-
-                                        val nextProgress = if (rawUpPx <= breakawayPx) {
-                                            // Phase 1: solid tethered upward lift (0f -> 0.10f)
-                                            val damped = (rawUpPx / breakawayPx).coerceIn(0f, 1f)
-                                            damped * 0.10f
-                                        } else {
-                                            // Phase 3: free 1:1 flight BOTH up and down seamlessly
-                                            (0.10f + ((rawUpPx - breakawayPx) / (fullHeightPx * 0.62f)) * 0.90f)
-                                                .coerceIn(0.10f, 1f)
-                                        }
-                                        scope.launch(start = CoroutineStart.UNDISPATCHED) { expandProgress.snapTo(nextProgress) }
-                                    }
-                                }
-
-                                val velocity = velocityTracker.calculateVelocity()
-                                when (lockedAxis) {
-                                    1 -> {
-                                        isActivelyDragging = false
-                                        if (hasCrossedDismiss || abs(velocity.x) > 1200f && abs(rawSwipeX) > dismissThresholdPx * 0.45f) {
-                                            val sign = if (rawSwipeX >= 0f) 1f else -1f
-                                            wasPlayingBeforeDismiss = isPlaying
-                                            if (isPlaying) onTogglePlayPause()
-                                            scope.launch {
-                                                swipeX.animateTo(sign * miniBarWidthPx, tween(160))
-                                                dismissedWithUndo = true
-                                            }
-                                        } else {
-                                            scope.launch {
-                                                swipeX.animateTo(
-                                                    0f,
-                                                    spring(
-                                                        dampingRatio = 0.62f,
-                                                        stiffness = 750f,
-                                                    ),
-                                                )
-                                            }
-                                        }
-                                    }
-                                    2 -> {
-                                        val shouldExpand = expandProgress.value >= 0.22f || velocity.y < -650f
-                                        if (shouldExpand) {
-                                            expandToFullBleed()
-                                        } else {
-                                            collapseToMiniBar()
-                                        }
-                                    }
-                                    else -> {
-                                        if (!consumedByChild && expandProgress.value < 0.05f) {
-                                            expandToFullBleed()
-                                        }
-                                    }
-                                }
-                            }
-                        },
-                ) {
-                    Box(
+                    Surface(
+                        shape = RoundedCornerShape(currentCornerDp),
+                        color = liveCanvasColor,
+                        tonalElevation = 0.dp,
+                        shadowElevation = dynamicShadowDp,
                         modifier = Modifier
-                            .fillMaxSize()
-                            .background(
-                                Brush.verticalGradient(
-                                    colors = listOf(
-                                        lerp(miniBarContainerColor, expandedTopTint, t),
-                                        lerp(miniBarContainerColor, expandedBottomTint, t),
-                                    ),
-                                ),
-                            ),
-                    ) {
-                        // Layer 1: Crisp Pixel Music Mini-Bar content (52dp Thumbnail + Title/Subtitle + Customizable Controls)
-                        if (miniContentAlpha > 0.01f) {
-                            Box(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .height(pillHeightDp)
-                                    .align(Alignment.BottomCenter)
-                                    .alpha(miniContentAlpha),
-                            ) {
-                                Row(
-                                    modifier = Modifier
-                                        .fillMaxSize()
-                                        .padding(start = 11.dp, end = 12.dp, top = 8.dp, bottom = 10.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                                ) {
-                                    ExpressiveSpinningCoverFrame(
-                                        coverImage = ttsState.bookCover,
-                                        title = displayBookTitle,
-                                        fileType = ttsState.bookFileType,
-                                        thumbnailShape = thumbnailShape,
-                                        spinDeg = cloverSpinDeg,
-                                        showText = false,
-                                        layered25D = false,
-                                        modifier = Modifier.size(52.dp),
-                                    )
-
-                                    Column(
-                                        modifier = Modifier.weight(1f),
-                                        verticalArrangement = Arrangement.spacedBy(2.dp),
-                                    ) {
-                                        Text(
-                                            text = ttsState.chapterTitle.ifBlank { displayBookTitle },
-                                            style = MaterialTheme.typography.titleSmall,
-                                            fontWeight = FontWeight.Bold,
-                                            color = miniBarOnSurface,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis,
-                                        )
-                                        Text(
-                                            text = "$displayBookTitle · $fullEngineLabel",
-                                            style = MaterialTheme.typography.labelSmall,
-                                            color = miniBarOnSurfaceVariant,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis,
-                                        )
+                            .then(if (t < 0.98f) Modifier.widthIn(max = lerp(520.dp, 1200.dp, t)) else Modifier)
+                            .fillMaxWidth()
+                            .height(currentHeightDp)
+                            .graphicsLayer {
+                                if (t < 0.05f) {
+                                    translationX = swipeX.value + unhookOffset.value
+                                    alpha = 1f
+                                }
+                            }
+                            .onSizeChanged { sz ->
+                                if (t <= 0.05f) {
+                                    miniBarWidthPx = sz.width.toFloat().coerceAtLeast(1f)
+                                    onPillHeightChanged(sz.height)
+                                }
+                            }
+                            // CRITICAL: NEVER wrap pointerInput in `if (t < 0.05f)` — tearing down mid-drag cancels morph!
+                            .pointerInput(fullHeightPx, breakawayPx, rightGuardCapPx, unhookPullPx) {
+                                val touchSlop = viewConfiguration.touchSlop
+                                awaitEachGesture {
+                                    val down = awaitFirstDown(requireUnconsumed = false)
+                                    val pointerId = down.id
+                                    val startExpanded = expandProgress.value >= 0.5f
+                                    if (startExpanded || dismissedWithUndo) {
+                                        return@awaitEachGesture
                                     }
 
-                                    Row(
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(2.dp),
-                                    ) {
-                                        val showPrev = miniBarControlStyle == "PLAY_PREV" || miniBarControlStyle == "THREE_BUTTONS"
-                                        val showNext = miniBarControlStyle == "PLAY_NEXT" || miniBarControlStyle == "THREE_BUTTONS"
+                                    val velocityTracker = VelocityTracker()
+                                    velocityTracker.addPointerInputChange(down)
+                                    var totalDx = 0f
+                                    var totalDy = 0f
+                                    var lockedAxis = 0 // 0 = undecided, 1 = horizontal, 2 = vertical
+                                    var consumedByChild = false
+                                    var rawUpPx = 0f
+                                    var rawSwipeX = 0f
+                                    var hasDetached = false
+                                    var hasCrossedDismiss = false
 
-                                        if (showPrev) {
-                                            IconButton(
-                                                onClick = onSkipPrev,
-                                                enabled = ttsState.canSkipPrev,
-                                                modifier = Modifier.size(38.dp),
-                                            ) {
-                                                Icon(
-                                                    imageVector = Icons.Rounded.SkipPrevious,
-                                                    contentDescription = stringResource(R.string.tts_action_prev),
-                                                    tint = miniBarOnSurface.copy(alpha = if (ttsState.canSkipPrev) 1f else 0.36f),
-                                                    modifier = Modifier.size(22.dp),
-                                                )
+                                    while (true) {
+                                        val event = awaitPointerEvent()
+                                        val change = event.changes.firstOrNull { it.id == pointerId } ?: break
+                                        if (change.changedToUpIgnoreConsumed()) {
+                                            velocityTracker.addPointerInputChange(change)
+                                            break
+                                        }
+                                        if (change.isConsumed && lockedAxis == 0) {
+                                            consumedByChild = true
+                                        }
+                                        val delta = change.positionChange()
+                                        velocityTracker.addPointerInputChange(change)
+                                        totalDx += delta.x
+                                        totalDy += delta.y
+
+                                        if (lockedAxis == 0) {
+                                            if (abs(totalDx) > touchSlop && abs(totalDx) > abs(totalDy)) {
+                                                lockedAxis = 1
+                                                isActivelyDragging = true
+                                                scope.launch(start = CoroutineStart.UNDISPATCHED) {
+                                                    swipeX.stop()
+                                                    unhookOffset.stop()
+                                                }
+                                            } else if (abs(totalDy) > touchSlop && totalDy < 0f && abs(totalDy) >= abs(totalDx)) {
+                                                lockedAxis = 2
+                                                isActivelyDragging = true
+                                                scope.launch(start = CoroutineStart.UNDISPATCHED) { expandProgress.stop() }
                                             }
                                         }
 
-                                        Surface(
-                                            onClick = onTogglePlayPause,
-                                            shape = CircleShape,
-                                            color = coverPlayBg,
-                                            contentColor = coverPlayFg,
-                                            modifier = Modifier.size(44.dp),
-                                        ) {
-                                            Box(contentAlignment = Alignment.Center) {
-                                                if (showLoadingRing) {
-                                                    ExpressiveLoadingIndicator(
-                                                        modifier = Modifier.size(20.dp),
-                                                        strokeWidth = 2.dp,
-                                                        color = coverPlayFg,
-                                                    )
+                                        if (lockedAxis == 1) {
+                                            change.consume()
+                                            rawSwipeX += delta.x
+                                            if (rawSwipeX >= 0f) {
+                                                // Right-swipe guarded with tight elastic resistance (~0.25x, capped)
+                                                val mappedRight = (rawSwipeX * 0.25f).coerceAtMost(rightGuardCapPx)
+                                                if (hasCrossedDismiss) {
+                                                    hasCrossedDismiss = false
+                                                    scope.launch(start = CoroutineStart.UNDISPATCHED) {
+                                                        unhookOffset.animateTo(
+                                                            0f,
+                                                            spring(dampingRatio = Spring.DampingRatioNoBouncy, stiffness = 900f),
+                                                        )
+                                                    }
+                                                }
+                                                scope.launch(start = CoroutineStart.UNDISPATCHED) { swipeX.snapTo(mappedRight) }
+                                            } else {
+                                                // Left-swipe tethered (~0.55x) up to 32% breakaway threshold, then unhook
+                                                val leftDist = -rawSwipeX
+                                                val mappedLeft = if (leftDist <= dismissThresholdPx) {
+                                                    -(leftDist * 0.55f)
                                                 } else {
-                                                    Icon(
-                                                        imageVector = if (isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
-                                                        contentDescription = stringResource(
-                                                            if (isPlaying) R.string.tts_action_pause else R.string.tts_action_play,
+                                                    -(dismissThresholdPx * 0.55f + (leftDist - dismissThresholdPx))
+                                                }
+                                                val crossedNow = leftDist >= dismissThresholdPx
+                                                if (crossedNow != hasCrossedDismiss) {
+                                                    hasCrossedDismiss = crossedNow
+                                                    hostView.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+                                                    scope.launch(start = CoroutineStart.UNDISPATCHED) {
+                                                        unhookOffset.animateTo(
+                                                            if (crossedNow) -unhookPullPx else 0f,
+                                                            spring(dampingRatio = Spring.DampingRatioNoBouncy, stiffness = 900f),
+                                                        )
+                                                    }
+                                                }
+                                                scope.launch(start = CoroutineStart.UNDISPATCHED) { swipeX.snapTo(mappedLeft) }
+                                            }
+                                        } else if (lockedAxis == 2) {
+                                            change.consume()
+                                            rawUpPx = (rawUpPx - delta.y).coerceAtLeast(0f)
+                                            val detachedNow = rawUpPx >= breakawayPx
+                                            if (detachedNow && !hasDetached) {
+                                                hasDetached = true
+                                                hostView.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+                                            } else if (!detachedNow && hasDetached) {
+                                                hasDetached = false
+                                                hostView.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+                                            }
+
+                                            val nextProgress = if (rawUpPx <= breakawayPx) {
+                                                val damped = (rawUpPx / breakawayPx).coerceIn(0f, 1f)
+                                                damped * 0.10f
+                                            } else {
+                                                (0.10f + ((rawUpPx - breakawayPx) / (fullHeightPx * 0.62f)) * 0.90f)
+                                                    .coerceIn(0.10f, 1f)
+                                            }
+                                            scope.launch(start = CoroutineStart.UNDISPATCHED) { expandProgress.snapTo(nextProgress) }
+                                        }
+                                    }
+
+                                    val velocity = velocityTracker.calculateVelocity()
+                                    when (lockedAxis) {
+                                        1 -> {
+                                            isActivelyDragging = false
+                                            val leftDismissTriggered = rawSwipeX < 0f && (
+                                                hasCrossedDismiss ||
+                                                    (velocity.x < -1200f && (-rawSwipeX) > dismissThresholdPx * 0.45f)
+                                                )
+                                            if (leftDismissTriggered) {
+                                                wasPlayingBeforeDismiss = isPlaying
+                                                if (isPlaying) onTogglePlayPause()
+                                                scope.launch {
+                                                    swipeX.animateTo(-(miniBarWidthPx + rightGuardCapPx), tween(160))
+                                                    unhookOffset.snapTo(0f)
+                                                    dismissedWithUndo = true
+                                                }
+                                            } else {
+                                                scope.launch {
+                                                    unhookOffset.animateTo(
+                                                        0f,
+                                                        spring(
+                                                            dampingRatio = Spring.DampingRatioNoBouncy,
+                                                            stiffness = 850f,
                                                         ),
-                                                        modifier = Modifier.size(24.dp),
+                                                    )
+                                                }
+                                                scope.launch {
+                                                    swipeX.animateTo(
+                                                        0f,
+                                                        spring(
+                                                            dampingRatio = Spring.DampingRatioNoBouncy,
+                                                            stiffness = 850f,
+                                                        ),
                                                     )
                                                 }
                                             }
                                         }
-
-                                        if (showNext) {
-                                            IconButton(
-                                                onClick = onSkipNext,
-                                                enabled = ttsState.canSkipNext,
-                                                modifier = Modifier.size(38.dp),
-                                            ) {
-                                                Icon(
-                                                    imageVector = Icons.Rounded.SkipNext,
-                                                    contentDescription = stringResource(R.string.tts_action_next),
-                                                    tint = miniBarOnSurface.copy(alpha = if (ttsState.canSkipNext) 1f else 0.36f),
-                                                    modifier = Modifier.size(22.dp),
-                                                )
+                                        2 -> {
+                                            val shouldExpand = expandProgress.value >= 0.22f || velocity.y < -650f
+                                            if (shouldExpand) {
+                                                expandToFullBleed()
+                                            } else {
+                                                collapseToMiniBar()
+                                            }
+                                        }
+                                        else -> {
+                                            if (!consumedByChild && expandProgress.value < 0.05f) {
+                                                expandToFullBleed()
                                             }
                                         }
                                     }
                                 }
-
-                                // Hairline progress bar along bottom edge
+                            },
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .background(liveCanvasColor)
+                                .clipToBounds(),
+                        ) {
+                            // Layer 1: Crisp Pixel Music Mini-Bar content (52dp Thumbnail + Title/Subtitle + Customizable Controls)
+                            if (miniContentAlpha > 0.01f) {
                                 Box(
                                     modifier = Modifier
-                                        .align(Alignment.BottomCenter)
                                         .fillMaxWidth()
-                                        .height(3.dp)
-                                        .background(progressAccentColor.copy(alpha = 0.18f)),
+                                        .height(pillHeightDp)
+                                        .align(Alignment.BottomCenter)
+                                        .alpha(miniContentAlpha),
                                 ) {
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxSize()
+                                            .padding(start = 11.dp, end = 12.dp, top = 8.dp, bottom = 10.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                    ) {
+                                        ExpressiveSpinningCoverFrame(
+                                            coverImage = ttsState.bookCover,
+                                            title = displayBookTitle,
+                                            fileType = ttsState.bookFileType,
+                                            thumbnailShape = thumbnailShape,
+                                            spinDeg = cloverSpinDeg,
+                                            showText = false,
+                                            layered25D = false,
+                                            modifier = Modifier.size(52.dp),
+                                        )
+
+                                        Column(
+                                            modifier = Modifier.weight(1f),
+                                            verticalArrangement = Arrangement.spacedBy(2.dp),
+                                        ) {
+                                            Text(
+                                                text = ttsState.chapterTitle.ifBlank { displayBookTitle },
+                                                style = MaterialTheme.typography.titleSmall,
+                                                fontWeight = FontWeight.Bold,
+                                                color = miniBarOnSurface,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                            )
+                                            Text(
+                                                text = "$displayBookTitle · $fullEngineLabel",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = miniBarOnSurfaceVariant,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                            )
+                                        }
+
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(2.dp),
+                                        ) {
+                                            val showPrev = miniBarControlStyle == "PLAY_PREV" || miniBarControlStyle == "THREE_BUTTONS"
+                                            val showNext = miniBarControlStyle == "PLAY_NEXT" || miniBarControlStyle == "THREE_BUTTONS"
+
+                                            if (showPrev) {
+                                                Surface(
+                                                    onClick = onSkipPrev,
+                                                    enabled = ttsState.canSkipPrev,
+                                                    shape = CircleShape,
+                                                    color = Color.Transparent,
+                                                    contentColor = miniBarOnSurface.copy(alpha = if (ttsState.canSkipPrev) 1f else 0.36f),
+                                                    modifier = Modifier.size(38.dp),
+                                                ) {
+                                                    Box(contentAlignment = Alignment.Center) {
+                                                        Icon(
+                                                            imageVector = Icons.Rounded.SkipPrevious,
+                                                            contentDescription = stringResource(R.string.tts_action_prev),
+                                                            modifier = Modifier.size(22.dp),
+                                                        )
+                                                    }
+                                                }
+                                            }
+
+                                            Surface(
+                                                onClick = onTogglePlayPause,
+                                                shape = CircleShape,
+                                                color = coverPlayBg,
+                                                contentColor = coverPlayFg,
+                                                modifier = Modifier.size(44.dp),
+                                            ) {
+                                                Box(contentAlignment = Alignment.Center) {
+                                                    if (showLoadingRing) {
+                                                        ExpressiveLoadingIndicator(
+                                                            modifier = Modifier.size(20.dp),
+                                                            strokeWidth = 2.dp,
+                                                            color = coverPlayFg,
+                                                        )
+                                                    } else {
+                                                        Icon(
+                                                            imageVector = if (isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
+                                                            contentDescription = stringResource(
+                                                                if (isPlaying) R.string.tts_action_pause else R.string.tts_action_play,
+                                                            ),
+                                                            modifier = Modifier.size(24.dp),
+                                                        )
+                                                    }
+                                                }
+                                            }
+
+                                            if (showNext) {
+                                                Surface(
+                                                    onClick = onSkipNext,
+                                                    enabled = ttsState.canSkipNext,
+                                                    shape = CircleShape,
+                                                    color = Color.Transparent,
+                                                    contentColor = miniBarOnSurface.copy(alpha = if (ttsState.canSkipNext) 1f else 0.36f),
+                                                    modifier = Modifier.size(38.dp),
+                                                ) {
+                                                    Box(contentAlignment = Alignment.Center) {
+                                                        Icon(
+                                                            imageVector = Icons.Rounded.SkipNext,
+                                                            contentDescription = stringResource(R.string.tts_action_next),
+                                                            modifier = Modifier.size(22.dp),
+                                                        )
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+
+                                    // Hairline progress bar along bottom edge
                                     Box(
                                         modifier = Modifier
-                                            .fillMaxHeight()
-                                            .fillMaxWidth(chapterProgress)
-                                            .background(progressAccentColor),
-                                    )
+                                            .align(Alignment.BottomCenter)
+                                            .fillMaxWidth()
+                                            .height(3.dp)
+                                            .background(progressAccentColor.copy(alpha = 0.18f)),
+                                    ) {
+                                        Box(
+                                            modifier = Modifier
+                                                .fillMaxHeight()
+                                                .fillMaxWidth(chapterProgress)
+                                                .background(progressAccentColor),
+                                        )
+                                    }
                                 }
                             }
-                        }
 
-                        // Layer 2: Full-Bleed Pure Pixel Music Expanded Player
-                        if (expandedContentAlpha > 0.01f) {
-                            Box(
-                                modifier = Modifier
-                                    .fillMaxSize()
-                                    .alpha(expandedContentAlpha),
-                            ) {
-                                ExpandedNowPlayingFloatingSheet(
-                                    ttsState = ttsState,
-                                    shortEngineLabel = shortEngineLabel,
-                                    liveEngineEnum = liveEngineEnum,
-                                    playerButtonStyle = playerButtonStyle,
-                                    hasGeminiKeys = hasGeminiKeys,
-                                    endOfChapterSleepArmed = endOfChapterSleepArmed,
-                                    chapterProgress = chapterProgress,
-                                    bufferedRanges = bufferedRanges,
-                                    cloverSpinDeg = cloverSpinDeg,
-                                    thumbnailShape = thumbnailShape,
-                                    showLoadingRing = showLoadingRing,
-                                    sheetBottomTint = expandedBottomTint,
-                                    coverAccentBg = coverPlayBg,
-                                    coverAccentFg = coverPlayFg,
-                                    onDragDownDelta = { dragAmount ->
-                                        isActivelyDragging = true
-                                        val next = (expandProgress.value - dragAmount / (fullHeightPx * 0.62f))
-                                            .coerceIn(0f, 1f)
-                                        scope.launch(start = CoroutineStart.UNDISPATCHED) { expandProgress.snapTo(next) }
-                                    },
-                                    onDragDownFinished = { velocityY ->
-                                        if (expandProgress.value <= 0.78f || velocityY > 650f) collapseToMiniBar()
-                                        else expandToFullBleed()
-                                    },
-                                    onRememberSheetMode = onRememberSheetMode,
-                                    onDismiss = collapseToMiniBar,
-                                    onTogglePlayPause = onTogglePlayPause,
-                                    onSkipPrev = onSkipPrev,
-                                    onSkipNext = onSkipNext,
-                                    onSpeedChange = onSpeedChange,
-                                    onScrubFinished = onScrubFinished,
-                                    onSeekToSentence = onSeekToSentence,
-                                    onSelectEngine = onSelectEngine,
-                                    onSelectGeminiModel = onSelectGeminiModel,
-                                    onSelectGeminiVoice = onSelectGeminiVoice,
-                                    onSelectEdgeVoice = onSelectEdgeVoice,
-                                    onSelectSleepMinutes = onSelectSleepMinutes,
-                                    onSelectSleepEndOfChapter = onSelectSleepEndOfChapter,
-                                    onReadAlong = {
-                                        collapseToMiniBar()
-                                        onReadAlong()
-                                    },
-                                    modifier = Modifier.fillMaxSize(),
-                                )
+                            // Layer 2: Full-Bleed Pure Pixel Music Expanded Player inside a fixed full-viewport inner box
+                            if (expandedContentAlpha > 0.01f) {
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxSize()
+                                        .wrapContentSize(align = Alignment.TopCenter, unbounded = true)
+                                        .size(width = fullWidthDp, height = fullHeightDp)
+                                        .graphicsLayer { alpha = expandedContentAlpha },
+                                ) {
+                                    ExpandedNowPlayingFloatingSheet(
+                                        ttsState = ttsState,
+                                        shortEngineLabel = shortEngineLabel,
+                                        liveEngineEnum = liveEngineEnum,
+                                        playerButtonStyle = playerButtonStyle,
+                                        hasGeminiKeys = hasGeminiKeys,
+                                        endOfChapterSleepArmed = endOfChapterSleepArmed,
+                                        chapterProgress = chapterProgress,
+                                        bufferedRanges = effectiveBufferedRanges,
+                                        cloverSpinDeg = cloverSpinDeg,
+                                        thumbnailShape = thumbnailShape,
+                                        showLoadingRing = showLoadingRing,
+                                        sheetBottomTint = liveCanvasColor,
+                                        coverAccentBg = coverPlayBg,
+                                        coverAccentFg = coverPlayFg,
+                                        onDragDownDelta = { dragAmount ->
+                                            isActivelyDragging = true
+                                            val next = (expandProgress.value - dragAmount / (fullHeightPx * 0.62f))
+                                                .coerceIn(0f, 1f)
+                                            scope.launch(start = CoroutineStart.UNDISPATCHED) { expandProgress.snapTo(next) }
+                                        },
+                                        onDragDownFinished = { velocityY ->
+                                            if (expandProgress.value <= 0.78f || velocityY > 650f) collapseToMiniBar()
+                                            else expandToFullBleed()
+                                        },
+                                        onRememberSheetMode = onRememberSheetMode,
+                                        onDismiss = collapseToMiniBar,
+                                        onTogglePlayPause = onTogglePlayPause,
+                                        onSkipPrev = onSkipPrev,
+                                        onSkipNext = onSkipNext,
+                                        onSpeedChange = onSpeedChange,
+                                        onScrubFinished = onScrubFinished,
+                                        onSeekToSentence = onSeekToSentence,
+                                        onSelectEngine = onSelectEngine,
+                                        onSelectGeminiModel = onSelectGeminiModel,
+                                        onSelectGeminiVoice = onSelectGeminiVoice,
+                                        onSelectEdgeVoice = onSelectEdgeVoice,
+                                        onSelectSleepMinutes = onSelectSleepMinutes,
+                                        onSelectSleepEndOfChapter = onSelectSleepEndOfChapter,
+                                        onReadAlong = {
+                                            collapseToMiniBar()
+                                            onReadAlong()
+                                        },
+                                        modifier = Modifier.fillMaxSize(),
+                                    )
+                                }
                             }
                         }
                     }
@@ -1401,6 +1558,27 @@ private fun ExpandedNowPlayingFloatingSheet(
         onRememberSheetMode(next.name)
     }
 
+    val isLightCanvas = sheetBottomTint.luminance() > 0.45f
+    val sheetOnSurface = if (isLightCanvas) Color(0xFF141418) else Color(0xFFF5F5F8)
+    val sheetOnSurfaceVariant = sheetOnSurface.copy(alpha = 0.70f)
+    val sheetTonalPillBg = if (isAmoled) {
+        Color(0xFF1A1A20)
+    } else {
+        lerp(sheetBottomTint, sheetOnSurface, if (isLightCanvas) 0.08f else 0.11f)
+    }
+    val readAlongBg = if (isAmoled) {
+        Color(0xFF1E1E26)
+    } else {
+        lerp(sheetBottomTint, coverAccentBg, if (isLightCanvas) 0.18f else 0.28f)
+    }
+    val activeSyncTextColor = if (isAmoled) {
+        MaterialTheme.colorScheme.primary
+    } else if (isLightCanvas) {
+        lerp(coverAccentBg, Color.Black, 0.16f)
+    } else {
+        lerp(coverAccentBg, Color.White, 0.22f)
+    }
+
     Box(
         modifier = modifier
             .fillMaxSize()
@@ -1426,8 +1604,8 @@ private fun ExpandedNowPlayingFloatingSheet(
                 Surface(
                     onClick = onDismiss,
                     shape = CircleShape,
-                    color = if (isAmoled) Color(0xFF1A1A20) else MaterialTheme.colorScheme.surfaceContainerHigh,
-                    contentColor = MaterialTheme.colorScheme.onSurface,
+                    color = sheetTonalPillBg,
+                    contentColor = sheetOnSurface,
                     modifier = Modifier.size(40.dp),
                 ) {
                     Box(contentAlignment = Alignment.Center) {
@@ -1449,7 +1627,7 @@ private fun ExpandedNowPlayingFloatingSheet(
                         text = chapterHeaderSubtitle,
                         style = MaterialTheme.typography.labelMedium,
                         fontWeight = FontWeight.Medium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        color = sheetOnSurfaceVariant,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
@@ -1458,8 +1636,8 @@ private fun ExpandedNowPlayingFloatingSheet(
                 Surface(
                     onClick = onReadAlong,
                     shape = CircleShape,
-                    color = MaterialTheme.colorScheme.primaryContainer,
-                    contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
+                    color = readAlongBg,
+                    contentColor = sheetOnSurface,
                 ) {
                     Row(
                         modifier = Modifier.padding(horizontal = 13.dp, vertical = 8.dp),
@@ -1509,14 +1687,18 @@ private fun ExpandedNowPlayingFloatingSheet(
                             layered25D = true,
                             modifier = Modifier
                                 .size(196.dp)
-                                .clickable { shapeIdx = (shapeIdx + 1) % CuratedCoverArtShapes.size },
+                                .clip(RoundedCornerShape(18.dp))
+                                .clickable(
+                                    interactionSource = remember { MutableInteractionSource() },
+                                    indication = ripple(),
+                                ) { shapeIdx = (shapeIdx + 1) % CuratedCoverArtShapes.size },
                         )
                         Spacer(modifier = Modifier.height(12.dp))
                         Text(
                             text = displayChapterTitle,
                             style = MaterialTheme.typography.titleMedium,
                             fontWeight = FontWeight.Bold,
-                            color = MaterialTheme.colorScheme.onSurface,
+                            color = sheetOnSurface,
                             textAlign = TextAlign.Center,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
@@ -1524,7 +1706,7 @@ private fun ExpandedNowPlayingFloatingSheet(
                         Text(
                             text = displayBookTitle,
                             style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            color = sheetOnSurfaceVariant,
                             textAlign = TextAlign.Center,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
@@ -1540,6 +1722,8 @@ private fun ExpandedNowPlayingFloatingSheet(
                         FadedSyncedTextView(
                             ttsState = ttsState,
                             sheetBg = sheetBottomTint,
+                            sheetOnSurface = sheetOnSurface,
+                            activeTextColor = activeSyncTextColor,
                             onSeekToSentence = onSeekToSentence,
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -1549,6 +1733,7 @@ private fun ExpandedNowPlayingFloatingSheet(
                         ExpandedSheetPlaybackControls(
                             ttsState = ttsState,
                             shortEngineLabel = shortEngineLabel,
+                            liveEngineEnum = liveEngineEnum,
                             playerButtonStyle = playerButtonStyle,
                             sleepBadge = sleepBadge,
                             activePopover = activePopover,
@@ -1557,6 +1742,9 @@ private fun ExpandedNowPlayingFloatingSheet(
                             totalSentences = totalSentences,
                             isPlaying = isPlaying,
                             showLoadingRing = showLoadingRing,
+                            sheetBg = sheetBottomTint,
+                            sheetOnSurface = sheetOnSurface,
+                            sheetOnSurfaceVariant = sheetOnSurfaceVariant,
                             coverAccentBg = coverAccentBg,
                             coverAccentFg = coverAccentFg,
                             onScrubChange = { next ->
@@ -1615,13 +1803,19 @@ private fun ExpandedNowPlayingFloatingSheet(
                                     layered25D = true,
                                     modifier = Modifier
                                         .size(coverSizeDp)
-                                        .clickable { shapeIdx = (shapeIdx + 1) % CuratedCoverArtShapes.size },
+                                        .clip(RoundedCornerShape(18.dp))
+                                        .clickable(
+                                            interactionSource = remember { MutableInteractionSource() },
+                                            indication = ripple(),
+                                        ) { shapeIdx = (shapeIdx + 1) % CuratedCoverArtShapes.size },
                                 )
                             }
                         } else {
                             FadedSyncedTextView(
                                 ttsState = ttsState,
                                 sheetBg = sheetBottomTint,
+                                sheetOnSurface = sheetOnSurface,
+                                activeTextColor = activeSyncTextColor,
                                 onSeekToSentence = onSeekToSentence,
                                 modifier = Modifier.fillMaxSize(),
                             )
@@ -1647,14 +1841,14 @@ private fun ExpandedNowPlayingFloatingSheet(
                             text = displayChapterTitle,
                             style = MaterialTheme.typography.titleLarge,
                             fontWeight = FontWeight.Bold,
-                            color = MaterialTheme.colorScheme.onSurface,
+                            color = sheetOnSurface,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                         )
                         Text(
                             text = displayBookTitle,
                             style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            color = sheetOnSurfaceVariant,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                         )
@@ -1664,18 +1858,8 @@ private fun ExpandedNowPlayingFloatingSheet(
                     Surface(
                         onClick = toggleModeAction,
                         shape = CircleShape,
-                        color = if (inTextMode) {
-                            MaterialTheme.colorScheme.primary
-                        } else if (isAmoled) {
-                            Color(0xFF1A1A20)
-                        } else {
-                            MaterialTheme.colorScheme.surfaceContainerHigh
-                        },
-                        contentColor = if (inTextMode) {
-                            MaterialTheme.colorScheme.onPrimary
-                        } else {
-                            MaterialTheme.colorScheme.onSurfaceVariant
-                        },
+                        color = if (inTextMode) coverAccentBg else sheetTonalPillBg,
+                        contentColor = if (inTextMode) coverAccentFg else sheetOnSurfaceVariant,
                         modifier = Modifier.size(42.dp),
                     ) {
                         Box(contentAlignment = Alignment.Center) {
@@ -1697,6 +1881,7 @@ private fun ExpandedNowPlayingFloatingSheet(
                 ExpandedSheetPlaybackControls(
                     ttsState = ttsState,
                     shortEngineLabel = shortEngineLabel,
+                    liveEngineEnum = liveEngineEnum,
                     playerButtonStyle = playerButtonStyle,
                     sleepBadge = sleepBadge,
                     activePopover = activePopover,
@@ -1705,6 +1890,9 @@ private fun ExpandedNowPlayingFloatingSheet(
                     totalSentences = totalSentences,
                     isPlaying = isPlaying,
                     showLoadingRing = showLoadingRing,
+                    sheetBg = sheetBottomTint,
+                    sheetOnSurface = sheetOnSurface,
+                    sheetOnSurfaceVariant = sheetOnSurfaceVariant,
                     coverAccentBg = coverAccentBg,
                     coverAccentFg = coverAccentFg,
                     onScrubChange = { next ->
@@ -1793,6 +1981,7 @@ private fun ExpandedNowPlayingFloatingSheet(
 private fun ExpandedSheetPlaybackControls(
     ttsState: TtsState,
     shortEngineLabel: String,
+    liveEngineEnum: TTSEngineType,
     playerButtonStyle: PlayerButtonStyle,
     sleepBadge: String?,
     activePopover: OuterDockPopover,
@@ -1801,6 +1990,9 @@ private fun ExpandedSheetPlaybackControls(
     totalSentences: Int,
     isPlaying: Boolean,
     showLoadingRing: Boolean,
+    sheetBg: Color = MaterialTheme.colorScheme.surface,
+    sheetOnSurface: Color = MaterialTheme.colorScheme.onSurface,
+    sheetOnSurfaceVariant: Color = MaterialTheme.colorScheme.onSurfaceVariant,
     coverAccentBg: Color = MaterialTheme.colorScheme.primary,
     coverAccentFg: Color = MaterialTheme.colorScheme.onPrimary,
     onScrubChange: (Float) -> Unit,
@@ -1817,14 +2009,13 @@ private fun ExpandedSheetPlaybackControls(
     val elapsedText = formatNowPlayingTime(elapsedMs)
     val totalText = formatNowPlayingTime(totalMs)
     val isAmoled = LocalAmoledBlack.current || MaterialTheme.colorScheme.background == Color.Black
-    val tintedSurfaces = rememberTintedSurfaceTokens()
     val isClassic = playerButtonStyle == PlayerButtonStyle.CLASSIC_CENTERED
 
     Column(
         modifier = Modifier.fillMaxWidth(),
         verticalArrangement = Arrangement.spacedBy(14.dp),
     ) {
-        // Wavy-on-play buffered scrubber + timestamps
+        // Wavy-on-play buffered scrubber + timestamps (matches inner TtsPlayer wavy track)
         Column(
             modifier = Modifier.fillMaxWidth(),
             verticalArrangement = Arrangement.spacedBy(4.dp),
@@ -1834,11 +2025,16 @@ private fun ExpandedSheetPlaybackControls(
                 onValueChange = onScrubChange,
                 onValueChangeFinished = onScrubFinish,
                 enabled = totalSentences > 1,
+                colors = SliderDefaults.colors(
+                    thumbColor = coverAccentBg,
+                    activeTrackColor = coverAccentBg,
+                    inactiveTrackColor = sheetOnSurface.copy(alpha = 0.22f),
+                ),
                 wavyActiveTrack = true,
-                animateWave = isPlaying,
+                animateWave = isPlaying && !showLoadingRing,
                 bufferedRanges = bufferedRanges,
                 thumbSize = 20.dp,
-                trackHeight = 5.dp,
+                trackHeight = 6.dp,
                 modifier = Modifier.fillMaxWidth(),
             )
             Row(
@@ -1848,12 +2044,12 @@ private fun ExpandedSheetPlaybackControls(
                 Text(
                     text = elapsedText,
                     style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    color = sheetOnSurfaceVariant,
                 )
                 Text(
                     text = totalText,
                     style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    color = sheetOnSurfaceVariant,
                 )
             }
         }
@@ -1880,14 +2076,18 @@ private fun ExpandedSheetPlaybackControls(
             animationSpec = M3Motion.spatialFast(),
             label = "outerNextScale",
         )
-        val skipBg = if (isAmoled) Color(0xFF1B1B22) else MaterialTheme.colorScheme.secondaryContainer
-        val skipFg = if (isAmoled) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSecondaryContainer
+        val skipBg = if (isAmoled) {
+            Color(0xFF1C1C22)
+        } else {
+            androidx.compose.ui.graphics.lerp(sheetBg, coverAccentBg, 0.22f)
+        }
+        val skipFg = sheetOnSurface
 
         if (isClassic) {
             val heroHeight = 76.dp
-            val skipHeight = 60.dp
+            val skipHeight = 64.dp
             val playWidth by animateDpAsState(
-                targetValue = if (isPlaying) 92.dp else 76.dp,
+                targetValue = if (isPlaying) 94.dp else 78.dp,
                 animationSpec = M3Motion.spatialDefault(),
                 label = "outerClassicPlayWidth",
             )
@@ -2128,8 +2328,21 @@ private fun ExpandedSheetPlaybackControls(
         }
 
         // === BOTTOM 3-TILE PURE PIXEL MUSIC DOCK: [ 1.0x | Engine | Sleep ] (NO Stop X, NO redirects) ===
-        val dockOuterBg = if (isAmoled) Color(0xFF0E0E11) else tintedSurfaces.dockOuter
-        val dockTileBg = if (isAmoled) Color(0xFF1A1A20) else tintedSurfaces.dockTile
+        val dockOuterBg = if (isAmoled) {
+            Color(0xFF0E0E11)
+        } else {
+            androidx.compose.ui.graphics.lerp(sheetBg, sheetOnSurface, 0.08f)
+        }
+        val dockTileBg = if (isAmoled) {
+            Color(0xFF1A1A20)
+        } else {
+            androidx.compose.ui.graphics.lerp(sheetBg, coverAccentBg, 0.14f)
+        }
+        val engineIcon = when (liveEngineEnum) {
+            TTSEngineType.GEMINI -> Icons.Rounded.AutoAwesome
+            TTSEngineType.EDGE_TTS -> Icons.Rounded.GraphicEq
+            else -> Icons.Rounded.Memory
+        }
         val dockSpeedTypography = MaterialTheme.typography.copy(
             labelLarge = MaterialTheme.typography.labelLarge.copy(
                 fontSize = 15.sp,
@@ -2152,7 +2365,7 @@ private fun ExpandedSheetPlaybackControls(
             Surface(
                 shape = CircleShape,
                 color = dockOuterBg,
-                contentColor = MaterialTheme.colorScheme.onSurface,
+                contentColor = sheetOnSurface,
                 modifier = Modifier
                     .fillMaxWidth(0.88f)
                     .widthIn(max = 356.dp)
@@ -2183,7 +2396,7 @@ private fun ExpandedSheetPlaybackControls(
                                         speed = ttsState.speed,
                                         onSpeedChange = onSpeedChange,
                                         containerColor = dockTileBg,
-                                        contentColor = MaterialTheme.colorScheme.onSurface,
+                                        contentColor = sheetOnSurface,
                                         showIcon = false,
                                         shape = leftTileShape,
                                         fillTile = true,
@@ -2204,8 +2417,8 @@ private fun ExpandedSheetPlaybackControls(
                                 onClick = onToggleEnginePopover,
                                 interactionSource = engineInteraction,
                                 shape = centerTileShape,
-                                color = if (engineOpen) MaterialTheme.colorScheme.primaryContainer else dockTileBg,
-                                contentColor = if (engineOpen) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurface,
+                                color = if (engineOpen) coverAccentBg else dockTileBg,
+                                contentColor = if (engineOpen) coverAccentFg else sheetOnSurface,
                                 modifier = Modifier
                                     .weight(1f)
                                     .height(52.dp)
@@ -2217,7 +2430,7 @@ private fun ExpandedSheetPlaybackControls(
                                     modifier = Modifier.padding(horizontal = 6.dp),
                                 ) {
                                     Icon(
-                                        imageVector = Icons.Rounded.RecordVoiceOver,
+                                        imageVector = engineIcon,
                                         contentDescription = "Engine",
                                         modifier = Modifier.size(16.dp),
                                     )
@@ -2243,8 +2456,8 @@ private fun ExpandedSheetPlaybackControls(
                                 onClick = onToggleSleepPopover,
                                 interactionSource = sleepInteraction,
                                 shape = rightTileShape,
-                                color = if (sleepActive) MaterialTheme.colorScheme.primaryContainer else dockTileBg,
-                                contentColor = if (sleepActive) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurface,
+                                color = if (sleepActive) coverAccentBg else dockTileBg,
+                                contentColor = if (sleepActive) coverAccentFg else sheetOnSurface,
                                 modifier = Modifier
                                     .weight(1f)
                                     .height(52.dp)
@@ -2567,6 +2780,8 @@ private fun OuterSleepTimerPopover(
 private fun FadedSyncedTextView(
     ttsState: TtsState,
     sheetBg: Color,
+    sheetOnSurface: Color = MaterialTheme.colorScheme.onSurface,
+    activeTextColor: Color = MaterialTheme.colorScheme.primary,
     onSeekToSentence: (Int) -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -2591,14 +2806,14 @@ private fun FadedSyncedTextView(
                 Text(
                     text = stringResource(R.string.tts_no_synced_text),
                     style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    color = sheetOnSurface.copy(alpha = 0.68f),
                 )
             }
         } else {
             LazyColumn(
                 state = listState,
                 contentPadding = PaddingValues(top = 42.dp, bottom = 48.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
                 modifier = Modifier.fillMaxSize(),
             ) {
                 itemsIndexed(sentences) { index, speakSentence ->
@@ -2606,27 +2821,36 @@ private fun FadedSyncedTextView(
                     Text(
                         text = speakSentence.sentence,
                         style = if (isActive) {
-                            MaterialTheme.typography.titleMedium
+                            MaterialTheme.typography.titleLarge.copy(
+                                fontSize = 20.5.sp,
+                                lineHeight = 29.sp,
+                            )
                         } else {
-                            MaterialTheme.typography.bodyLarge
+                            MaterialTheme.typography.bodyLarge.copy(
+                                fontSize = 17.sp,
+                                lineHeight = 25.sp,
+                            )
                         },
                         fontWeight = if (isActive) FontWeight.Bold else FontWeight.Normal,
                         color = if (isActive) {
-                            MaterialTheme.colorScheme.primary
+                            activeTextColor
                         } else {
-                            MaterialTheme.colorScheme.onSurface.copy(alpha = 0.42f)
+                            sheetOnSurface.copy(alpha = 0.45f)
                         },
                         modifier = Modifier
                             .fillMaxWidth()
                             .clip(RoundedCornerShape(12.dp))
-                            .clickable { onSeekToSentence(index) }
-                            .padding(horizontal = 8.dp, vertical = 4.dp),
+                            .clickable(
+                                interactionSource = remember { MutableInteractionSource() },
+                                indication = ripple(),
+                            ) { onSeekToSentence(index) }
+                            .padding(horizontal = 2.dp, vertical = 6.dp),
                     )
                 }
             }
         }
 
-        // Smooth top edge fade
+        // Smooth top edge fade using exact uniform canvas color
         Box(
             modifier = Modifier
                 .align(Alignment.TopCenter)
@@ -2641,7 +2865,7 @@ private fun FadedSyncedTextView(
                 ),
         )
 
-        // Smooth bottom edge fade
+        // Smooth bottom edge fade using exact uniform canvas color
         Box(
             modifier = Modifier
                 .align(Alignment.BottomCenter)

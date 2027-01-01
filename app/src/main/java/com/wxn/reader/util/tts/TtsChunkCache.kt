@@ -16,11 +16,25 @@ import java.util.Locale
 import javax.inject.Inject
 import javax.inject.Singleton
 
+enum class CacheHitKind {
+    EXACT,
+    COMPATIBLE_VOICE_POOL,
+}
+
 data class CachedChunkAudio(
     val audio: PcmAudio,
     val boundaries: List<EdgeBoundary>,
     val pcmPolished: Boolean = false,
     val polishVersion: Int = if (pcmPolished) 1 else 0,
+)
+
+data class CacheLookupResult(
+    val cached: CachedChunkAudio,
+    val hitKind: CacheHitKind,
+    val resolvedFolder: String,
+    val resolvedEngine: String,
+    val resolvedModel: String,
+    val resolvedVoice: String,
 )
 
 /**
@@ -64,51 +78,83 @@ class TtsChunkCache @Inject constructor(
         return poolDirFor(rootDir, key.bookId, key.chapterIndex, key.engine, key.model, key.voice)
     }
 
-    fun get(key: CacheKey): CachedChunkAudio? {
-        val dir = resolveExistingDir(key) ?: return null
-        val wavFile = File(dir, slotFileName(key.chunkIndex))
-        val metaFile = File(dir, slotMetaFileName(key.chunkIndex))
-        if (!wavFile.exists() || wavFile.length() <= 44L) return null
+    fun get(key: CacheKey): CachedChunkAudio? = getDetailed(key)?.cached
 
-        // If a contentHash is supplied on an unpinned live chunk, ensure it matches the same text slice
-        val manifestFile = File(dir, MANIFEST_FILE_NAME)
-        val manifest = if (manifestFile.exists()) {
-            runCatching {
-                OfflineChapterManifest.fromJsonString(manifestFile.readText(Charsets.UTF_8))
-            }.getOrNull()
-        } else {
-            null
-        }
-        if (key.contentHash.isNotEmpty()) {
-            val mc = manifest?.chunks?.firstOrNull { it.chunkIndex == key.chunkIndex }
-            if (mc != null && mc.contentHash.isNotEmpty() && mc.contentHash != key.contentHash) {
-                return null
+    fun getDetailed(key: CacheKey): CacheLookupResult? {
+        val candidates = resolveExistingDirs(key, chunkIndexFilter = key.chunkIndex)
+        for ((dir, hitKind) in candidates) {
+            val wavFile = File(dir, slotFileName(key.chunkIndex))
+            val metaFile = File(dir, slotMetaFileName(key.chunkIndex))
+            if (!wavFile.exists() || wavFile.length() <= 44L) continue
+
+            val manifestFile = File(dir, MANIFEST_FILE_NAME)
+            val manifest = if (manifestFile.exists()) {
+                runCatching {
+                    OfflineChapterManifest.fromJsonString(manifestFile.readText(Charsets.UTF_8))
+                }.getOrNull()
+            } else {
+                null
+            }
+            if (key.contentHash.isNotEmpty()) {
+                val mc = manifest?.chunks?.firstOrNull { it.chunkIndex == key.chunkIndex }
+                if (mc != null && mc.contentHash.isNotEmpty() && mc.contentHash != key.contentHash) {
+                    continue
+                }
+            }
+
+            val cached = try {
+                val audio = readWavFile(wavFile) ?: continue
+                val boundaries = readBoundaries(metaFile)
+                val now = System.currentTimeMillis()
+                wavFile.setLastModified(now)
+                if (metaFile.exists()) metaFile.setLastModified(now)
+                dir.setLastModified(now)
+                CachedChunkAudio(
+                    audio = audio,
+                    boundaries = boundaries,
+                    pcmPolished = manifest?.pcmPolished ?: false,
+                    polishVersion = manifest?.polishVersion ?: if (manifest?.pcmPolished == true) 1 else 0,
+                )
+            } catch (t: Throwable) {
+                Logger.w("TtsChunkCache: failed reading chunk ${key.chunkIndex}: ${t.message}")
+                null
+            }
+            if (cached != null) {
+                return CacheLookupResult(
+                    cached = cached,
+                    hitKind = hitKind,
+                    resolvedFolder = dir.name,
+                    resolvedEngine = manifest?.engine?.ifBlank { key.engine } ?: key.engine,
+                    resolvedModel = manifest?.model?.ifBlank { key.model } ?: key.model,
+                    resolvedVoice = manifest?.voice?.ifBlank { key.voice } ?: key.voice,
+                )
             }
         }
-
-        return try {
-            val audio = readWavFile(wavFile) ?: return null
-            val boundaries = readBoundaries(metaFile)
-            val now = System.currentTimeMillis()
-            wavFile.setLastModified(now)
-            if (metaFile.exists()) metaFile.setLastModified(now)
-            dir.setLastModified(now)
-            CachedChunkAudio(
-                audio = audio,
-                boundaries = boundaries,
-                pcmPolished = manifest?.pcmPolished ?: false,
-                polishVersion = manifest?.polishVersion ?: if (manifest?.pcmPolished == true) 1 else 0,
-            )
-        } catch (t: Throwable) {
-            Logger.w("TtsChunkCache: failed reading chunk ${key.chunkIndex}: ${t.message}")
-            null
-        }
+        return null
     }
 
     fun contains(key: CacheKey): Boolean {
-        val dir = resolveExistingDir(key) ?: return false
-        val wavFile = File(dir, slotFileName(key.chunkIndex))
-        return wavFile.exists() && wavFile.length() > 44L
+        val candidates = resolveExistingDirs(key, chunkIndexFilter = key.chunkIndex)
+        for ((dir, _) in candidates) {
+            val wavFile = File(dir, slotFileName(key.chunkIndex))
+            if (!wavFile.exists() || wavFile.length() <= 44L) continue
+            if (key.contentHash.isNotEmpty()) {
+                val manifestFile = File(dir, MANIFEST_FILE_NAME)
+                val manifest = if (manifestFile.exists()) {
+                    runCatching {
+                        OfflineChapterManifest.fromJsonString(manifestFile.readText(Charsets.UTF_8))
+                    }.getOrNull()
+                } else {
+                    null
+                }
+                val mc = manifest?.chunks?.firstOrNull { it.chunkIndex == key.chunkIndex }
+                if (mc != null && mc.contentHash.isNotEmpty() && mc.contentHash != key.contentHash) {
+                    continue
+                }
+            }
+            return true
+        }
+        return false
     }
 
     /**
@@ -124,22 +170,20 @@ class TtsChunkCache @Inject constructor(
         totalChunksFallback: Int = 0,
     ): List<ClosedFloatingPointRange<Float>> {
         if (bookId <= 0L || chapterIndex < 0) return emptyList()
-        val canonical = poolDirFor(rootDir, bookId, chapterIndex, engine, model.ifBlank { "default" }, voice)
-        val dir = if (canonical.exists()) {
-            canonical
-        } else {
-            val chDir = File(File(rootDir, "$bookId"), "$chapterIndex")
-            chDir.listFiles().orEmpty().firstOrNull { sub ->
-                if (!sub.isDirectory) return@firstOrNull false
-                val mf = File(sub, MANIFEST_FILE_NAME)
-                val m = if (mf.exists()) {
-                    runCatching { OfflineChapterManifest.fromJsonString(mf.readText(Charsets.UTF_8)) }.getOrNull()
-                } else null
-                m != null && m.engine == engine &&
-                    (model.isBlank() || m.model.isBlank() || m.model == model) &&
-                    (m.voice == voice || m.voice.substringBefore("_") == voice.substringBefore("_"))
-            } ?: return emptyList()
-        }
+        val lookupKey = CacheKey(
+            bookId = bookId,
+            chapterIndex = chapterIndex,
+            chunkIndex = 0,
+            engine = engine,
+            model = model.ifBlank { "default" },
+            voice = voice,
+        )
+        val dir = resolveExistingDirs(lookupKey, chunkIndexFilter = null)
+            .firstOrNull { (candidate, _) ->
+                candidate.listFiles().orEmpty().any {
+                    it.isFile && it.name.startsWith("seg_") && it.name.endsWith(".wav") && it.length() > 44L
+                }
+            }?.first ?: return emptyList()
 
         val manifestFile = File(dir, MANIFEST_FILE_NAME)
         val manifest = if (manifestFile.exists()) {
@@ -229,10 +273,156 @@ class TtsChunkCache @Inject constructor(
         return merged
     }
 
-    private fun resolveExistingDir(key: CacheKey): File? {
+    fun resolveExistingDir(key: CacheKey): File? {
+        return resolveExistingDirs(key, chunkIndexFilter = key.chunkIndex).firstOrNull()?.first
+    }
+
+    fun resolveExistingDirs(
+        key: CacheKey,
+        chunkIndexFilter: Int? = null,
+    ): List<Pair<File, CacheHitKind>> {
+        if (key.bookId <= 0L || key.chapterIndex < 0) return emptyList()
+        val results = ArrayList<Pair<File, CacheHitKind>>()
+        val seenPaths = HashSet<String>()
+
+        fun hasSlotIfNeeded(dir: File): Boolean {
+            if (chunkIndexFilter == null) return true
+            val wav = File(dir, slotFileName(chunkIndexFilter))
+            return wav.exists() && wav.length() > 44L
+        }
+
         val canonical = poolDirFor(rootDir, key.bookId, key.chapterIndex, key.engine, key.model, key.voice)
-        if (canonical.exists()) return canonical
-        return null
+        if (canonical.exists() && canonical.isDirectory && hasSlotIfNeeded(canonical)) {
+            results.add(canonical to CacheHitKind.EXACT)
+            seenPaths.add(canonical.absolutePath)
+        }
+
+        val chDir = File(File(rootDir, "${key.bookId}"), "${key.chapterIndex}")
+        if (!chDir.exists() || !chDir.isDirectory) return results
+
+        val queryLangTag = extractLangTag(key.voice)
+        val primaryBaseVoice = extractPrimaryBaseVoice(key.engine, key.primaryVoice.ifBlank { key.voice })
+
+        data class ScoredCandidate(
+            val dir: File,
+            val exactVoice: Boolean,
+            val nonDualVoice: Boolean,
+            val pinned: Boolean,
+            val wavCount: Int,
+        )
+
+        val candidates = ArrayList<ScoredCandidate>()
+        for (sub in chDir.listFiles().orEmpty()) {
+            if (!sub.isDirectory || !seenPaths.add(sub.absolutePath)) continue
+            if (!hasSlotIfNeeded(sub)) continue
+
+            val mf = File(sub, MANIFEST_FILE_NAME)
+            val manifest = if (mf.exists()) {
+                runCatching { OfflineChapterManifest.fromJsonString(mf.readText(Charsets.UTF_8)) }.getOrNull()
+            } else {
+                null
+            }
+            if (!isCompatiblePoolDir(
+                    dirName = sub.name,
+                    manifest = manifest,
+                    engine = key.engine,
+                    model = key.model,
+                    primaryBaseVoice = primaryBaseVoice,
+                    queryLangTag = queryLangTag,
+                )
+            ) {
+                continue
+            }
+
+            val candidateVoice = manifest?.voice ?: sub.name
+            val wavCount = sub.listFiles().orEmpty()
+                .count { it.isFile && it.name.startsWith("seg_") && it.name.endsWith(".wav") && it.length() > 44L }
+            candidates.add(
+                ScoredCandidate(
+                    dir = sub,
+                    exactVoice = manifest?.voice == key.voice,
+                    nonDualVoice = !candidateVoice.contains("_dv1_"),
+                    pinned = manifest?.pinned == true,
+                    wavCount = wavCount,
+                )
+            )
+        }
+
+        candidates
+            .sortedWith(
+                compareByDescending<ScoredCandidate> { it.exactVoice }
+                    .thenByDescending { it.pinned }
+                    .thenByDescending { it.nonDualVoice }
+                    .thenByDescending { it.wavCount }
+            )
+            .forEach { results.add(it.dir to CacheHitKind.COMPATIBLE_VOICE_POOL) }
+
+        return results
+    }
+
+    private fun extractLangTag(voice: String): String? {
+        val idx = voice.indexOf("_lang_")
+        if (idx < 0) return null
+        return voice.substring(idx + "_lang_".length).substringBefore("_").ifBlank { null }
+    }
+
+    private fun extractPrimaryBaseVoice(engine: String, voice: String): String {
+        return when (engine) {
+            TTSEngineType.GEMINI.name -> GeminiTtsClient.sanitizeCoreVoiceName(voice)
+            TTSEngineType.EDGE_TTS.name -> voice.substringBefore("_pr_").substringBefore("_lang_")
+            else -> voice.substringBefore("_")
+        }
+    }
+
+    private fun isCompatiblePoolDir(
+        dirName: String,
+        manifest: OfflineChapterManifest?,
+        engine: String,
+        model: String,
+        primaryBaseVoice: String,
+        queryLangTag: String?,
+    ): Boolean {
+        val candidateLang = manifest?.voice?.let(::extractLangTag) ?: extractLangTag(dirName)
+        if (queryLangTag != candidateLang) return false
+
+        if (manifest != null) {
+            if (manifest.engine != engine) return false
+            val modelMatches = when (engine) {
+                TTSEngineType.GEMINI.name -> {
+                    val alt = GeminiTtsClient.alternateModelFor(model)
+                    model.isBlank() ||
+                        manifest.model == model ||
+                        (alt != null && manifest.model == alt)
+                }
+                TTSEngineType.EDGE_TTS.name -> {
+                    model.isBlank() ||
+                        manifest.model.isBlank() ||
+                        manifest.model == model ||
+                        model == "default" ||
+                        model == "neural" ||
+                        manifest.model == "default" ||
+                        manifest.model == "neural"
+                }
+                else -> model.isBlank() || manifest.model == model || (model == "default" && manifest.model.isNotBlank())
+            }
+            if (!modelMatches) return false
+            val manifestBaseVoice = extractPrimaryBaseVoice(engine, manifest.voice)
+            return manifestBaseVoice.equals(primaryBaseVoice, ignoreCase = engine == TTSEngineType.GEMINI.name)
+        }
+
+        val baseSeg = sanitizeSegment(primaryBaseVoice)
+        val candidateModels = when (engine) {
+            TTSEngineType.GEMINI.name -> listOfNotNull(
+                model.takeIf { it.isNotBlank() },
+                GeminiTtsClient.alternateModelFor(model),
+            ).distinct()
+            TTSEngineType.EDGE_TTS.name -> listOf(model.ifBlank { "neural" }, "default", "neural").distinct()
+            else -> listOf(model.ifBlank { "default" })
+        }
+        return candidateModels.any { candidateModel ->
+            val prefix = "${sanitizeSegment(engine)}_${sanitizeSegment(candidateModel)}_$baseSeg"
+            dirName == prefix || dirName.startsWith("${prefix}_")
+        }
     }
 
     fun put(

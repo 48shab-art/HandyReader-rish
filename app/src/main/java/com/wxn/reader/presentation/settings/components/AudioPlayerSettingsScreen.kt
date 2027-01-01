@@ -1534,6 +1534,41 @@ fun AudioPlayerHighlightsScreen(
             }
         }
 
+        // In-Reader Collapse Behavior (3-Stage vs Direct Circle)
+        item {
+            val context = LocalContext.current
+            val uiPrefs = remember(context) {
+                context.applicationContext.getSharedPreferences("tts_player_ui_prefs", Context.MODE_PRIVATE)
+            }
+            var directCollapseToCircle by remember {
+                mutableStateOf(uiPrefs.getBoolean("direct_collapse_to_circle", false))
+            }
+            AudioSettingsCard(title = "Collapse Behavior") {
+                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    ConnectedOptionButtonGroup(
+                        options = listOf(false, true),
+                        selectedOption = directCollapseToCircle,
+                        labelProvider = { direct ->
+                            if (direct) "Direct Circle" else "3-Stage"
+                        },
+                        onSelect = { direct ->
+                            directCollapseToCircle = direct
+                            uiPrefs.edit().putBoolean("direct_collapse_to_circle", direct).apply()
+                        },
+                    )
+                    Text(
+                        text = if (directCollapseToCircle) {
+                            "Skips the mini-pill and collapses directly between the Full player and the floating Corner Circle."
+                        } else {
+                            "Collapses Full player -> Shortcut Mini-Pill -> floating Corner Circle."
+                        },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            }
+        }
+
         // Highlight Style — clean 2x2 Bento grid (zero orphan rows)
         item {
             val highlightOptions = listOf(

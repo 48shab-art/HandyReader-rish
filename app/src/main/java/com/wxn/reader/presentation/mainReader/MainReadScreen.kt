@@ -249,7 +249,7 @@ fun MainReadScreen(viewModel: MainReadViewModel = hiltViewModel()) {
             // MainActivity 为 singleInstance，popBackStack 不会触发 onResume，故在 onDispose 兜底。
             (context as? android.app.Activity)?.window?.let { window ->
                 WindowCompat.getInsetsController(window, window.decorView)
-                    .show(WindowInsetsCompat.Type.systemBars())
+                    .show(WindowInsetsCompat.Type.statusBars())
             }
         }
     }
@@ -408,6 +408,10 @@ fun MainReadScreen(viewModel: MainReadViewModel = hiltViewModel()) {
 
         val navigationLoading by viewModel.navigationLoading.collectAsStateWithLifecycle()
         val continuousScrollLoading by viewModel.continuousScrollLoading.collectAsStateWithLifecycle()
+        val hasFirstPainted by com.wxn.reader.data.source.local.PerfColorTelemetry
+            .activeBookFirstPainted
+            .collectAsStateWithLifecycle()
+        val isOpenInFlight = LocalIsBookOpenInFlight.current
         var showSlowLoadingSkeleton by remember { mutableStateOf(false) }
         LaunchedEffect(isLoading) {
             if (isLoading) {
@@ -415,6 +419,17 @@ fun MainReadScreen(viewModel: MainReadViewModel = hiltViewModel()) {
                 showSlowLoadingSkeleton = true
             } else {
                 showSlowLoadingSkeleton = false
+            }
+        }
+        var showSlowOpenLoader by remember(currentBookId) { mutableStateOf(false) }
+        LaunchedEffect(currentBookId, hasFirstPainted, isError) {
+            if (hasFirstPainted || isError) {
+                showSlowOpenLoader = false
+            } else {
+                delay(420L)
+                if (!com.wxn.reader.data.source.local.PerfColorTelemetry.activeBookFirstPainted.value && !isError) {
+                    showSlowOpenLoader = true
+                }
             }
         }
         val isAnyLoadingOverlayVisible = isLoading ||
@@ -462,6 +477,31 @@ fun MainReadScreen(viewModel: MainReadViewModel = hiltViewModel()) {
                     .fillMaxSize()
                     .consumeClick(),
             )
+        }
+
+        AnimatedVisibility(
+            visible = showSlowOpenLoader &&
+                !hasFirstPainted &&
+                !isError &&
+                !isOpenInFlight &&
+                !(isLoading && showSlowLoadingSkeleton),
+            enter = fadeIn(animationSpec = tween(180)),
+            exit = fadeOut(animationSpec = tween(140)),
+            modifier = Modifier.fillMaxSize(),
+        ) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(activePageBgColor),
+                contentAlignment = Alignment.Center,
+            ) {
+                ExpressiveLoadingIndicator(
+                    modifier = Modifier.size(44.dp),
+                    strokeWidth = 3.4.dp,
+                    color = MaterialTheme.colorScheme.primary,
+                    trackColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.24f),
+                )
+            }
         }
 
         if (isError) {
