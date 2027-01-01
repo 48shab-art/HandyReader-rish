@@ -454,6 +454,7 @@ class HomeViewModel
 
     private var refreshJob: Job? = null
     private var silentScanJob: Job? = null
+    private var activeImportJob: Job? = null
     private val _isSilentScanning = MutableStateFlow(false)
 
     private val _importProgressState = MutableStateFlow<ImportProgressState>(ImportProgressState.Idle)
@@ -976,18 +977,43 @@ class HomeViewModel
 
     fun dismissImportDialog() {
         when (_importProgressState.value) {
+            is ImportProgressState.InProgress -> {
+                activeImportJob?.cancel()
+                activeImportJob = null
+                _importProgressState.value = ImportProgressState.Idle
+                _isAddingBooks.value = false
+                _isImportingFile.value = false
+            }
             is ImportProgressState.Completed,
             is ImportProgressState.Error -> {
                 _importProgressState.value = ImportProgressState.Idle
                 _isAddingBooks.value = false
                 _isImportingFile.value = false
             }
-            else -> { }
+            is ImportProgressState.Idle -> {
+                _isAddingBooks.value = false
+                _isImportingFile.value = false
+            }
+        }
+    }
+
+    private suspend fun clearDeletedWhitelist(uri: Uri, docId: String?) {
+        runCatching {
+            if (!docId.isNullOrBlank() && deletedBookDao.exists(docId)) {
+                deletedBookDao.deleteByDocumentId(docId)
+            }
+            val uriStr = uri.toString()
+            if (uriStr.isNotBlank() && uriStr != docId && deletedBookDao.exists(uriStr)) {
+                deletedBookDao.deleteByDocumentId(uriStr)
+            }
+        }.onFailure { e ->
+            Logger.w("HomeViewModel::clearDeletedWhitelist failed: ${e.message}")
         }
     }
 
     private fun observeBooks(preferences: AppPreferences, silent: Boolean = false) {
         if (silent) silentScanJob?.cancel()
+        var currentJob: Job? = null
         val job = viewModelScope.launch(Dispatchers.IO + CoroutineExceptionHandler { _, throwable ->
             Logger.e(throwable)
             if (silent) {
@@ -1043,6 +1069,7 @@ class HomeViewModel
                     if (deletedDocIds.isNotEmpty()) {
                         val docId = extractDocumentIdSafely(uri)
                         if (docId != null && deletedDocIds.contains(docId)) return@filter false
+                        if (deletedDocIds.contains(bookUriString)) return@filter false
                     }
 
                     true
@@ -1081,7 +1108,9 @@ class HomeViewModel
                                 val batchResults = batch.map { documentFile ->
                                     async(Dispatchers.IO) {
                                         try {
-                                            val result = addNewBook(documentFile)
+                                            val result = withTimeoutOrNull(90_000L) {
+                                                addNewBook(documentFile)
+                                            } ?: -1
                                             completedCount.incrementAndGet()
                                             result
                                         } catch (e: Exception) {
@@ -1137,7 +1166,12 @@ class HomeViewModel
                 }
 
             } catch (e: Exception) {
-                if (e is CancellationException) throw e
+                if (e is CancellationException) {
+                    if (!silent && _importProgressState.value is ImportProgressState.InProgress) {
+                        _importProgressState.value = ImportProgressState.Idle
+                    }
+                    throw e
+                }
                 if (silent) {
                     showSnackbar(
                         stringResource(R.string.error_updateing_library, e.message ?: context.getString(R.string.unknown_error_occurred)),
@@ -1153,13 +1187,22 @@ class HomeViewModel
                 if (silent) {
                     _isSilentScanning.value = false
                 } else {
+                    if (_importProgressState.value is ImportProgressState.InProgress) {
+                        _importProgressState.value = ImportProgressState.Idle
+                    }
                     _isAddingBooks.value = false
                     _isImportingFile.value = false
+                    if (activeImportJob === currentJob) {
+                        activeImportJob = null
+                    }
                 }
             }
         }
+        currentJob = job
         if (silent) {
             silentScanJob = job
+        } else {
+            activeImportJob = job
         }
     }
 
@@ -1565,42 +1608,46 @@ class HomeViewModel
             if (_isImportingFile.value) return@launch
             _isImportingFile.value = true
             try {
-                val documentFile = DocumentFile.fromSingleUri(context, uri)
-                if (documentFile == null || !documentFile.exists()) {
+                val (documentFile, extension) = withContext(Dispatchers.IO) {
+                    val df = DocumentFile.fromSingleUri(context, uri)
+                    val ext = df?.name?.substringAfterLast(".", "")?.lowercase() ?: ""
+                    df to ext
+                }
+                if (documentFile == null || !withContext(Dispatchers.IO) { documentFile.exists() }) {
                     showSnackbar(stringResource(R.string.import_file_failed, ""))
-                    _isImportingFile.value = false
                     return@launch
                 }
-                val extension = documentFile.name?.substringAfterLast(".", "")?.lowercase() ?: ""
                 if (extension !in supportedExtensions()) {
                     showSnackbar(stringResource(R.string.import_file_unsupported_format))
-                    _isImportingFile.value = false
                     return@launch
                 }
 
                 permissionRepository.grantPersistableUriPermission(uri)
 
                 val docId = extractDocumentIdSafely(uri)
-                if (docId != null && deletedBookDao.exists(docId)) { //已删除文件白名单
-                    deletedBookDao.deleteByDocumentId(docId) //从已删除文件白名单 中移除
-                }
+                clearDeletedWhitelist(uri, docId)
 
                 _isAddingBooks.value = true
                 showSnackbar(stringResource(R.string.adding_new_book_to_library))
-                //添加新书籍
-                val result = addNewBook(documentFile, source = "import", documentId = docId)
-                _isAddingBooks.value = false
-                _isImportingFile.value = false
+                val result = withTimeoutOrNull(90_000L) {
+                    addNewBook(documentFile, source = "import", documentId = docId)
+                } ?: -1
 
                 when (result) {
                     1 -> showSnackbar(stringResource(R.string.import_file_success, documentFile.name ?: ""))
                     -2 -> showSnackbar(stringResource(R.string.import_file_already_exists))
                     else -> showSnackbar(stringResource(R.string.import_file_failed, documentFile.name ?: ""))
                 }
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
+                showSnackbar(stringResource(R.string.import_file_failed, e.message.orEmpty()))
+            } finally {
                 _isAddingBooks.value = false
                 _isImportingFile.value = false
-                showSnackbar(stringResource(R.string.import_file_failed, e.message.orEmpty()))
+                if (_importProgressState.value is ImportProgressState.InProgress) {
+                    _importProgressState.value = ImportProgressState.Idle
+                }
             }
         }
     }
@@ -1804,8 +1851,6 @@ class HomeViewModel
             _isAddingBooks.value = true
             try {
                 val result = processExternalFile(uri)
-                _isAddingBooks.value = false
-                _isImportingFile.value = false
                 when (result) {
                     is ExternalFileResult.NavigateToReader -> {
                         val route = buildReaderRoute(
@@ -1827,12 +1872,18 @@ class HomeViewModel
                         )
                     }
                 }
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
-                _isAddingBooks.value = false
-                _isImportingFile.value = false
                 externalIntentBridge.submitNavigationError(
                     context.getString(R.string.import_file_failed, e.message.orEmpty())
                 )
+            } finally {
+                _isAddingBooks.value = false
+                _isImportingFile.value = false
+                if (_importProgressState.value is ImportProgressState.InProgress) {
+                    _importProgressState.value = ImportProgressState.Idle
+                }
             }
         }
     }
@@ -1900,6 +1951,7 @@ class HomeViewModel
             }
 
             val docId = extractDocumentIdSafely(uri)
+            clearDeletedWhitelist(uri, docId)
             val documentFile = DocumentFile.fromSingleUri(context, uri)
             if (documentFile == null || !documentFile.exists()) {
                 return@withContext ExternalFileResult.Error(
@@ -1925,7 +1977,7 @@ class HomeViewModel
 
             if (book.crc != 0) {
                 val existingByCrc = booksRepository.getBookByCrc(book.crc)
-                if (existingByCrc != null) {
+                if (existingByCrc != null && !existingByCrc.deleted) {
                     return@withContext ExternalFileResult.NavigateToReader(
                         bookId = existingByCrc.id,
                         fileType = existingByCrc.fileType,
@@ -2273,6 +2325,7 @@ class HomeViewModel
             try {
                 withContext(Dispatchers.IO) {
                     val uri = mismatch.newUri
+                    clearDeletedWhitelist(uri, extractDocumentIdSafely(uri))
                     val documentFile = androidx.documentfile.provider.DocumentFile.fromSingleUri(context, uri)
                         ?: throw IllegalStateException("cannot create DocumentFile from uri")
 

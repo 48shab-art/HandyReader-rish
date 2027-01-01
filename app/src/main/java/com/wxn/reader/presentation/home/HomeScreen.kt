@@ -493,8 +493,8 @@ fun HomeScreen(
     BackHandler(enabled = isActiveRoute && importProgress !is ImportProgressState.Idle) {
         when (importProgress) {
             is ImportProgressState.Completed,
-            is ImportProgressState.Error -> viewModel.dismissImportDialog()
-            is ImportProgressState.InProgress -> { }
+            is ImportProgressState.Error,
+            is ImportProgressState.InProgress -> viewModel.dismissImportDialog()
             is ImportProgressState.Idle -> { }
         }
     }

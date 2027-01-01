@@ -1,27 +1,43 @@
 package com.wxn.reader.navigation
 
+import androidx.activity.BackEventCompat
+import androidx.activity.compose.PredictiveBackHandler
 import androidx.compose.animation.EnterTransition
 import androidx.compose.animation.ExitTransition
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
 import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideOutHorizontally
-import androidx.compose.animation.core.FastOutSlowInEasing
-import androidx.compose.animation.core.tween
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveableStateHolder
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.TransformOrigin
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.unit.dp
+import androidx.navigation.NamedNavArgument
+import androidx.navigation.NavGraphBuilder
 import androidx.navigation.NavHostController
 import androidx.navigation.NavType
 import androidx.navigation.compose.LocalOwnersProvider
@@ -30,6 +46,7 @@ import androidx.navigation.compose.composable
 import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.navArgument
 import com.wxn.reader.data.source.local.AppPreferencesUtil
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import com.wxn.reader.presentation.audioBookReader.AudiobookReaderScreen
@@ -58,7 +75,6 @@ import com.wxn.reader.presentation.fonts.FontManagementScreen
 import com.wxn.reader.presentation.lookuphistory.LookupHistoryScreen
 import com.wxn.reader.presentation.opds.OpdsBrowseScreen
 import com.wxn.reader.presentation.opds.OpdsCatalogListScreen
-import com.wxn.reader.ui.theme.M3Motion
 
 @Composable
 fun SetupNavGraph(
@@ -155,7 +171,7 @@ fun SetupNavGraph(
                 ) + slideOutHorizontally(
                     animationSpec = tween(260, easing = FastOutSlowInEasing),
                     targetOffsetX = { (it * 0.14f).toInt() },
-                ) + fadeOut(animationSpec = tween(200))
+                )
             },
         ) {
             composable(
@@ -192,135 +208,250 @@ fun SetupNavGraph(
             ) {
                 PdfReaderScreen()
             }
-        composable(
-            route = Screens.AudiobookReaderScreen.route + "/{bookId}/{bookUri}",
-        ) {
-            AudiobookReaderScreen()
+            googleFilesSubRoute(
+                route = Screens.AudiobookReaderScreen.route + "/{bookId}/{bookUri}",
+                navController = navController,
+            ) {
+                AudiobookReaderScreen()
+            }
+            googleFilesSubRoute(
+                route = Screens.BookDetailsScreen.route + "/{bookId}/{bookUri}",
+                navController = navController,
+            ) {
+                BookDetailsScreen()
+            }
+            googleFilesSubRoute(
+                route = Screens.GeneralSettingsScreen.route,
+                navController = navController,
+            ) {
+                GeneralSettings()
+            }
+            googleFilesSubRoute(
+                route = Screens.ThemeScreen.route,
+                navController = navController,
+            ) {
+                ThemeScreen()
+            }
+            googleFilesSubRoute(
+                route = Screens.ShelvesScreen.route,
+                navController = navController,
+            ) {
+                ShelvesScreen()
+            }
+            googleFilesSubRoute(
+                route = Screens.DeletedBooksScreen.route,
+                navController = navController,
+            ) {
+                DeletedBooksScreen()
+            }
+            googleFilesSubRoute(
+                route = Screens.NotesScreen.route,
+                navController = navController,
+            ) {
+                NotesScreenV2()
+            }
+            googleFilesSubRoute(
+                route = Screens.StatisticsScreen.route,
+                navController = navController,
+            ) {
+                StatisticsScreen()
+            }
+            googleFilesSubRoute(
+                route = Screens.PremiumScreen.route,
+                navController = navController,
+            ) {
+                PremiumScreen()
+            }
+            googleFilesSubRoute(
+                route = Screens.TtsSetScreen.route,
+                navController = navController,
+            ) {
+                SpeakerScreen()
+            }
+            googleFilesSubRoute(
+                route = Screens.FeedbackScreen.route,
+                navController = navController,
+            ) {
+                FeedbackScreen()
+            }
+            googleFilesSubRoute(
+                route = Screens.DownloadHistoryScreen.route,
+                navController = navController,
+            ) {
+                DownloadHistoryScreen()
+            }
+            googleFilesSubRoute(
+                route = Screens.TTSModelsListPageScreen.route,
+                navController = navController,
+            ) {
+                TTSModelsListPage()
+            }
+            googleFilesSubRoute(
+                route = Screens.FontManagementScreen.route,
+                navController = navController,
+            ) {
+                FontManagementScreen()
+            }
+            googleFilesSubRoute(
+                route = Screens.LookupHistoryScreen.route,
+                navController = navController,
+            ) {
+                LookupHistoryScreen()
+            }
+            googleFilesSubRoute(
+                route = Screens.OpdsCatalogListScreen.route,
+                navController = navController,
+            ) {
+                OpdsCatalogListScreen()
+            }
+            googleFilesSubRoute(
+                route = Screens.OpdsBrowseScreen.route + "/{catalogId}",
+                arguments = listOf(
+                    navArgument("catalogId") { type = NavType.LongType }
+                ),
+                navController = navController,
+            ) {
+                OpdsBrowseScreen()
+            }
+            // ★ 同步方案 §7.2:备份与还原入口
+            googleFilesSubRoute(
+                route = Screens.BackupSettingsScreen.route,
+                navController = navController,
+            ) {
+                com.wxn.reader.presentation.settings.backup.BackupSettingsScreen()
+            }
+            googleFilesSubRoute(
+                route = Screens.AboutAppScreen.route,
+                navController = navController,
+            ) {
+                AboutAppScreen()
+            }
+            googleFilesSubRoute(
+                route = Screens.AudioEnginesVoicesScreen.route,
+                navController = navController,
+            ) {
+                AudioEnginesVoicesScreen()
+            }
+            googleFilesSubRoute(
+                route = Screens.AudioPlayerHighlightsScreen.route,
+                navController = navController,
+            ) {
+                AudioPlayerHighlightsScreen()
+            }
+            googleFilesSubRoute(
+                route = Screens.AudioMiniBarCoversScreen.route,
+                navController = navController,
+            ) {
+                AudioMiniBarCoversScreen()
+            }
+            googleFilesSubRoute(
+                route = Screens.AudioOfflineManagerScreen.route,
+                navController = navController,
+            ) {
+                AudioOfflineManagerScreen()
+            }
         }
-        composable(
-            route = Screens.BookDetailsScreen.route + "/{bookId}/{bookUri}",
-        ) {
-            BookDetailsScreen()
-        }
-        composable(
-            route = Screens.GeneralSettingsScreen.route,
-        ) {
-            GeneralSettings()
-        }
-        composable(
-            route = Screens.ThemeScreen.route,
-        ) {
-            ThemeScreen()
-        }
-        composable(
-            route = Screens.ShelvesScreen.route,
-        ) {
-            ShelvesScreen()
-        }
-        composable(
-            route = Screens.DeletedBooksScreen.route,
-        ) {
-            DeletedBooksScreen()
-        }
+    }
+}
 
-        composable(
-            route = Screens.NotesScreen.route,
-        ) {
-            NotesScreenV2()
-        }
-        composable(
-            route = Screens.StatisticsScreen.route,
-        ) {
-            StatisticsScreen()
-        }
-        composable(
-            route = Screens.PremiumScreen.route,
-        ) {
-            PremiumScreen()
-        }
-        composable(
-            route = Screens.TtsSetScreen.route,
-        ) {
-            SpeakerScreen()
-        }
-        composable(
-            route = Screens.FeedbackScreen.route,
-        ) {
-            FeedbackScreen()
-        }
-
-        composable(
-            route = Screens.DownloadHistoryScreen.route,
-        ) {
-            DownloadHistoryScreen()
-        }
-        composable(
-            route = Screens.TTSModelsListPageScreen.route,
-        ) {
-            TTSModelsListPage()
-        }
-        composable(
-            route = Screens.FontManagementScreen.route
-        ) {
-            FontManagementScreen()
-        }
-
-        composable(
-            route = Screens.LookupHistoryScreen.route,
-        ) {
-            LookupHistoryScreen()
-        }
-
-        composable(
-            route = Screens.OpdsCatalogListScreen.route
-        ) {
-            OpdsCatalogListScreen()
-        }
-        composable(
-            route = Screens.OpdsBrowseScreen.route + "/{catalogId}",
-            arguments = listOf(
-                navArgument("catalogId") { type = NavType.LongType }
+private fun NavGraphBuilder.googleFilesSubRoute(
+    route: String,
+    arguments: List<NamedNavArgument> = emptyList(),
+    navController: NavHostController,
+    content: @Composable () -> Unit,
+) {
+    composable(
+        route = route,
+        arguments = arguments,
+        enterTransition = {
+            slideInHorizontally(
+                animationSpec = tween(240, easing = FastOutSlowInEasing),
+                initialOffsetX = { (it * 0.20f).toInt() },
             )
-        ) {
-            OpdsBrowseScreen()
-        }
+        },
+        exitTransition = { ExitTransition.None },
+        popEnterTransition = { EnterTransition.None },
+        popExitTransition = { ExitTransition.None },
+    ) {
+        GoogleFilesPredictiveBackContainer(
+            onBack = { navController.popBackStack() },
+            content = content,
+        )
+    }
+}
 
-        // ★ 同步方案 §7.2:备份与还原入口
-        composable(
-            route = Screens.BackupSettingsScreen.route,
-        ) {
-            com.wxn.reader.presentation.settings.backup.BackupSettingsScreen()
-        }
+@Composable
+fun GoogleFilesPredictiveBackContainer(
+    onBack: () -> Unit,
+    content: @Composable () -> Unit,
+) {
+    val density = LocalDensity.current
+    val maxShiftPx = with(density) { 24.dp.toPx() }
+    val progress = remember { Animatable(0f) }
+    val commitProgress = remember { Animatable(0f) }
+    var swipeEdge by remember { mutableIntStateOf(BackEventCompat.EDGE_LEFT) }
+    var isCommitting by remember { mutableStateOf(false) }
 
-        composable(
-            route = Screens.AboutAppScreen.route,
-        ) {
-            AboutAppScreen()
+    PredictiveBackHandler(enabled = !isCommitting) { progressFlow ->
+        try {
+            progressFlow.collect { backEvent ->
+                swipeEdge = backEvent.swipeEdge
+                progress.snapTo(backEvent.progress.coerceIn(0f, 1f))
+            }
+            isCommitting = true
+            commitProgress.animateTo(
+                targetValue = 1f,
+                animationSpec = tween(durationMillis = 160, easing = FastOutSlowInEasing),
+            )
+            onBack()
+        } catch (_: CancellationException) {
+            progress.animateTo(
+                targetValue = 0f,
+                animationSpec = spring(dampingRatio = 0.85f, stiffness = 500f),
+            )
         }
+    }
 
-        composable(
-            route = Screens.AudioEnginesVoicesScreen.route,
-        ) {
-            AudioEnginesVoicesScreen()
-        }
+    val surfaceBg = MaterialTheme.colorScheme.background
 
-        composable(
-            route = Screens.AudioPlayerHighlightsScreen.route,
-        ) {
-            AudioPlayerHighlightsScreen()
-        }
+    Box(modifier = Modifier.fillMaxSize()) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .graphicsLayer {
+                    val p = progress.value.coerceIn(0f, 1f)
+                    val c = commitProgress.value.coerceIn(0f, 1f)
+                    alpha = if (p > 0.001f || isCommitting) {
+                        (1f - p) * 0.22f * (1f - c)
+                    } else {
+                        0f
+                    }
+                }
+                .background(Color.Black),
+        )
 
-        composable(
-            route = Screens.AudioMiniBarCoversScreen.route,
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .graphicsLayer {
+                    val p = progress.value.coerceIn(0f, 1f)
+                    val c = commitProgress.value.coerceIn(0f, 1f)
+                    val dir = if (swipeEdge == BackEventCompat.EDGE_RIGHT) -1f else 1f
+                    val scale = (1f - p * 0.12f) * (1f - c * 0.08f)
+                    scaleX = scale
+                    scaleY = scale
+                    translationX = dir * p * maxShiftPx + dir * c * size.width * 0.92f
+                    alpha = 1f
+                    if (p > 0.001f) {
+                        shape = RoundedCornerShape((p * 28f).coerceIn(0f, 28f).dp)
+                        clip = true
+                    } else {
+                        clip = false
+                    }
+                }
+                .background(surfaceBg),
         ) {
-            AudioMiniBarCoversScreen()
-        }
-
-        composable(
-            route = Screens.AudioOfflineManagerScreen.route,
-        ) {
-            AudioOfflineManagerScreen()
-        }
+            content()
         }
     }
 }

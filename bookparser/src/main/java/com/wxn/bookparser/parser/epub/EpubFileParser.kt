@@ -345,76 +345,104 @@ object EpubTocParser {
                 }
                 if (validEntries.isEmpty()) return@use null
 
+                val opfDirLower = opfDir.lowercase()
                 val existingByExact = HashMap<String, BookChapter>(existingChapters.size * 2)
                 val existingByBase = HashMap<String, BookChapter>(existingChapters.size * 2)
+                val existingByFileName = HashMap<String, BookChapter?>(existingChapters.size * 2)
                 val existingBasePaths = HashSet<String>(existingChapters.size * 2)
+                val existingFileNames = HashSet<String>(existingChapters.size * 2)
+
+                var sampleSrcCount = 0
+                var srcWithOpfPrefix = 0
+                var srcWithLeadingSlash = 0
+                var sampleUrlCount = 0
+                var urlWithOpfPrefix = 0
+                var urlWithLeadingSlash = 0
+
+                fun indexExistingKey(raw: String, ch: BookChapter) {
+                    val norm = normalizeHrefKey(raw)
+                    if (norm.isEmpty()) return
+                    existingByExact.putIfAbsent(norm, ch)
+                    val base = norm.substringBefore('#')
+                    if (base.isNotEmpty()) {
+                        existingByBase.putIfAbsent(base, ch)
+                        existingBasePaths.add(base)
+                        if (opfDirLower.isNotEmpty() && !base.startsWith("$opfDirLower/")) {
+                            val prefixed = "$opfDirLower/$base"
+                            existingByBase.putIfAbsent(prefixed, ch)
+                            existingBasePaths.add(prefixed)
+                        } else if (opfDirLower.isNotEmpty() && base.startsWith("$opfDirLower/")) {
+                            val stripped = base.removePrefix("$opfDirLower/")
+                            if (stripped.isNotEmpty()) {
+                                existingByBase.putIfAbsent(stripped, ch)
+                                existingBasePaths.add(stripped)
+                            }
+                        }
+                        val fileName = base.substringAfterLast('/')
+                        if (fileName.isNotEmpty()) {
+                            existingFileNames.add(fileName)
+                            existingByFileName[fileName] = if (!existingByFileName.containsKey(fileName)) {
+                                ch
+                            } else {
+                                null // ambiguous duplicate filename
+                            }
+                        }
+                    }
+                }
+
                 for (ch in existingChapters) {
-                    val rawSrc = ch.srcName.orEmpty()
-                    val norm = normalizeHrefKey(rawSrc)
-                    if (norm.isNotEmpty()) {
-                        existingByExact.putIfAbsent(norm, ch)
-                        val base = norm.substringBefore('#')
-                        if (base.isNotEmpty()) {
-                            existingByBase.putIfAbsent(base, ch)
-                            existingBasePaths.add(base)
+                    val rawSrc = ch.srcName.orEmpty().trim()
+                    if (rawSrc.isNotEmpty()) {
+                        sampleSrcCount++
+                        if (rawSrc.startsWith("/")) srcWithLeadingSlash++
+                        val cleaned = rawSrc.removePrefix("/").lowercase()
+                        if (opfDirLower.isNotEmpty() && cleaned.startsWith("$opfDirLower/")) {
+                            srcWithOpfPrefix++
                         }
+                        indexExistingKey(rawSrc, ch)
+                    }
+                    val rawUrl = ch.chapterUrl.orEmpty().trim()
+                    if (rawUrl.isNotEmpty()) {
+                        sampleUrlCount++
+                        if (rawUrl.startsWith("/")) urlWithLeadingSlash++
+                        val cleaned = rawUrl.removePrefix("/").lowercase()
+                        if (opfDirLower.isNotEmpty() && cleaned.startsWith("$opfDirLower/")) {
+                            urlWithOpfPrefix++
+                        }
+                        indexExistingKey(rawUrl, ch)
                     }
                 }
 
-                var missingBaseCount = 0
-                val tocBasePaths = HashSet<String>(validEntries.size * 2)
-                for (entry in validEntries) {
-                    val base = normalizeHrefKey(entry.href).substringBefore('#')
-                    if (tocBasePaths.add(base) && base !in existingBasePaths) {
-                        missingBaseCount++
+                val srcStripsOpf = opfDirLower.isNotEmpty() && sampleSrcCount > 0 && srcWithOpfPrefix == 0
+                val srcLeadingSlash = sampleSrcCount > 0 && srcWithLeadingSlash * 2 >= sampleSrcCount
+                val urlHasValues = sampleUrlCount > 0
+                val urlStripsOpf = opfDirLower.isNotEmpty() && sampleUrlCount > 0 && urlWithOpfPrefix == 0
+                val urlLeadingSlash = sampleUrlCount > 0 && urlWithLeadingSlash * 2 >= sampleUrlCount
+
+                fun formatHrefLikeExisting(canonicalZipHref: String, stripOpf: Boolean, leadingSlash: Boolean): String {
+                    var formatted = canonicalZipHref.replace('\\', '/').removePrefix("/")
+                    if (stripOpf && opfDir.isNotEmpty() && formatted.startsWith("$opfDir/", ignoreCase = true)) {
+                        formatted = formatted.substring(opfDir.length + 1)
                     }
+                    if (leadingSlash && formatted.isNotEmpty()) {
+                        formatted = "/$formatted"
+                    }
+                    return formatted
                 }
 
-                // Case 1: Native parser stopped early (e.g., stopped after Volume 1)
-                val looksTruncated = validEntries.size > existingChapters.size + 4 &&
-                    (missingBaseCount >= 5 || existingChapters.size < (validEntries.size * 0.75).toInt())
-                if (looksTruncated) {
-                    val total = validEntries.size
-                    val rebuilt = ArrayList<BookChapter>(total)
-                    for ((idx, entry) in validEntries.withIndex()) {
-                        val normHref = normalizeHrefKey(entry.href)
-                        val base = normHref.substringBefore('#')
-                        val existing = existingByExact[normHref] ?: existingByBase[base]
-                        val title = entry.title.trim().ifBlank {
-                            existing?.chapterName?.trim().orEmpty().ifBlank { "Chapter ${idx + 1}" }
-                        }
-                        if (existing != null) {
-                            rebuilt.add(
-                                existing.copy(
-                                    bookId = bookId,
-                                    chapterIndex = idx,
-                                    chapterName = title,
-                                    srcName = entry.href,
-                                    chapterUrl = entry.href,
-                                    chaptersSize = total,
-                                )
-                            )
-                        } else {
-                            rebuilt.add(
-                                BookChapter(
-                                    chapterId = "toc_${idx}_${normHref.hashCode()}",
-                                    bookId = bookId,
-                                    chapterIndex = idx,
-                                    chapterName = title,
-                                    srcName = entry.href,
-                                    chapterUrl = entry.href,
-                                    chaptersSize = total,
-                                )
-                            )
-                        }
+                fun entryMatchesExisting(entry: TocEntry): Boolean {
+                    val norm = normalizeHrefKey(entry.href)
+                    val base = norm.substringBefore('#')
+                    val opfRelBase = if (opfDirLower.isNotEmpty() && base.startsWith("$opfDirLower/")) {
+                        base.removePrefix("$opfDirLower/")
+                    } else {
+                        base
                     }
-                    Logger.i("EpubTocParser::enrichChaptersIfNeeded expanded truncated TOC ${existingChapters.size} -> ${rebuilt.size}")
-                    return@use rebuilt
+                    val fileName = base.substringAfterLast('/')
+                    return base in existingBasePaths ||
+                        opfRelBase in existingBasePaths ||
+                        (fileName.isNotEmpty() && existingByFileName[fileName] != null)
                 }
-
-                // Case 2: All spine chapters are present, fill any missing/blank chapter titles.
-                val hasBlankTitles = existingChapters.any { it.chapterName.isBlank() }
-                if (!hasBlankTitles) return@use null
 
                 val titleByExact = HashMap<String, String>(validEntries.size * 2)
                 val titleByBase = HashMap<String, String>(validEntries.size * 2)
@@ -426,6 +454,10 @@ object EpubTocParser {
                     titleByExact.putIfAbsent(norm, cleanTitle)
                     val base = norm.substringBefore('#')
                     titleByBase.putIfAbsent(base, cleanTitle)
+                    if (opfDirLower.isNotEmpty() && base.startsWith("$opfDirLower/")) {
+                        val rel = base.removePrefix("$opfDirLower/")
+                        if (rel.isNotEmpty()) titleByBase.putIfAbsent(rel, cleanTitle)
+                    }
                     val fileName = base.substringAfterLast('/')
                     if (fileName.isNotEmpty()) {
                         titleByFileName[fileName] = if (!titleByFileName.containsKey(fileName)) {
@@ -436,6 +468,89 @@ object EpubTocParser {
                     }
                 }
 
+                fun resolveTitleForChapter(ch: BookChapter): String {
+                    val candidates = listOf(ch.srcName.orEmpty(), ch.chapterUrl.orEmpty())
+                    for (raw in candidates) {
+                        val norm = normalizeHrefKey(raw)
+                        if (norm.isEmpty()) continue
+                        val base = norm.substringBefore('#')
+                        val prefixedBase = if (opfDirLower.isNotEmpty() && !base.startsWith("$opfDirLower/")) {
+                            "$opfDirLower/$base"
+                        } else {
+                            base
+                        }
+                        val fileName = base.substringAfterLast('/')
+                        val found = titleByExact[norm]
+                            ?: titleByBase[base]
+                            ?: titleByBase[prefixedBase]
+                            ?: titleByFileName[fileName]
+                        if (!found.isNullOrBlank()) return found
+                    }
+                    return ""
+                }
+
+                val missingEntries = ArrayList<TocEntry>()
+                val seenMissingBases = HashSet<String>()
+                for (entry in validEntries) {
+                    val base = normalizeHrefKey(entry.href).substringBefore('#')
+                    if (!entryMatchesExisting(entry) && seenMissingBases.add(base)) {
+                        missingEntries.add(entry)
+                    }
+                }
+
+                // Case 1: Native parser genuinely truncated a multi-volume omnibus (append only missing entries;
+                // never rewrite existing valid chapterUrl/srcName paths or reorder already-indexed chapters).
+                val looksTruncated = validEntries.size > existingChapters.size + 4 &&
+                    missingEntries.size >= 5 &&
+                    existingChapters.size < (validEntries.size * 0.75).toInt()
+                if (looksTruncated) {
+                    val total = existingChapters.size + missingEntries.size
+                    val rebuilt = ArrayList<BookChapter>(total)
+                    for (ch in existingChapters) {
+                        val resolvedTitle = if (ch.chapterName.isBlank()) {
+                            resolveTitleForChapter(ch).ifBlank { ch.chapterName }
+                        } else {
+                            ch.chapterName
+                        }
+                        rebuilt.add(
+                            ch.copy(
+                                bookId = bookId,
+                                chapterName = resolvedTitle,
+                                chaptersSize = total,
+                            )
+                        )
+                    }
+                    var nextIdx = existingChapters.size
+                    for (entry in missingEntries) {
+                        val normHref = normalizeHrefKey(entry.href)
+                        val title = entry.title.trim().ifBlank { "Chapter ${nextIdx + 1}" }
+                        val formattedSrc = formatHrefLikeExisting(entry.href, srcStripsOpf, srcLeadingSlash)
+                        val formattedUrl = if (urlHasValues) {
+                            formatHrefLikeExisting(entry.href, urlStripsOpf, urlLeadingSlash)
+                        } else {
+                            ""
+                        }
+                        rebuilt.add(
+                            BookChapter(
+                                chapterId = "toc_${nextIdx}_${normHref.hashCode()}",
+                                bookId = bookId,
+                                chapterIndex = nextIdx,
+                                chapterName = title,
+                                srcName = formattedSrc,
+                                chapterUrl = formattedUrl,
+                                chaptersSize = total,
+                            )
+                        )
+                        nextIdx++
+                    }
+                    Logger.i("EpubTocParser::enrichChaptersIfNeeded appended ${missingEntries.size} missing chapters (${existingChapters.size} -> ${rebuilt.size})")
+                    return@use rebuilt
+                }
+
+                // Case 2: All spine chapters are present, fill any missing/blank chapter titles in-place.
+                val hasBlankTitles = existingChapters.any { it.chapterName.isBlank() }
+                if (!hasBlankTitles) return@use null
+
                 var changed = false
                 val enriched = ArrayList<BookChapter>(existingChapters.size)
                 for (ch in existingChapters) {
@@ -443,13 +558,7 @@ object EpubTocParser {
                         enriched.add(ch)
                         continue
                     }
-                    val norm = normalizeHrefKey(ch.srcName.orEmpty())
-                    val base = norm.substringBefore('#')
-                    val fileName = base.substringAfterLast('/')
-                    val resolvedTitle = titleByExact[norm]
-                        ?: titleByBase[base]
-                        ?: titleByFileName[fileName]
-                        ?: ""
+                    val resolvedTitle = resolveTitleForChapter(ch)
                     if (resolvedTitle.isNotBlank()) {
                         changed = true
                         enriched.add(ch.copy(chapterName = resolvedTitle))

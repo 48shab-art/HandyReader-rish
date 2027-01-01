@@ -1316,6 +1316,14 @@ class MainReadViewModel @Inject constructor(
                 .rawFile?.absolutePath
         }.getOrNull() ?: return null
         val enriched = EpubTocParser.enrichChaptersIfNeeded(rawPath, bookId, chapters) ?: return null
+        if (enriched.size < chapters.size) return null
+        for (i in chapters.indices) {
+            val origUrl = chapters[i].chapterUrl
+            if (!origUrl.isNullOrBlank() && enriched[i].chapterUrl != origUrl) {
+                Logger.w("maybeEnrichEpubChaptersOnIo: refused chapterUrl rewrite at idx=$i for bookId=$bookId")
+                return null
+            }
+        }
         runCatching { replaceChaptersByBookIdUseCase(bookId, enriched) }
         return enriched
     }
@@ -3298,6 +3306,91 @@ class MainReadViewModel @Inject constructor(
                 updateReadingStatusUseCase(bookId, ReadingStatus.FINISHED)
             }
         }
+    }
+
+    fun updateReadingProgressionFromScroll(
+        chapterIndex: Int,
+        pageIndex: Int,
+        pageSize: Int,
+        inPageFraction: Double = 0.0,
+        chapterTitle: String? = null,
+    ) {
+        val safePageSize = pageSize.coerceAtLeast(1)
+        val safePageIdx = pageIndex.coerceIn(0, safePageSize - 1)
+        val safeInPage = if (inPageFraction.isFinite()) inPageFraction.coerceIn(0.0, 1.0) else 0.0
+        val targetScrollChapter = pageController.getCachedChapter(chapterIndex)
+            ?: pageController.curTextChapter?.takeIf { it.position == chapterIndex }
+            ?: pageController.textChapter(0)?.takeIf { it.position == chapterIndex }
+
+        val computedProgression = if (targetScrollChapter != null &&
+            targetScrollChapter.totalWordCount > 0L &&
+            targetScrollChapter.wordCount <= targetScrollChapter.totalWordCount
+        ) {
+            val chapterStart = targetScrollChapter.chapterProgress.toDouble()
+                .takeIf { it in 0.0..1.0 && (chapterIndex == 0 || it > 0.0) }
+            if (chapterStart != null) {
+                val effectivePageCount = targetScrollChapter.pages.size.coerceAtLeast(safePageSize).coerceAtLeast(1)
+                val chapterShare = (targetScrollChapter.wordCount.toDouble() /
+                    targetScrollChapter.totalWordCount.toDouble()).coerceIn(0.0, 1.0 - chapterStart)
+                val inChapterFrac = if (effectivePageCount > 1) {
+                    ((safePageIdx + safeInPage) / effectivePageCount.toDouble()).coerceIn(0.0, 1.0)
+                } else {
+                    safeInPage
+                }
+                (chapterStart + chapterShare * inChapterFrac).coerceIn(0.0, 1.0)
+            } else {
+                -1.0
+            }
+        } else {
+            val totalChapters = allChapters.size.coerceAtLeast(1)
+            val safeChapter = chapterIndex.coerceIn(0, totalChapters - 1)
+            if (totalChapters == 1) {
+                ((safePageIdx + safeInPage) / safePageSize.toDouble()).coerceIn(0.0, 1.0)
+            } else {
+                val chapterStart = safeChapter.toDouble() / totalChapters.toDouble()
+                val chapterSpan = 1.0 / totalChapters.toDouble()
+                val inChapter = ((safePageIdx + safeInPage) / safePageSize.toDouble()).coerceIn(0.0, 1.0)
+                (chapterStart + chapterSpan * inChapter).coerceIn(0.0, 1.0)
+            }
+        }
+
+        updateProgressionFromScroll(
+            progression = computedProgression,
+            chapterIndex = chapterIndex,
+            pageIndex = safePageIdx,
+            chapterTitle = chapterTitle,
+        )
+    }
+
+    fun jumpRelativeChapterFromToolbar(delta: Int): Boolean {
+        val chapters = cachedChaptersSnapshot.ifEmpty { allChapters }
+        if (chapters.isEmpty()) return false
+        val currentChIdx = _curChapterIndex.value.takeIf { it >= 0 } ?: pageController.durChapterIndex
+        val currentPos = chapterPosByIndexCache[currentChIdx]
+            ?: chapters.indexOfFirst { it.chapterIndex == currentChIdx }.takeIf { it >= 0 }
+            ?: currentChIdx.coerceIn(0, chapters.lastIndex)
+        val targetPos = (currentPos + delta).coerceIn(0, chapters.lastIndex)
+        if (targetPos == currentPos) return false
+        val targetChapter = chapters[targetPos]
+        val targetChapterIndex = targetChapter.chapterIndex
+        val immediateProg = targetChapter.chapterProgress.toDouble()
+            .takeIf { it.isFinite() && it in 0.0..1.0 && (targetChapterIndex == 0 || it > 0.0) }
+            ?: (targetPos.toDouble() / chapters.size.coerceAtLeast(1).toDouble()).coerceIn(0.0, 1.0)
+
+        _curChapterIndex.value = targetChapterIndex
+        _curChapterName.value = targetChapter.chapterName.ifBlank { getChapterName(targetChapterIndex) }
+        _readProgression.value = immediateProg
+        _showProgressBar.value = true
+
+        if (_readerPreferences.value.scroll == 6) {
+            pageProvider.setPendingJump(targetChapterIndex, 0)
+        }
+        pageController.changeChapter(targetChapterIndex, immediateProg)
+        if (_chapterTranslationState.value.displayMode != com.wxn.reader.util.translation.TranslationDisplayMode.ORIGINAL) {
+            cancelChapterPrefetch(clearPendingReady = true)
+            loadTranslatedChapterWindow(anchorChapterIndex = targetChapterIndex, resetScroll = true)
+        }
+        return true
     }
 
     fun updateProgressionFromScroll(progression: Double, chapterIndex: Int, pageIndex: Int, chapterTitle: String? = null) {

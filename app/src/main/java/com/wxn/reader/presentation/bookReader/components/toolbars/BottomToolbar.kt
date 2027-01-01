@@ -94,7 +94,6 @@ import com.wxn.reader.ui.theme.ExpressiveLoadingIndicator
 import com.wxn.reader.ui.theme.LocalAmoledBlack
 import com.wxn.reader.ui.theme.M3Motion
 import com.wxn.reader.ui.theme.Slider
-import com.wxn.reader.util.OnLaunchFlow
 import com.wxn.reader.util.consumeClick
 import com.wxn.reader.util.format
 import kotlinx.coroutines.delay
@@ -129,13 +128,14 @@ fun BottomToolbar(
         }
     }
     val showProgressBar by viewModel.showProgressBar.collectAsStateWithLifecycle()
+    val readerPreferences by viewModel.readerPreferences.collectAsStateWithLifecycle()
     val progression by viewModel.readProgression.collectAsStateWithLifecycle()
     val safeProgression = if (progression.isFinite()) progression.coerceIn(0.0, 1.0) else 0.0
     val translateState by viewModel.chapterTranslationState.collectAsStateWithLifecycle()
     var sliderPosition by remember { mutableStateOf(safeProgression) }
     var isScrubbing by remember { mutableStateOf(false) }
 
-    OnLaunchFlow(emitter = { safeProgression }) {
+    LaunchedEffect(safeProgression, isScrubbing) {
         if (!isScrubbing) {
             sliderPosition = safeProgression
         }
@@ -208,7 +208,15 @@ fun BottomToolbar(
                         horizontalArrangement = Arrangement.spacedBy(10.dp),
                     ) {
                         Surface(
-                            onClick = { textPageFactory?.moveToPrev(true) },
+                            onClick = {
+                                if (readerPreferences.scroll == 6) {
+                                    viewModel.jumpRelativeChapterFromToolbar(-1)
+                                } else {
+                                    if (textPageFactory?.moveToPrev(true) == true) {
+                                        viewModel.onPageChange()
+                                    }
+                                }
+                            },
                             shape = CircleShape,
                             color = barContainerColor,
                             contentColor = MaterialTheme.colorScheme.onSurface,
@@ -303,7 +311,15 @@ fun BottomToolbar(
                         }
 
                         Surface(
-                            onClick = { textPageFactory?.moveToNext(true) },
+                            onClick = {
+                                if (readerPreferences.scroll == 6) {
+                                    viewModel.jumpRelativeChapterFromToolbar(1)
+                                } else {
+                                    if (textPageFactory?.moveToNext(true) == true) {
+                                        viewModel.onPageChange()
+                                    }
+                                }
+                            },
                             shape = CircleShape,
                             color = barContainerColor,
                             contentColor = MaterialTheme.colorScheme.onSurface,

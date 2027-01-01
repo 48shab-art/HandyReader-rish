@@ -91,7 +91,9 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.ripple
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.FloatState
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
@@ -3265,7 +3267,7 @@ private fun FadedSyncedTextView(
     val anchorRate = ttsState.activeSentencePlaybackRate
     val anchorElapsedMs = ttsState.activeSentenceSyncedAtElapsedMs
 
-    var liveSentenceProgress by remember(activeIdx) {
+    val liveSentenceProgressState = remember(activeIdx) {
         mutableFloatStateOf(
             if (timingSentenceIdx == activeIdx && anchorDurMs > 0L) {
                 (anchorPosMs.toFloat() / anchorDurMs.toFloat()).coerceIn(0f, 1f)
@@ -3277,7 +3279,7 @@ private fun FadedSyncedTextView(
 
     LaunchedEffect(activeIdx, isPlaying, timingSentenceIdx, anchorPosMs, anchorDurMs, anchorRate, anchorElapsedMs) {
         if (sentences.isEmpty()) {
-            liveSentenceProgress = 0f
+            liveSentenceProgressState.floatValue = 0f
             return@LaunchedEffect
         }
         val activeSentenceLen = sentences.getOrNull(activeIdx)?.sentence?.length?.coerceAtLeast(1) ?: 40
@@ -3300,39 +3302,44 @@ private fun FadedSyncedTextView(
 
         if (!isPlaying) {
             // Freeze cleanly on the exact spoken word when paused
-            liveSentenceProgress = (basePosMs.toFloat() / effectiveDurMs.toFloat()).coerceIn(0f, 1f)
+            liveSentenceProgressState.floatValue = (basePosMs.toFloat() / effectiveDurMs.toFloat()).coerceIn(0f, 1f)
             return@LaunchedEffect
         }
 
         while (true) {
-            withFrameNanos {
-                val nowElapsed = SystemClock.elapsedRealtime()
-                val elapsedDeltaMs = ((nowElapsed - baseElapsedMs).coerceAtLeast(0L) * rate).toLong()
-                val currentPosMs = (basePosMs + elapsedDeltaMs).coerceIn(0L, effectiveDurMs)
-                liveSentenceProgress = (currentPosMs.toFloat() / effectiveDurMs.toFloat()).coerceIn(0f, 1f)
+            val nowElapsed = SystemClock.elapsedRealtime()
+            val elapsedDeltaMs = ((nowElapsed - baseElapsedMs).coerceAtLeast(0L) * rate).toLong()
+            val currentPosMs = (basePosMs + elapsedDeltaMs).coerceIn(0L, effectiveDurMs)
+            val nextProgress = (currentPosMs.toFloat() / effectiveDurMs.toFloat()).coerceIn(0f, 1f)
+            if (nextProgress >= 1f || abs(nextProgress - liveSentenceProgressState.floatValue) >= 0.006f) {
+                liveSentenceProgressState.floatValue = nextProgress
             }
-            if (liveSentenceProgress >= 1f) break
+            if (nextProgress >= 1f) break
+            delay(65L)
         }
     }
 
-    val activeClauseIndex = remember(clauses, activeIdx, liveSentenceProgress) {
-        if (clauses.isEmpty()) {
-            -1
-        } else {
-            val match = clauses.indexOfFirst { clause ->
-                clause.parentSentenceIndex == activeIdx &&
-                    liveSentenceProgress >= clause.startFrac &&
-                    liveSentenceProgress < clause.endFrac
-            }
-            if (match >= 0) {
-                match
+    val activeClauseIndex by remember(clauses, activeIdx) {
+        derivedStateOf {
+            if (clauses.isEmpty()) {
+                -1
             } else {
-                val lastForSentence = clauses.indexOfLast { it.parentSentenceIndex == activeIdx }
-                val firstForSentence = clauses.indexOfFirst { it.parentSentenceIndex == activeIdx }
-                when {
-                    lastForSentence >= 0 && liveSentenceProgress >= 0.99f -> lastForSentence
-                    firstForSentence >= 0 -> firstForSentence
-                    else -> clauses.indexOfFirst { it.parentSentenceIndex >= activeIdx }.takeIf { it >= 0 } ?: 0
+                val progress = liveSentenceProgressState.floatValue
+                val match = clauses.indexOfFirst { clause ->
+                    clause.parentSentenceIndex == activeIdx &&
+                        progress >= clause.startFrac &&
+                        progress < clause.endFrac
+                }
+                if (match >= 0) {
+                    match
+                } else {
+                    val lastForSentence = clauses.indexOfLast { it.parentSentenceIndex == activeIdx }
+                    val firstForSentence = clauses.indexOfFirst { it.parentSentenceIndex == activeIdx }
+                    when {
+                        lastForSentence >= 0 && progress >= 0.99f -> lastForSentence
+                        firstForSentence >= 0 -> firstForSentence
+                        else -> clauses.indexOfFirst { it.parentSentenceIndex >= activeIdx }.takeIf { it >= 0 } ?: 0
+                    }
                 }
             }
         }
@@ -3388,78 +3395,14 @@ private fun FadedSyncedTextView(
                     val isAlreadySpoken = index < activeClauseIndex
 
                     if (isActive) {
-                        val clauseSpan = (clause.endFrac - clause.startFrac).coerceAtLeast(0.001f)
-                        val clauseLocalProgress = ((liveSentenceProgress - clause.startFrac) / clauseSpan)
-                            .coerceIn(0f, 1f)
-                        FlowRow(
-                            horizontalArrangement = Arrangement.spacedBy(6.dp),
-                            verticalArrangement = Arrangement.spacedBy(4.dp),
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clip(RoundedCornerShape(14.dp))
-                                .clickable(
-                                    interactionSource = remember { MutableInteractionSource() },
-                                    indication = ripple(),
-                                ) { onSeekToSentence(clause.parentSentenceIndex) }
-                                .padding(horizontal = 4.dp, vertical = 6.dp),
-                        ) {
-                            clause.words.forEach { word ->
-                                val wSpan = (word.endFrac - word.startFrac).coerceAtLeast(0.001f)
-                                val wordFill = ((clauseLocalProgress - word.startFrac) / wSpan).coerceIn(0f, 1f)
-                                val isCurrentWord = isPlaying &&
-                                    clauseLocalProgress >= word.startFrac &&
-                                    clauseLocalProgress < word.endFrac
-                                val liftTarget = if (isCurrentWord) {
-                                    // Smooth arch peak in the middle of the word sweep, settling cleanly to 0
-                                    sin(wordFill * Math.PI).toFloat().coerceIn(0f, 1f)
-                                } else {
-                                    0f
-                                }
-                                val animatedLift by animateFloatAsState(
-                                    targetValue = liftTarget,
-                                    animationSpec = spring(
-                                        dampingRatio = Spring.DampingRatioNoBouncy,
-                                        stiffness = 460f,
-                                    ),
-                                    label = "lyricWordLift",
-                                )
-                                val wordStyle = MaterialTheme.typography.titleLarge.copy(
-                                    fontSize = 21.sp,
-                                    lineHeight = 29.sp,
-                                    fontWeight = FontWeight.Bold,
-                                )
-                                Box(
-                                    modifier = Modifier.graphicsLayer {
-                                        translationY = -danceLiftPx * animatedLift
-                                        val s = 1f + 0.045f * animatedLift
-                                        scaleX = s
-                                        scaleY = s
-                                    },
-                                ) {
-                                    Text(
-                                        text = word.text,
-                                        style = wordStyle,
-                                        color = activeTextColor.copy(alpha = 0.36f),
-                                        maxLines = 1,
-                                        softWrap = false,
-                                    )
-                                    if (wordFill > 0.005f) {
-                                        Text(
-                                            text = word.text,
-                                            style = wordStyle,
-                                            color = activeTextColor,
-                                            maxLines = 1,
-                                            softWrap = false,
-                                            modifier = Modifier.drawWithContent {
-                                                clipRect(right = size.width * wordFill) {
-                                                    this@drawWithContent.drawContent()
-                                                }
-                                            },
-                                        )
-                                    }
-                                }
-                            }
-                        }
+                        ActiveLyricClauseRow(
+                            clause = clause,
+                            liveSentenceProgressState = liveSentenceProgressState,
+                            isPlaying = isPlaying,
+                            activeTextColor = activeTextColor,
+                            danceLiftPx = danceLiftPx,
+                            onSeekToSentence = onSeekToSentence,
+                        )
                     } else {
                         Text(
                             text = clause.displayText,
@@ -3484,6 +3427,91 @@ private fun FadedSyncedTextView(
         }
 
         SyncedTextEdgeFades(sheetBg = sheetBg)
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun ActiveLyricClauseRow(
+    clause: SyncedLyricClause,
+    liveSentenceProgressState: FloatState,
+    isPlaying: Boolean,
+    activeTextColor: Color,
+    danceLiftPx: Float,
+    onSeekToSentence: (Int) -> Unit,
+) {
+    val liveSentenceProgress = liveSentenceProgressState.floatValue
+    val clauseSpan = (clause.endFrac - clause.startFrac).coerceAtLeast(0.001f)
+    val clauseLocalProgress = ((liveSentenceProgress - clause.startFrac) / clauseSpan)
+        .coerceIn(0f, 1f)
+    val wordStyle = MaterialTheme.typography.titleLarge.copy(
+        fontSize = 21.sp,
+        lineHeight = 29.sp,
+        fontWeight = FontWeight.Bold,
+    )
+    FlowRow(
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+        verticalArrangement = Arrangement.spacedBy(4.dp),
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(14.dp))
+            .clickable(
+                interactionSource = remember { MutableInteractionSource() },
+                indication = ripple(),
+            ) { onSeekToSentence(clause.parentSentenceIndex) }
+            .padding(horizontal = 4.dp, vertical = 6.dp),
+    ) {
+        clause.words.forEach { word ->
+            val wSpan = (word.endFrac - word.startFrac).coerceAtLeast(0.001f)
+            val wordFill = ((clauseLocalProgress - word.startFrac) / wSpan).coerceIn(0f, 1f)
+            val isCurrentWord = isPlaying &&
+                clauseLocalProgress >= word.startFrac &&
+                clauseLocalProgress < word.endFrac
+            val liftTarget = if (isCurrentWord) {
+                // Smooth arch peak in the middle of the word sweep, settling cleanly to 0
+                sin(wordFill * Math.PI).toFloat().coerceIn(0f, 1f)
+            } else {
+                0f
+            }
+            val animatedLift by animateFloatAsState(
+                targetValue = liftTarget,
+                animationSpec = spring(
+                    dampingRatio = Spring.DampingRatioNoBouncy,
+                    stiffness = 460f,
+                ),
+                label = "lyricWordLift",
+            )
+            Box(
+                modifier = Modifier.graphicsLayer {
+                    translationY = -danceLiftPx * animatedLift
+                    val s = 1f + 0.045f * animatedLift
+                    scaleX = s
+                    scaleY = s
+                },
+            ) {
+                Text(
+                    text = word.text,
+                    style = wordStyle,
+                    color = activeTextColor.copy(alpha = 0.36f),
+                    maxLines = 1,
+                    softWrap = false,
+                )
+                if (wordFill > 0.005f) {
+                    Text(
+                        text = word.text,
+                        style = wordStyle,
+                        color = activeTextColor,
+                        maxLines = 1,
+                        softWrap = false,
+                        modifier = Modifier.drawWithContent {
+                            clipRect(right = size.width * wordFill) {
+                                this@drawWithContent.drawContent()
+                            }
+                        },
+                    )
+                }
+            }
+        }
     }
 }
 

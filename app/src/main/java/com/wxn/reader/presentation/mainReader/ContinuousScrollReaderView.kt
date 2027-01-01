@@ -972,22 +972,32 @@ fun ContinuousScrollContent(
     // 统一滚动状态监听：合并章节检测、阈值预加载、兜底预加载为单一数据流
     LaunchedEffect(lazyListState) {
         snapshotFlow {
-            // Pack (firstVisibleIndex: 28 bits | pageCount: 28 bits | canFwd | canBwd | posResolved) — zero alloc.
-            val firstIdx = lazyListState.firstVisibleItemIndex.coerceIn(0, 0x0FFFFFFF).toLong()
-            val count = mergedPages.size.coerceIn(0, 0x0FFFFFFF).toLong()
-            val fwdBit = if (lazyListState.canScrollForward) (1L shl 56) else 0L
-            val bwdBit = if (lazyListState.canScrollBackward) (1L shl 57) else 0L
-            val resolvedBit = if (initialPositionResolved) (1L shl 58) else 0L
-            firstIdx or (count shl 28) or fwdBit or bwdBit or resolvedBit
+            // Pack (firstVisibleIndex: 24 | pageCount: 24 | inPageStep: 4 | canFwd | canBwd | posResolved) — zero alloc.
+            val firstIdx = lazyListState.firstVisibleItemIndex.coerceIn(0, 0x00FFFFFF).toLong()
+            val count = mergedPages.size.coerceIn(0, 0x00FFFFFF).toLong()
+            val firstItemSize = lazyListState.layoutInfo.visibleItemsInfo
+                .firstOrNull { it.index == lazyListState.firstVisibleItemIndex }?.size ?: 0
+            val inPageStep = if (firstItemSize > 0) {
+                ((lazyListState.firstVisibleItemScrollOffset.toFloat() / firstItemSize.toFloat()) * 16f)
+                    .toInt().coerceIn(0, 15).toLong()
+            } else {
+                0L
+            }
+            val fwdBit = if (lazyListState.canScrollForward) (1L shl 52) else 0L
+            val bwdBit = if (lazyListState.canScrollBackward) (1L shl 53) else 0L
+            val resolvedBit = if (initialPositionResolved) (1L shl 54) else 0L
+            firstIdx or (count shl 24) or (inPageStep shl 48) or fwdBit or bwdBit or resolvedBit
         }
-            .debounce(100)
+            .debounce(80)
             .collect { packed ->
                 if (mergedPages.isEmpty()) return@collect
 
-                val firstVisibleIndex = (packed and 0x0FFFFFFFL).toInt()
-                val canScrollForward = (packed and (1L shl 56)) != 0L
-                val canScrollBackward = (packed and (1L shl 57)) != 0L
-                val positionResolved = (packed and (1L shl 58)) != 0L
+                val firstVisibleIndex = (packed and 0x00FFFFFFL).toInt()
+                val inPageStep = ((packed ushr 48) and 0x0FL).toInt()
+                val inPageFraction = (inPageStep.toDouble() / 16.0).coerceIn(0.0, 0.99)
+                val canScrollForward = (packed and (1L shl 52)) != 0L
+                val canScrollBackward = (packed and (1L shl 53)) != 0L
+                val positionResolved = (packed and (1L shl 54)) != 0L
 
                 val currentPageItem = mergedPages.getOrNull(firstVisibleIndex)
                 val newChapterIndex = currentPageItem?.chapterIndex ?: -1
@@ -1030,33 +1040,12 @@ fun ContinuousScrollContent(
                         pageProvider.pageController.durPageIndex = newPageIndex
                     }
 
-                    val targetScrollChapter = pageProvider.pageController.getCachedChapter(newChapterIndex)
-                        ?: pageProvider.pageController.curTextChapter?.takeIf { it.position == newChapterIndex }
-                    val newProgression = if (targetScrollChapter != null &&
-                        targetScrollChapter.totalWordCount > 0L &&
-                        targetScrollChapter.wordCount <= targetScrollChapter.totalWordCount
-                    ) {
-                        val chapterStart = targetScrollChapter.chapterProgress.toDouble()
-                            .takeIf { it in 0.0..1.0 && (newChapterIndex == 0 || it > 0.0) }
-                        if (chapterStart != null) {
-                            val pageCount = targetScrollChapter.pages.size.coerceAtLeast(1)
-                            val chapterShare = (targetScrollChapter.wordCount.toDouble() /
-                                targetScrollChapter.totalWordCount.toDouble()).coerceIn(0.0, 1.0 - chapterStart)
-                            val inChapterFrac = if (pageCount > 1) {
-                                (newPageIndex.toDouble() / (pageCount - 1).toDouble()).coerceIn(0.0, 1.0)
-                            } else {
-                                0.0
-                            }
-                            (chapterStart + chapterShare * inChapterFrac).coerceIn(0.0, 1.0)
-                        } else {
-                            -1.0
-                        }
-                    } else {
-                        -1.0
-                    }
-                    viewModel.updateProgressionFromScroll(
-                        newProgression, newChapterIndex, newPageIndex,
-                        currentPageItem?.chapterTitle
+                    viewModel.updateReadingProgressionFromScroll(
+                        chapterIndex = newChapterIndex,
+                        pageIndex = newPageIndex,
+                        pageSize = currentPageItem?.chapterPageSize ?: 1,
+                        inPageFraction = inPageFraction,
+                        chapterTitle = currentPageItem?.chapterTitle,
                     )
 
                     if (chapterIndexChanged || pageIndexChanged) {
@@ -2665,13 +2654,15 @@ private fun rememberLiveSentenceProgressState(
         }
 
         while (true) {
-            withFrameNanos {
-                val nowElapsed = SystemClock.elapsedRealtime()
-                val deltaMs = ((nowElapsed - baseElapsedMs).coerceAtLeast(0L) * rate).toLong()
-                val currentPosMs = (basePosMs + deltaMs).coerceIn(0L, effectiveDurMs)
-                progressState.floatValue = (currentPosMs.toFloat() / effectiveDurMs.toFloat()).coerceIn(0f, 1f)
+            val nowElapsed = SystemClock.elapsedRealtime()
+            val deltaMs = ((nowElapsed - baseElapsedMs).coerceAtLeast(0L) * rate).toLong()
+            val currentPosMs = (basePosMs + deltaMs).coerceIn(0L, effectiveDurMs)
+            val nextProgress = (currentPosMs.toFloat() / effectiveDurMs.toFloat()).coerceIn(0f, 1f)
+            if (nextProgress >= 1f || abs(nextProgress - progressState.floatValue) >= 0.008f) {
+                progressState.floatValue = nextProgress
             }
-            if (progressState.floatValue >= 1f) break
+            if (nextProgress >= 1f) break
+            delay(80L)
         }
     }
     return progressState
@@ -2809,14 +2800,14 @@ fun TextPageCanvas(
 
         // Layer 2: 文本内容（中层）
         // 不依赖 revision，选区变化时不重绘（避免昂贵的 drawTextChars）
-        val hasRealBodyText = remember(textPage) {
-            textPage.textLines.any { !it.isImage && !it.isLine && it.text.isNotBlank() }
+        val hasVisiblePageContent = remember(textPage) {
+            textPage.textLines.any { (!it.isImage && !it.isLine && it.text.isNotBlank()) || it.isImage }
         }
         Box(
             modifier = Modifier
                 .fillMaxSize()
                 .then(
-                    if (onTextContentLaidOut != null && hasRealBodyText) {
+                    if (onTextContentLaidOut != null && hasVisiblePageContent) {
                         Modifier.onGloballyPositioned { coords ->
                             if (coords.isAttached && coords.size.width > 0 && coords.size.height > 0) {
                                 onTextContentLaidOut()

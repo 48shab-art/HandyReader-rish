@@ -1125,6 +1125,7 @@ class CloudTtsAudioEngine(
                 startOffsetMs = startOffsetMs,
                 timings = timings,
                 usedEngine = synthesized.usedEngine,
+                wordBoundaries = synthesized.boundaries,
             )
             if (!playedCleanly || !scope.isActive || !isPlayingFlag || playbackGenerationId.get() != genId) {
                 listener?.onBufferingChanged(false)
@@ -1177,6 +1178,7 @@ class CloudTtsAudioEngine(
         startOffsetMs: Long,
         timings: List<SegmentTiming>,
         usedEngine: TTSEngineType = TTSEngineType.GEMINI,
+        wordBoundaries: List<EdgeBoundary> = emptyList(),
     ): Boolean {
         if (playbackGenerationId.get() != genId) return false
         val appCtx = chunkCache?.context ?: run {
@@ -1239,6 +1241,18 @@ class CloudTtsAudioEngine(
         var cachedAnchorSentenceIdx = -1
         var cachedAnchorStartOffset = -1
         var cachedClauseWarp: List<Pair<Float, Float>> = emptyList()
+        var cachedEdgeSegIdx = -1
+        var cachedEdgeStartOffset = -1
+        var cachedEdgeWordAnchors: List<Triple<Long, Long, Float>> = emptyList()
+        val edgeWordBoundaries: List<EdgeBoundary> = if (
+            usedEngine == TTSEngineType.EDGE_TTS && wordBoundaries.isNotEmpty()
+        ) {
+            wordBoundaries.filter { it.isWord && it.text.isNotBlank() }
+                .ifEmpty { wordBoundaries.filter { it.text.isNotBlank() } }
+                .sortedBy { it.offsetMs }
+        } else {
+            emptyList()
+        }
 
         fun updateLiveProgress(playedMsRaw: Long, forceEmit: Boolean) {
             if (playbackGenerationId.get() != genId) return
@@ -1281,6 +1295,53 @@ class CloudTtsAudioEngine(
                     val segDurationMs = (activeSeg.endMs - activeSeg.startMs).coerceAtLeast(120L)
                     val rawSegPosMs = (effectivePlayedMs - activeSeg.startMs).coerceIn(0L, segDurationMs)
 
+                    // Real Edge TTS WordBoundary timestamp mapping for active sentence word progress
+                    if (usedEngine == TTSEngineType.EDGE_TTS &&
+                        edgeWordBoundaries.isNotEmpty() &&
+                        (cachedEdgeSegIdx != activeSeg.sentenceIndex ||
+                            cachedEdgeStartOffset != activeSeg.locator.startTextOffset)
+                    ) {
+                        cachedEdgeSegIdx = activeSeg.sentenceIndex
+                        cachedEdgeStartOffset = activeSeg.locator.startTextOffset
+                        cachedEdgeWordAnchors = run {
+                            val seg = chunk.segments.firstOrNull {
+                                it.sentenceIndex == activeSeg.sentenceIndex &&
+                                    it.locator.startTextOffset == activeSeg.locator.startTextOffset
+                            } ?: return@run emptyList()
+                            val s = seg.charStartInChunk.coerceIn(0, chunk.text.length)
+                            val e = seg.charEndInChunk.coerceIn(s, chunk.text.length)
+                            val segText = chunk.text.substring(s, e)
+                            val segLen = segText.length.coerceAtLeast(1).toFloat()
+                            val segBounds = edgeWordBoundaries.filter { b ->
+                                val bEnd = b.offsetMs + b.durationMs.coerceAtLeast(0L)
+                                bEnd >= activeSeg.startMs && b.offsetMs <= activeSeg.endMs
+                            }
+                            if (segBounds.isEmpty()) return@run emptyList()
+                            val anchors = ArrayList<Triple<Long, Long, Float>>(segBounds.size)
+                            var cursor = 0
+                            for (b in segBounds) {
+                                val token = b.text.trim()
+                                val matchIdx = if (token.isNotEmpty()) {
+                                    segText.indexOf(token, startIndex = cursor, ignoreCase = true)
+                                } else {
+                                    -1
+                                }
+                                val charEnd = if (matchIdx >= 0) {
+                                    cursor = (matchIdx + token.length).coerceAtMost(segText.length)
+                                    cursor
+                                } else {
+                                    cursor
+                                }
+                                val frac = (charEnd.toFloat() / segLen).coerceIn(0f, 1f)
+                                val bStart = b.offsetMs.coerceIn(activeSeg.startMs, activeSeg.endMs)
+                                val bEnd = (b.offsetMs + b.durationMs.coerceAtLeast(40L))
+                                    .coerceIn(bStart + 1L, activeSeg.endMs.coerceAtLeast(bStart + 1L))
+                                anchors.add(Triple(bStart, bEnd, frac))
+                            }
+                            anchors
+                        }
+                    }
+
                     // Zero-quota local PCM breath/clause pause anchors for long Gemini sentences (>12 words)
                     if (usedEngine == TTSEngineType.GEMINI &&
                         (cachedAnchorSentenceIdx != activeSeg.sentenceIndex ||
@@ -1310,10 +1371,32 @@ class CloudTtsAudioEngine(
                         }
                     }
 
-                    val anchoredPosMs = if (usedEngine == TTSEngineType.GEMINI && cachedClauseWarp.isNotEmpty()) {
-                        GeminiPcmPolish.applyClausePauseWarp(rawSegPosMs, segDurationMs, cachedClauseWarp)
-                    } else {
-                        rawSegPosMs
+                    val anchoredPosMs = when {
+                        usedEngine == TTSEngineType.EDGE_TTS && cachedEdgeWordAnchors.isNotEmpty() -> {
+                            var prevFrac = 0f
+                            var mappedFrac = 0f
+                            var matched = false
+                            for ((wStart, wEnd, wEndFrac) in cachedEdgeWordAnchors) {
+                                if (effectivePlayedMs < wStart) {
+                                    mappedFrac = prevFrac
+                                    matched = true
+                                    break
+                                } else if (effectivePlayedMs <= wEnd) {
+                                    val span = (wEnd - wStart).coerceAtLeast(1L).toFloat()
+                                    val local = ((effectivePlayedMs - wStart).toFloat() / span).coerceIn(0f, 1f)
+                                    mappedFrac = prevFrac + (wEndFrac - prevFrac) * local
+                                    matched = true
+                                    break
+                                }
+                                prevFrac = maxOf(prevFrac, wEndFrac)
+                            }
+                            if (!matched) mappedFrac = prevFrac
+                            (segDurationMs * mappedFrac.coerceIn(0f, 1f)).toLong().coerceIn(0L, segDurationMs)
+                        }
+                        usedEngine == TTSEngineType.GEMINI && cachedClauseWarp.isNotEmpty() -> {
+                            GeminiPcmPolish.applyClausePauseWarp(rawSegPosMs, segDurationMs, cachedClauseWarp)
+                        }
+                        else -> rawSegPosMs
                     }
                     val liveRate = (currentConfig?.speed ?: speed).coerceIn(0.25f, 3.0f)
                     listener?.onActiveSentenceTiming(

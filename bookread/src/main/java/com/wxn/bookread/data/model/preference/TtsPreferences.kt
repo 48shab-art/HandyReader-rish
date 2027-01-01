@@ -38,7 +38,7 @@ data class TtsPreferences constructor(
     val autoScrollWithNarration: Boolean = true,
     val highlightSyncOffsetSec: Float = 0.0f,
     val studioVoicePolish: Boolean = true,
-    val liveWordHighlightEnabled: Boolean = true,
+    val liveWordHighlightEnabled: Boolean = false,
 ) {
     companion object {
         const val DEFAULT_GEMINI_MODEL = "gemini-3.8-flash-lite-tts"
