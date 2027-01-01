@@ -80,9 +80,9 @@ object PublicDocumentsMirror {
                 },
             )
 
-            val insertedUri = insertWithMime(mimeType)
+            val candidateUri = insertWithMime(mimeType)
                 ?: if (mimeType != "text/plain") insertWithMime("text/plain") else null
-                ?: return@runCatching false
+            val insertedUri = candidateUri ?: return@runCatching false
 
             val wrote = runCatching {
                 resolver.openOutputStream(insertedUri, "wt")?.use { out ->
