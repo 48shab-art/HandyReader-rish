@@ -9,16 +9,22 @@ import androidx.annotation.StringRes
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.tween
+import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.material.ripple.RippleAlpha
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.material3.ColorScheme
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
+import androidx.compose.material3.LocalRippleConfiguration
 import androidx.compose.material3.MaterialExpressiveTheme
 import androidx.compose.material3.MotionScheme
+import androidx.compose.material3.RippleConfiguration
+import androidx.compose.material3.ripple
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
@@ -75,7 +81,7 @@ fun SystemBarContrastEffect(isDarkTheme: Boolean = LocalIsDarkTheme.current) {
     }
 }
 
-@OptIn(ExperimentalMaterial3ExpressiveApi::class)
+@OptIn(ExperimentalMaterial3ExpressiveApi::class, ExperimentalMaterial3Api::class)
 @Composable
 fun ReadTheme(
     viewModel: AppThemeViewModel = hiltViewModel(),
@@ -206,30 +212,46 @@ fun ReadTheme(
                 motionScheme = MotionScheme.expressive(),
                 typography = uiTypography,
             ) {
-                androidx.compose.foundation.layout.Box(
-                    modifier = androidx.compose.ui.Modifier.fillMaxSize(),
+                val appRippleConfig = remember {
+                    RippleConfiguration(
+                        rippleAlpha = RippleAlpha(
+                            draggedAlpha = 0.18f,
+                            focusedAlpha = 0.18f,
+                            hoveredAlpha = 0.14f,
+                            pressedAlpha = 0.24f,
+                        ),
+                    )
+                }
+                val appIndication = remember { ripple() }
+                CompositionLocalProvider(
+                    LocalRippleConfiguration provides appRippleConfig,
+                    LocalIndication provides appIndication,
                 ) {
-                    content()
-                    if (com.wxn.reader.BuildConfig.ENABLE_UI_LAB && uiLabState.debugTimingHud) {
-                        androidx.compose.material3.Surface(
-                            shape = androidx.compose.foundation.shape.CircleShape,
-                            color = androidx.compose.material3.MaterialTheme.colorScheme.inverseSurface.copy(alpha = 0.78f),
-                            contentColor = androidx.compose.material3.MaterialTheme.colorScheme.inverseOnSurface,
-                            tonalElevation = 0.dp,
-                            shadowElevation = 0.dp,
-                            modifier = androidx.compose.ui.Modifier
-                                .align(androidx.compose.ui.Alignment.TopEnd)
-                                .statusBarsPadding()
-                                .padding(top = 2.dp, end = 10.dp),
-                        ) {
-                            androidx.compose.material3.Text(
-                                text = "Start ${coldStartMs}ms · Open ${bookOpenMs}ms",
-                                style = androidx.compose.material3.MaterialTheme.typography.labelSmall.copy(
-                                    fontSize = 10.sp,
-                                    lineHeight = 12.sp,
-                                ),
-                                modifier = androidx.compose.ui.Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
-                            )
+                    androidx.compose.foundation.layout.Box(
+                        modifier = androidx.compose.ui.Modifier.fillMaxSize(),
+                    ) {
+                        content()
+                        if (com.wxn.reader.BuildConfig.ENABLE_UI_LAB && uiLabState.debugTimingHud) {
+                            androidx.compose.material3.Surface(
+                                shape = androidx.compose.foundation.shape.CircleShape,
+                                color = androidx.compose.material3.MaterialTheme.colorScheme.inverseSurface.copy(alpha = 0.78f),
+                                contentColor = androidx.compose.material3.MaterialTheme.colorScheme.inverseOnSurface,
+                                tonalElevation = 0.dp,
+                                shadowElevation = 0.dp,
+                                modifier = androidx.compose.ui.Modifier
+                                    .align(androidx.compose.ui.Alignment.TopEnd)
+                                    .statusBarsPadding()
+                                    .padding(top = 2.dp, end = 10.dp),
+                            ) {
+                                androidx.compose.material3.Text(
+                                    text = "Start ${coldStartMs}ms · Open ${bookOpenMs}ms",
+                                    style = androidx.compose.material3.MaterialTheme.typography.labelSmall.copy(
+                                        fontSize = 10.sp,
+                                        lineHeight = 12.sp,
+                                    ),
+                                    modifier = androidx.compose.ui.Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
+                                )
+                            }
                         }
                     }
                 }

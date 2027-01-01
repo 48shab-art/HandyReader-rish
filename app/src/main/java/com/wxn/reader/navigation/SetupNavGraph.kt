@@ -3,6 +3,12 @@ package com.wxn.reader.navigation
 import androidx.compose.animation.EnterTransition
 import androidx.compose.animation.ExitTransition
 import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Spacer
@@ -13,6 +19,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.navigation.NavHostController
@@ -89,27 +96,25 @@ fun SetupNavGraph(
         }
     }
     val isHomeRoute = currentRoute == Screens.HomeScreen.route
-    val isReaderRoute = currentRoute.startsWith(Screens.MainReaderScreen.route) ||
-        currentRoute.startsWith(Screens.PdfReaderScreen.route)
     val homeBackStackEntry = remember(currentBackStackEntry) {
         runCatching { navController.getBackStackEntry(Screens.HomeScreen.route) }.getOrNull()
     }
-    val isHomeDirectlyBelowReader = remember(currentBackStackEntry, isReaderRoute) {
-        isReaderRoute &&
+    val isHomeDirectlyBelowCurrent = remember(currentBackStackEntry, isHomeRoute) {
+        !isHomeRoute &&
             navController.previousBackStackEntry?.destination?.route == Screens.HomeScreen.route
     }
     val homeSaveableStateHolder = rememberSaveableStateHolder()
 
     Box(modifier = Modifier.fillMaxSize()) {
-        // Keep Home/Library visibly mounted directly behind an active Reader route so 2D
-        // predictive-back drags reveal live covers with zero flicker or black frame drops.
-        if (homeBackStackEntry != null && (isHomeRoute || isHomeDirectlyBelowReader)) {
+        // Keep Home/Library/Mine visibly mounted directly behind any direct child route so
+        // predictive-back drags reveal live content with zero flicker or empty Spacer frames.
+        if (homeBackStackEntry != null && (isHomeRoute || isHomeDirectlyBelowCurrent)) {
             homeBackStackEntry.LocalOwnersProvider(homeSaveableStateHolder) {
                 Box(
                     modifier = Modifier
                         .fillMaxSize()
                         .then(
-                            if (isHomeDirectlyBelowReader) {
+                            if (!isHomeRoute) {
                                 Modifier.clearAndSetSemantics {}
                             } else {
                                 Modifier
@@ -123,7 +128,35 @@ fun SetupNavGraph(
 
         NavHost(
             navController = navController,
-            startDestination = startDestination
+            startDestination = startDestination,
+            enterTransition = {
+                slideInHorizontally(
+                    animationSpec = tween(260, easing = FastOutSlowInEasing),
+                    initialOffsetX = { (it * 0.12f).toInt() },
+                ) + fadeIn(animationSpec = tween(200))
+            },
+            exitTransition = {
+                scaleOut(
+                    animationSpec = tween(260, easing = FastOutSlowInEasing),
+                    targetScale = 0.96f,
+                ) + fadeOut(animationSpec = tween(180))
+            },
+            popEnterTransition = {
+                scaleIn(
+                    animationSpec = tween(260, easing = FastOutSlowInEasing),
+                    initialScale = 0.94f,
+                ) + fadeIn(animationSpec = tween(200))
+            },
+            popExitTransition = {
+                scaleOut(
+                    animationSpec = tween(260, easing = FastOutSlowInEasing),
+                    targetScale = 0.88f,
+                    transformOrigin = TransformOrigin(0.5f, 0.5f),
+                ) + slideOutHorizontally(
+                    animationSpec = tween(260, easing = FastOutSlowInEasing),
+                    targetOffsetX = { (it * 0.14f).toInt() },
+                ) + fadeOut(animationSpec = tween(200))
+            },
         ) {
             composable(
                 route = Screens.GettingStartedScreen.route,
