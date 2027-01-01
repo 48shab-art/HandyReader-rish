@@ -411,7 +411,6 @@ fun MainReadScreen(viewModel: MainReadViewModel = hiltViewModel()) {
         val hasFirstPainted by com.wxn.reader.data.source.local.PerfColorTelemetry
             .activeBookFirstPainted
             .collectAsStateWithLifecycle()
-        val isOpenInFlight = LocalIsBookOpenInFlight.current
         var showSlowLoadingSkeleton by remember { mutableStateOf(false) }
         LaunchedEffect(isLoading) {
             if (isLoading) {

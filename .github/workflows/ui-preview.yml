@@ -1,9 +1,6 @@
 name: Render UI Previews (PNG)
 
 on:
-  push:
-    branches:
-      - ui-preview
   workflow_dispatch:
     inputs:
       fqn_filter:

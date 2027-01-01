@@ -2,10 +2,14 @@ name: Build Reltest APK (R8)
 
 on:
   workflow_dispatch:
+  push:
+    branches:
+      - ui-preview
 
 jobs:
   build:
     name: Build Reltest R8 APK
+    if: github.event_name == 'workflow_dispatch' || contains(github.event.head_commit.message, '[build r8]')
     runs-on: ubuntu-latest
     permissions:
       contents: read
