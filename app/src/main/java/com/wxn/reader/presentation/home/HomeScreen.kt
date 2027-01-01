@@ -1162,6 +1162,13 @@ fun HomeScreen(
             )
 
             // Docked Now Playing Mini-Bar pill & Pill-to-Sheet morphing container (Home, Library & Mine)
+            val uiLabState by com.wxn.reader.data.source.local.UiLabPreferences.state.collectAsStateWithLifecycle()
+            val expressiveExtras by com.wxn.reader.data.model.ExpressiveThemePrefsStore.observe(LocalContext.current).collectAsStateWithLifecycle()
+            val coverSeedEnabled = if (com.wxn.reader.BuildConfig.ENABLE_UI_LAB && uiLabState.unlocked) {
+                uiLabState.coverSeedMode != com.wxn.reader.data.source.local.CoverSeedModePref.OFF
+            } else {
+                expressiveExtras.coverArtSeedEnabled
+            }
             AnimatedVisibility(
                 visible = isMiniBarVisible,
                 enter = fadeIn(tween(220)) + slideInVertically(tween(240)) { it / 2 },
@@ -1184,6 +1191,7 @@ fun HomeScreen(
                     miniBarControlStyle = ttsPreferences.miniBarControlStyle,
                     hasGeminiKeys = hasGeminiKeys,
                     endOfChapterSleepArmed = endOfChapterSleepArmed,
+                    coverSeedEnabled = coverSeedEnabled,
                     onSelectEngine = { viewModel.setOuterPlayerEngine(it) },
                     onSelectGeminiModel = { viewModel.setOuterPlayerGeminiModel(it) },
                     onSelectGeminiVoice = { viewModel.setOuterPlayerGeminiVoice(it) },

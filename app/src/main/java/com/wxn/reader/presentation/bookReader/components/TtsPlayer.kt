@@ -21,6 +21,7 @@ import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectTapGestures
@@ -895,19 +896,22 @@ fun TtsPlayerContent(
     val totalMsProvider: () -> Long = remember(totalChapterMsState) { { totalChapterMsState.value } }
     val bufferedRangesProvider: () -> List<ClosedFloatingPointRange<Float>> = remember(effectiveBufferedRangesState) { { effectiveBufferedRangesState.value } }
 
-    val isDarkPlayerSurface = !isLightPage
-    val playerRippleConfig = remember(isDarkPlayerSurface) {
+    val playerRippleConfig = remember {
         RippleConfiguration(
             rippleAlpha = RippleAlpha(
-                draggedAlpha = 0.16f,
-                focusedAlpha = 0.16f,
-                hoveredAlpha = 0.12f,
-                pressedAlpha = if (isDarkPlayerSurface) 0.22f else 0.24f,
+                draggedAlpha = 0.18f,
+                focusedAlpha = 0.20f,
+                hoveredAlpha = 0.14f,
+                pressedAlpha = 0.24f,
             ),
         )
     }
+    val playerIndication = remember { ripple() }
 
-    CompositionLocalProvider(LocalRippleConfiguration provides playerRippleConfig) {
+    CompositionLocalProvider(
+        LocalRippleConfiguration provides playerRippleConfig,
+        LocalIndication provides playerIndication,
+    ) {
     Box(modifier = Modifier.fillMaxSize()) {
         AnimatedContent(
             targetState = effectiveDockStage,
@@ -2161,6 +2165,18 @@ internal fun ExpressiveListenCardContent(
         val speedInteraction = remember { MutableInteractionSource() }
         val tuneInteraction = remember { MutableInteractionSource() }
         val closeInteraction = remember { MutableInteractionSource() }
+        val tunePressed by tuneInteraction.collectIsPressedAsState()
+        val closePressed by closeInteraction.collectIsPressedAsState()
+        val tuneScale by animateFloatAsState(
+            targetValue = if (tunePressed) 0.96f else 1f,
+            animationSpec = M3Motion.spatialFast(),
+            label = "innerDockTuneScale",
+        )
+        val closeScale by animateFloatAsState(
+            targetValue = if (closePressed) 0.96f else 1f,
+            animationSpec = M3Motion.spatialFast(),
+            label = "innerDockCloseScale",
+        )
 
         Box(
             modifier = Modifier
@@ -2190,7 +2206,8 @@ internal fun ExpressiveListenCardContent(
                                 modifier = Modifier
                                     .weight(1f)
                                     .height(52.dp)
-                                    .animateWidth(speedInteraction),
+                                    .animateWidth(speedInteraction)
+                                    .clip(leftTileShape),
                             ) {
                                 MaterialTheme(
                                     colorScheme = MaterialTheme.colorScheme,
@@ -2225,7 +2242,9 @@ internal fun ExpressiveListenCardContent(
                                 modifier = Modifier
                                     .weight(1f)
                                     .height(52.dp)
-                                    .animateWidth(tuneInteraction),
+                                    .animateWidth(tuneInteraction)
+                                    .scale(tuneScale)
+                                    .clip(centerTileShape),
                             ) {
                                 Box(contentAlignment = Alignment.Center) {
                                     Icon(
@@ -2250,7 +2269,9 @@ internal fun ExpressiveListenCardContent(
                                 modifier = Modifier
                                     .weight(1f)
                                     .height(52.dp)
-                                    .animateWidth(closeInteraction),
+                                    .animateWidth(closeInteraction)
+                                    .scale(closeScale)
+                                    .clip(rightTileShape),
                             ) {
                                 Box(contentAlignment = Alignment.Center) {
                                     Icon(
@@ -2455,16 +2476,49 @@ private fun HorizontalMiniPill(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
+                val prevInteraction = remember { MutableInteractionSource() }
+                val playInteraction = remember { MutableInteractionSource() }
+                val nextInteraction = remember { MutableInteractionSource() }
+                val expandInteraction = remember { MutableInteractionSource() }
+                val prevPressed by prevInteraction.collectIsPressedAsState()
+                val playPressed by playInteraction.collectIsPressedAsState()
+                val nextPressed by nextInteraction.collectIsPressedAsState()
+                val expandPressed by expandInteraction.collectIsPressedAsState()
+                val prevScale by animateFloatAsState(
+                    targetValue = if (prevPressed) 0.96f else 1f,
+                    animationSpec = M3Motion.spatialFast(),
+                    label = "miniPillPrevScale",
+                )
+                val playScale by animateFloatAsState(
+                    targetValue = if (playPressed) 0.96f else 1f,
+                    animationSpec = M3Motion.spatialFast(),
+                    label = "miniPillPlayScale",
+                )
+                val nextScale by animateFloatAsState(
+                    targetValue = if (nextPressed) 0.96f else 1f,
+                    animationSpec = M3Motion.spatialFast(),
+                    label = "miniPillNextScale",
+                )
+                val expandScale by animateFloatAsState(
+                    targetValue = if (expandPressed) 0.96f else 1f,
+                    animationSpec = M3Motion.spatialFast(),
+                    label = "miniPillExpandScale",
+                )
+
                 // Skip Previous
                 Surface(
                     onClick = onSkipPrev,
                     enabled = canSkipPrev,
+                    interactionSource = prevInteraction,
                     shape = CircleShape,
                     color = tileBg.copy(alpha = if (canSkipPrev) 1f else 0.42f),
                     contentColor = MaterialTheme.colorScheme.onSurface.copy(
                         alpha = if (canSkipPrev) 1f else 0.38f,
                     ),
-                    modifier = Modifier.size(38.dp),
+                    modifier = Modifier
+                        .size(38.dp)
+                        .scale(prevScale)
+                        .clip(CircleShape),
                 ) {
                     Box(contentAlignment = Alignment.Center) {
                         Icon(
@@ -2478,10 +2532,14 @@ private fun HorizontalMiniPill(
                 // Play / Pause with outer wavy circular progress ring
                 Surface(
                     onClick = onTogglePlayPause,
+                    interactionSource = playInteraction,
                     shape = CircleShape,
                     color = MaterialTheme.colorScheme.primary.copy(alpha = 0.14f),
                     contentColor = MaterialTheme.colorScheme.primary,
-                    modifier = Modifier.size(44.dp),
+                    modifier = Modifier
+                        .size(44.dp)
+                        .scale(playScale)
+                        .clip(CircleShape),
                 ) {
                     Box(contentAlignment = Alignment.Center) {
                         if (showLoadingRing) {
@@ -2517,12 +2575,16 @@ private fun HorizontalMiniPill(
                 Surface(
                     onClick = onSkipNext,
                     enabled = canSkipNext,
+                    interactionSource = nextInteraction,
                     shape = CircleShape,
                     color = tileBg.copy(alpha = if (canSkipNext) 1f else 0.42f),
                     contentColor = MaterialTheme.colorScheme.onSurface.copy(
                         alpha = if (canSkipNext) 1f else 0.38f,
                     ),
-                    modifier = Modifier.size(38.dp),
+                    modifier = Modifier
+                        .size(38.dp)
+                        .scale(nextScale)
+                        .clip(CircleShape),
                 ) {
                     Box(contentAlignment = Alignment.Center) {
                         Icon(
@@ -2548,10 +2610,14 @@ private fun HorizontalMiniPill(
                 // Expand chevron-up button
                 Surface(
                     onClick = onExpand,
+                    interactionSource = expandInteraction,
                     shape = CircleShape,
                     color = tileBg,
                     contentColor = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.size(38.dp),
+                    modifier = Modifier
+                        .size(38.dp)
+                        .scale(expandScale)
+                        .clip(CircleShape),
                 ) {
                     Box(contentAlignment = Alignment.Center) {
                         Icon(

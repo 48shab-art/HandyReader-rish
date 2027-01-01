@@ -122,6 +122,7 @@ import com.wxn.base.ext.toComposeColor
 import com.wxn.base.util.Logger
 import com.wxn.base.util.PathUtil
 import com.wxn.bookread.data.model.TextChar
+import com.wxn.bookread.data.model.TextChapter
 import com.wxn.bookread.data.model.TextLine
 import com.wxn.bookread.data.model.TextPage
 import com.wxn.bookread.data.model.arrayIndexAt
@@ -866,7 +867,6 @@ fun ContinuousScrollContent(
         autoScrollEnabled,
         autoScrollPausedByUser,
         mergedPages.size,
-        lazyListState.firstVisibleItemIndex,
         playerOccludedPx,
     ) {
         if (!isTtsPlaying) {
@@ -1097,6 +1097,10 @@ fun ContinuousScrollContent(
         label = "continuousScrollBottomPadding",
     )
 
+    val markFirstTextLaidOut = remember(book?.id, targetChapterIndex) {
+        { firstRealTextLaidOut = true }
+    }
+
     Box(modifier = Modifier.fillMaxSize()) {
         LazyColumn(
             state = lazyListState,
@@ -1108,7 +1112,7 @@ fun ContinuousScrollContent(
         ) {
             itemsIndexed(
                 items = mergedPages,
-                key = { _, item -> "${item.chapterIndex}_${item.pageIndex}" },
+                key = { _, item -> (item.chapterIndex.toLong() shl 32) or (item.pageIndex.toLong() and 0xFFFFFFFFL) },
                 contentType = { _, item ->
                     if (item.isChapterStart && item.chapterTitle.isNotEmpty()) "chapterStart" else "mergedPage"
                 }
@@ -1123,7 +1127,7 @@ fun ContinuousScrollContent(
                         hasActiveBookPagesForTarget &&
                         mergedPageItem.chapterIndex == targetChapterIndex
                     ) {
-                        { firstRealTextLaidOut = true }
+                        markFirstTextLaidOut
                     } else {
                         null
                     },
@@ -2662,6 +2666,39 @@ fun TextPageCanvas(
 }
 
 private val scratchDrawImageRect = RectF()
+private val scratchDrawLineTags = ArrayList<TextTag>(8)
+private val scratchAnnotationLineTags = ArrayList<TextTag>(8)
+private val scratchNoteIds = HashSet<String>(4)
+
+private fun resolveTextChapterForDraw(
+    pageProvider: ContinuousPageProvider,
+    chapterIndex: Int,
+): TextChapter? {
+    val cur = pageProvider.textChapter(0)
+    if (cur?.position == chapterIndex) return cur
+    val prev = pageProvider.textChapter(-1)
+    if (prev?.position == chapterIndex) return prev
+    val next = pageProvider.textChapter(1)
+    if (next?.position == chapterIndex) return next
+    return pageProvider.findChapterByPosition(chapterIndex)
+}
+
+private fun fillLineTags(
+    sourceTags: List<TextTag>?,
+    lineStartOffset: Int,
+    lineEndOffset: Int,
+    out: ArrayList<TextTag>,
+): List<TextTag> {
+    if (sourceTags.isNullOrEmpty()) return emptyList()
+    out.clear()
+    for (i in 0 until sourceTags.size) {
+        val tag = sourceTags[i]
+        if (tag.start < lineEndOffset && tag.end > lineStartOffset) {
+            out.add(tag)
+        }
+    }
+    return if (out.isEmpty()) emptyList() else out
+}
 
 private fun drawSelectionBackgrounds(
     canvas: Canvas,
@@ -2706,7 +2743,10 @@ private fun drawPageContent(
 ) {
     val canvas = drawScope.drawContext.canvas.nativeCanvas
     val chapterIndex = textPage.chapterIndex
-    val pageFactory = pageProvider.pageController.pageFactory
+    val textChapter = resolveTextChapterForDraw(pageProvider, chapterIndex)
+    val annotationsMap = textChapter?.annotations
+    val cssInfosMap = textChapter?.textCssInfos
+    val readerTexts = textChapter?.readerTexts
     val speakStatus = pageProvider.pageController.getSpeakBookStatus()
 
     val clipLeft = ChapterProvider.paddingHorizontal.toFloat()
@@ -2716,6 +2756,8 @@ private fun drawPageContent(
 
     var lastParagraphIndex = -1
     var cachedInlineStyles: List<InlineStyle>? = null
+    var cachedParagraphTags: List<TextTag>? = null
+    var cachedCssInfo: TextCssInfo? = null
 
     canvas.withClip(clipLeft, clipTop, clipRight, clipBottom) {
         val textLines = textPage.textLines
@@ -2725,17 +2767,29 @@ private fun drawPageContent(
             if (lastParagraphIndex != paragraphIndex) {
                 lastParagraphIndex = paragraphIndex
                 RenderResources.shapedRunBuffer.clear()
-                cachedInlineStyles = (pageFactory?.getReaderText(chapterIndex, paragraphIndex)
-                    as? ReaderText.Text)?.inlineStyles
+                cachedInlineStyles = if (readerTexts != null && paragraphIndex >= 0 && paragraphIndex < readerTexts.size) {
+                    (readerTexts[paragraphIndex] as? ReaderText.Text)?.inlineStyles
+                } else {
+                    null
+                }
+                cachedParagraphTags = if (!annotationsMap.isNullOrEmpty()) {
+                    annotationsMap[paragraphIndex]
+                } else {
+                    null
+                }
+                cachedCssInfo = if (!cssInfosMap.isNullOrEmpty()) {
+                    cssInfosMap[paragraphIndex]
+                } else {
+                    null
+                }
             }
-            val annotResult = pageFactory?.getPagesAnnotation(
-                chapterIndex,
-                paragraphIndex,
-                textLine.charStartOffset,
-                textLine.charEndOffset
+            val tags: List<TextTag> = fillLineTags(
+                sourceTags = cachedParagraphTags,
+                lineStartOffset = textLine.charStartOffset,
+                lineEndOffset = textLine.charEndOffset,
+                out = scratchDrawLineTags,
             )
-            val tags: List<TextTag> = annotResult?.first ?: emptyList()
-            val cssInfo: TextCssInfo? = annotResult?.second
+            val cssInfo: TextCssInfo? = cachedCssInfo
 
             if (textLine.isImage) {
                 val chars = textLine.textChars
@@ -3648,8 +3702,9 @@ private fun drawSearchResultsBg(
             val top = textLine.lineTop - RenderResources.dp4
             val bottom = textLine.lineBottom + RenderResources.dp4
 
+            reusableHighlightRect.set(left, top, right, bottom)
             canvas.drawRoundRect(
-                RectF(left, top, right, bottom), 4f, 4f,
+                reusableHighlightRect, 4f, 4f,
                 RenderResources.searchHighlightPaint
             )
         }
@@ -3672,23 +3727,30 @@ private fun drawAnnotationBackgrounds(
     textPage: TextPage,
     pageProvider: ContinuousPageProvider,
 ) {
-    val pageFactory = pageProvider.pageController.pageFactory ?: return
     val chapterIndex = textPage.chapterIndex
-    val noteIds = mutableSetOf<String>()
+    val textChapter = resolveTextChapterForDraw(pageProvider, chapterIndex) ?: return
+    val annotationsMap = textChapter.annotations
+    if (annotationsMap.isEmpty()) return
 
-    textPage.textLines.forEachIndexed { index, textLine ->
+    val textLines = textPage.textLines
+    val lineCount = textLines.size
+    scratchNoteIds.clear()
+
+    for (index in 0 until lineCount) {
+        val textLine = textLines[index]
         // 图片行和分隔线行不含可选中文本字符，跳过
-        if (textLine.isImage || textLine.isLine) return@forEachIndexed
+        if (textLine.isImage || textLine.isLine) continue
 
-        val (tags, _) = pageFactory.getPagesAnnotation(
-            chapterIndex,
-            textLine.paragraphIndex,
-            textLine.charStartOffset,
-            textLine.charEndOffset
+        val tags = fillLineTags(
+            sourceTags = annotationsMap[textLine.paragraphIndex],
+            lineStartOffset = textLine.charStartOffset,
+            lineEndOffset = textLine.charEndOffset,
+            out = scratchAnnotationLineTags,
         )
-        if (tags.isEmpty()) return@forEachIndexed
+        if (tags.isEmpty()) continue
 
-        val (marginTop, marginBottom) = getLineMargin(index, textLine, textPage)
+        val marginTop = if (index > 0) (textLines[index - 1].lineBottom - textLine.lineTop).toInt().coerceAtLeast(0) else 0
+        val marginBottom = if (index < lineCount - 1) (textLine.lineBottom - textLines[index + 1].lineTop).toInt().coerceAtLeast(0) else 0
 
         // 1. 笔记背景 + 图标（行跨度，空行回退全页宽——对齐 ContentTextView.tryDrawNote）
         tags.firstOrNull { it.name == "note" }?.let { noteTag ->
@@ -3706,7 +3768,7 @@ private fun drawAnnotationBackgrounds(
             )
 
             // 笔记图标——锚定阅读方向起点（同 ContentTextView.tryDrawNote / R1 N1-a）
-            if (!noteIds.contains(noteTag.uuid)) {
+            if (!scratchNoteIds.contains(noteTag.uuid)) {
                 RenderResources.noteIconBmp?.let { noteIcon ->
                     // M6：方向判定收敛为 isRtl（统一引擎下文本字符 renderGroup 恒 ≥1，
                     // 不能再用 renderGroup>0 推断方向，否则 LTR 行图标误贴右缘）
@@ -3730,19 +3792,20 @@ private fun drawAnnotationBackgrounds(
                         iconLeft + 3 * RenderResources.dp6, iconTop + 3 * RenderResources.dp6
                     )
                     canvas.drawBitmap(noteIcon, null, RenderResources.noteIconRect, null)
-                    noteIds.add(noteTag.uuid)
+                    scratchNoteIds.add(noteTag.uuid)
                 }
             }
         }
 
         var hasHighlightOrUnderline = false
-        for (tag in tags) {
-            if (tag.name == "highlight" || tag.name == "underline") {
+        for (i in 0 until tags.size) {
+            val name = tags[i].name
+            if (name == "highlight" || name == "underline") {
                 hasHighlightOrUnderline = true
                 break
             }
         }
-        if (!hasHighlightOrUnderline) return@forEachIndexed
+        if (!hasHighlightOrUnderline) continue
 
         // 2. 逐字符绘制高亮背景和下划线
         var textOnlyIdx = 0

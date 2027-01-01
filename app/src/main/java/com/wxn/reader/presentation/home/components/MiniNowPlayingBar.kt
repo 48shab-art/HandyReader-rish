@@ -8,6 +8,7 @@ import androidx.palette.graphics.Palette
 import java.io.File
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
@@ -20,6 +21,7 @@ import androidx.compose.animation.scaleOut
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitEachGesture
@@ -563,6 +565,7 @@ fun MiniNowPlayingBar(
     miniBarControlStyle: String = TtsPreferences.DEFAULT_MINI_BAR_CONTROL_STYLE,
     hasGeminiKeys: Boolean = true,
     endOfChapterSleepArmed: Boolean = false,
+    coverSeedEnabled: Boolean = false,
     onSelectEngine: (TTSEngineType) -> Unit = {},
     onSelectGeminiModel: (String) -> Unit = {},
     onSelectGeminiVoice: (String) -> Unit = {},
@@ -817,37 +820,51 @@ fun MiniNowPlayingBar(
         SystemBarContrastEffect()
     }
 
-    // Horizontal swipe-to-dismiss + 5s inline undo state
+    // Horizontal bidirectional swipe-to-dismiss + 5s live draining inline undo state
     val swipeX = remember { Animatable(0f) }
     val unhookOffset = remember { Animatable(0f) }
+    val undoDrainProgress = remember { Animatable(1f) }
     var miniBarWidthPx by remember { mutableFloatStateOf(with(density) { 360.dp.toPx() }) }
     var dismissedWithUndo by remember { mutableStateOf(false) }
     var wasPlayingBeforeDismiss by remember { mutableStateOf(false) }
 
     LaunchedEffect(dismissedWithUndo) {
         if (dismissedWithUndo) {
-            delay(5000L)
+            undoDrainProgress.snapTo(1f)
+            undoDrainProgress.animateTo(
+                targetValue = 0f,
+                animationSpec = tween(durationMillis = 5000, easing = LinearEasing),
+            )
             if (dismissedWithUndo) {
                 dismissedWithUndo = false
                 wasPlayingBeforeDismiss = false
                 onClose()
             }
+        } else {
+            undoDrainProgress.snapTo(1f)
         }
     }
 
     val appNameFallback = stringResource(R.string.app_name)
     val displayBookTitle = resolveDisplayBookTitle(ttsState.bookTitle, ttsState.chapterTitle, appNameFallback)
+    val resolvedMiniChapterTitle = ttsState.chapterTitle.trim().takeUnless {
+        it.isBlank() || it.equals("untitled", ignoreCase = true)
+    } ?: "Chapter ${ttsState.currentChapterIndex + 1}"
 
-    var coverSeedColor by remember(ttsState.bookCover, displayBookTitle, ttsState.bookFileType) {
+    var coverSeedColor by remember(coverSeedEnabled, ttsState.bookCover, displayBookTitle, ttsState.bookFileType) {
         mutableStateOf<Color?>(null)
     }
-    LaunchedEffect(ttsState.bookCover, displayBookTitle, ttsState.bookFileType) {
-        coverSeedColor = extractCoverSeedColor(
-            context = context,
-            coverImage = ttsState.bookCover,
-            bookTitle = displayBookTitle,
-            fileType = ttsState.bookFileType,
-        )
+    LaunchedEffect(coverSeedEnabled, ttsState.bookCover, displayBookTitle, ttsState.bookFileType) {
+        coverSeedColor = if (coverSeedEnabled) {
+            extractCoverSeedColor(
+                context = context,
+                coverImage = ttsState.bookCover,
+                bookTitle = displayBookTitle,
+                fileType = ttsState.bookFileType,
+            )
+        } else {
+            null
+        }
     }
 
     BoxWithConstraints(modifier = modifier.fillMaxSize()) {
@@ -856,46 +873,68 @@ fun MiniNowPlayingBar(
         val fullHeightPx = with(density) { fullHeightDp.toPx() }.coerceAtLeast(1f)
         val t = expandProgress.value.coerceIn(0f, 1f)
 
-        // Rich book-cover palette strictly scoped to Mini-Bar & Expanded Outer Player (never mutating global theme)
+        // Strict Cover-Seed Guard: apply cover-derived palette ONLY when Cover Seed is active (NOW_PLAYING_ONLY or WHOLE_APP)
         val cs = MaterialTheme.colorScheme
         val isDarkSurface = isAmoled || cs.background.luminance() < 0.5f
-        val (coverPlayBg, coverPlayFg) = remember(coverSeedColor, isDarkSurface, cs.primaryContainer, cs.onPrimaryContainer) {
-            deriveCoverAccentButtonColors(
-                seedColor = coverSeedColor,
-                fallbackContainer = cs.primaryContainer,
-                fallbackContent = cs.onPrimaryContainer,
-                isDarkSurface = isDarkSurface,
-            )
+        val effectiveCoverSeed = if (coverSeedEnabled) coverSeedColor else null
+        val isCoverSeedActive = effectiveCoverSeed != null
+
+        val (coverPlayBg, coverPlayFg) = remember(effectiveCoverSeed, isDarkSurface, isAmoled, cs.primary, cs.onPrimary) {
+            if (effectiveCoverSeed != null) {
+                deriveCoverAccentButtonColors(
+                    seedColor = effectiveCoverSeed,
+                    fallbackContainer = cs.primary,
+                    fallbackContent = cs.onPrimary,
+                    isDarkSurface = isDarkSurface,
+                )
+            } else {
+                cs.primary to cs.onPrimary
+            }
         }
         val (miniBarContainerColor, expandedCanvasColor) = remember(
-            coverSeedColor,
+            effectiveCoverSeed,
             cs,
             isDarkSurface,
             isAmoled,
         ) {
-            deriveUnifiedCoverCanvasColors(
-                seedColor = coverSeedColor,
-                cs = cs,
-                isDarkSurface = isDarkSurface,
-                isAmoled = isAmoled,
-            )
+            if (effectiveCoverSeed != null) {
+                deriveUnifiedCoverCanvasColors(
+                    seedColor = effectiveCoverSeed,
+                    cs = cs,
+                    isDarkSurface = isDarkSurface,
+                    isAmoled = isAmoled,
+                )
+            } else if (isAmoled) {
+                Color(0xFF141418) to Color.Black
+            } else {
+                cs.surfaceContainerHigh to cs.surfaceContainerLow
+            }
         }
         val liveCanvasColor = lerp(miniBarContainerColor, expandedCanvasColor, t)
-        val miniBarOnSurface = if (miniBarContainerColor.luminance() > 0.45f) Color(0xFF141418) else Color(0xFFF6F6F8)
-        val miniBarOnSurfaceVariant = miniBarOnSurface.copy(alpha = 0.72f)
-        val progressAccentColor = coverSeedColor?.let {
+        val miniBarOnSurface = if (isCoverSeedActive) {
+            if (miniBarContainerColor.luminance() > 0.45f) Color(0xFF141418) else Color(0xFFF6F6F8)
+        } else {
+            cs.onSurface
+        }
+        val miniBarOnSurfaceVariant = if (isCoverSeedActive) {
+            miniBarOnSurface.copy(alpha = 0.72f)
+        } else {
+            cs.onSurfaceVariant
+        }
+        val progressAccentColor = effectiveCoverSeed?.let {
             if (isDarkSurface) lerp(it, Color.White, 0.26f) else lerp(it, Color.Black, 0.22f)
         } ?: cs.primary
-        val playerRippleConfig = remember(isDarkSurface) {
+        val playerRippleConfig = remember {
             RippleConfiguration(
                 rippleAlpha = RippleAlpha(
-                    draggedAlpha = 0.16f,
-                    focusedAlpha = 0.18f,
-                    hoveredAlpha = 0.12f,
-                    pressedAlpha = if (isDarkSurface) 0.22f else 0.24f,
+                    draggedAlpha = 0.18f,
+                    focusedAlpha = 0.20f,
+                    hoveredAlpha = 0.14f,
+                    pressedAlpha = 0.24f,
                 ),
             )
         }
+        val playerIndication = remember { ripple() }
 
         val pillHeightDp = 74.dp
         val currentWidthPad = lerp(16.dp, 0.dp, t)
@@ -919,7 +958,10 @@ fun MiniNowPlayingBar(
             )
         }
 
-        CompositionLocalProvider(LocalRippleConfiguration provides playerRippleConfig) {
+        CompositionLocalProvider(
+            LocalRippleConfiguration provides playerRippleConfig,
+            LocalIndication provides playerIndication,
+        ) {
             Box(
                 modifier = Modifier
                     .fillMaxSize()
@@ -928,67 +970,104 @@ fun MiniNowPlayingBar(
                 contentAlignment = Alignment.BottomCenter,
             ) {
                 if (dismissedWithUndo && t <= 0.02f) {
-                    // PixelMusic 2-piece theme-matched Undo row (54dp capsule + 8dp gap + 54x54 circular X)
+                    // 1:1 PixelMusic 2-piece Undo Row (exact 74dp height + live right-to-left draining fill + detached 74dp X)
                     val undoCapsuleBg = if (isAmoled) Color(0xFF1C1C22) else cs.surfaceContainerHigh
-                    val undoPillBg = if (isAmoled) Color(0xFF2B2B34) else cs.secondaryContainer
+                    val undoDrainColor = if (isAmoled) {
+                        Color(0xFF2B2B36)
+                    } else if (isDarkSurface) {
+                        lerp(undoCapsuleBg, Color.White, 0.11f)
+                    } else {
+                        lerp(undoCapsuleBg, cs.primary, 0.14f)
+                    }
+                    val undoPillBg = if (isAmoled) Color(0xFF2F2F3A) else cs.secondaryContainer
                     val undoPillFg = if (isAmoled) cs.primary else cs.onSecondaryContainer
+                    val undoShape = RoundedCornerShape(24.dp)
+                    val undoBtnInteraction = remember { MutableInteractionSource() }
+                    val undoBtnPressed by undoBtnInteraction.collectIsPressedAsState()
+                    val undoBtnScale by animateFloatAsState(
+                        targetValue = if (undoBtnPressed) 0.96f else 1f,
+                        animationSpec = M3Motion.spatialFast(),
+                        label = "undoBtnScale",
+                    )
+                    val closeBtnInteraction = remember { MutableInteractionSource() }
+                    val closeBtnPressed by closeBtnInteraction.collectIsPressedAsState()
+                    val closeBtnScale by animateFloatAsState(
+                        targetValue = if (closeBtnPressed) 0.96f else 1f,
+                        animationSpec = M3Motion.spatialFast(),
+                        label = "undoCloseBtnScale",
+                    )
                     Row(
                         modifier = Modifier
                             .widthIn(max = 520.dp)
                             .fillMaxWidth()
-                            .height(54.dp),
+                            .height(pillHeightDp),
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         Surface(
-                            shape = CircleShape,
+                            shape = undoShape,
                             color = undoCapsuleBg,
                             contentColor = cs.onSurface,
                             tonalElevation = if (isAmoled) 0.dp else 2.dp,
                             shadowElevation = if (isAmoled) 0.dp else 4.dp,
                             modifier = Modifier
                                 .weight(1f)
-                                .fillMaxHeight(),
+                                .fillMaxHeight()
+                                .clip(undoShape),
                         ) {
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxSize()
-                                    .padding(start = 18.dp, end = 6.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                            ) {
-                                Text(
-                                    text = "Playback dismissed",
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    fontWeight = FontWeight.Medium,
-                                    color = cs.onSurface,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                    modifier = Modifier.weight(1f),
+                            Box(modifier = Modifier.fillMaxSize()) {
+                                // Live draining timer bar anchored left-to-right (drains cleanly from right to left over 5000ms)
+                                Box(
+                                    modifier = Modifier
+                                        .align(Alignment.CenterStart)
+                                        .fillMaxHeight()
+                                        .fillMaxWidth(undoDrainProgress.value.coerceIn(0f, 1f))
+                                        .background(undoDrainColor),
                                 )
-                                Surface(
-                                    onClick = {
-                                        val shouldResume = wasPlayingBeforeDismiss
-                                        dismissedWithUndo = false
-                                        wasPlayingBeforeDismiss = false
-                                        scope.launch {
-                                            swipeX.snapTo(0f)
-                                            unhookOffset.snapTo(0f)
-                                        }
-                                        if (shouldResume && !ttsState.ttsPlayerStatus.isPlaying) {
-                                            onTogglePlayPause()
-                                        }
-                                    },
-                                    shape = CircleShape,
-                                    color = undoPillBg,
-                                    contentColor = undoPillFg,
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxSize()
+                                        .padding(start = 20.dp, end = 12.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.SpaceBetween,
                                 ) {
                                     Text(
-                                        text = "Undo",
-                                        style = MaterialTheme.typography.labelLarge,
-                                        fontWeight = FontWeight.SemiBold,
-                                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
+                                        text = "Playback dismissed",
+                                        style = MaterialTheme.typography.titleSmall,
+                                        fontWeight = FontWeight.Medium,
+                                        color = cs.onSurface,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.weight(1f),
                                     )
+                                    Surface(
+                                        onClick = {
+                                            val shouldResume = wasPlayingBeforeDismiss
+                                            dismissedWithUndo = false
+                                            wasPlayingBeforeDismiss = false
+                                            scope.launch {
+                                                swipeX.snapTo(0f)
+                                                unhookOffset.snapTo(0f)
+                                            }
+                                            if (shouldResume && !ttsState.ttsPlayerStatus.isPlaying) {
+                                                onTogglePlayPause()
+                                            }
+                                        },
+                                        interactionSource = undoBtnInteraction,
+                                        shape = CircleShape,
+                                        color = undoPillBg,
+                                        contentColor = undoPillFg,
+                                        modifier = Modifier
+                                            .scale(undoBtnScale)
+                                            .clip(CircleShape),
+                                    ) {
+                                        Text(
+                                            text = "Undo",
+                                            style = MaterialTheme.typography.labelLarge,
+                                            fontWeight = FontWeight.SemiBold,
+                                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp),
+                                        )
+                                    }
                                 }
                             }
                         }
@@ -999,18 +1078,22 @@ fun MiniNowPlayingBar(
                                 wasPlayingBeforeDismiss = false
                                 onClose()
                             },
+                            interactionSource = closeBtnInteraction,
                             shape = CircleShape,
                             color = undoCapsuleBg,
                             contentColor = cs.onSurfaceVariant,
                             tonalElevation = if (isAmoled) 0.dp else 2.dp,
                             shadowElevation = if (isAmoled) 0.dp else 4.dp,
-                            modifier = Modifier.size(54.dp),
+                            modifier = Modifier
+                                .size(pillHeightDp)
+                                .scale(closeBtnScale)
+                                .clip(CircleShape),
                         ) {
                             Box(contentAlignment = Alignment.Center) {
                                 Icon(
                                     imageVector = Icons.Rounded.Close,
                                     contentDescription = stringResource(R.string.close),
-                                    modifier = Modifier.size(20.dp),
+                                    modifier = Modifier.size(22.dp),
                                 )
                             }
                         }
@@ -1018,7 +1101,7 @@ fun MiniNowPlayingBar(
                 } else {
                     // Single morphing container: Pill (t=0) <-> Full-Bleed Edge-to-Edge Player (t=1)
                     val dismissThresholdPx = (miniBarWidthPx * 0.32f).coerceAtLeast(with(density) { 96.dp.toPx() })
-                    val rightGuardCapPx = with(density) { 36.dp.toPx() }
+                    val flyOffExtraPx = with(density) { 36.dp.toPx() }
                     val unhookPullPx = with(density) { 10.dp.toPx() }
                     val breakawayPx = with(density) { 36.dp.toPx() }
                     val dynamicShadowDp = when {
@@ -1048,7 +1131,7 @@ fun MiniNowPlayingBar(
                                 }
                             }
                             // CRITICAL: NEVER wrap pointerInput in `if (t < 0.05f)` — tearing down mid-drag cancels morph!
-                            .pointerInput(fullHeightPx, breakawayPx, rightGuardCapPx, unhookPullPx) {
+                            .pointerInput(fullHeightPx, breakawayPx, flyOffExtraPx, unhookPullPx, dismissThresholdPx, miniBarWidthPx) {
                                 val touchSlop = viewConfiguration.touchSlop
                                 awaitEachGesture {
                                     val down = awaitFirstDown(requireUnconsumed = false)
@@ -1102,40 +1185,30 @@ fun MiniNowPlayingBar(
                                         if (lockedAxis == 1) {
                                             change.consume()
                                             rawSwipeX += delta.x
-                                            if (rawSwipeX >= 0f) {
-                                                // Right-swipe guarded with tight elastic resistance (~0.25x, capped)
-                                                val mappedRight = (rawSwipeX * 0.25f).coerceAtMost(rightGuardCapPx)
-                                                if (hasCrossedDismiss) {
-                                                    hasCrossedDismiss = false
-                                                    scope.launch(start = CoroutineStart.UNDISPATCHED) {
-                                                        unhookOffset.animateTo(
-                                                            0f,
-                                                            spring(dampingRatio = Spring.DampingRatioNoBouncy, stiffness = 900f),
-                                                        )
-                                                    }
-                                                }
-                                                scope.launch(start = CoroutineStart.UNDISPATCHED) { swipeX.snapTo(mappedRight) }
+                                            // Symmetric bidirectional rubber-band tension (~0.60x) up to 32% detach threshold, then unhook
+                                            val swipeDist = abs(rawSwipeX)
+                                            val swipeSign = if (rawSwipeX >= 0f) 1f else -1f
+                                            val mappedX = if (swipeDist <= dismissThresholdPx) {
+                                                swipeSign * (swipeDist * 0.60f)
                                             } else {
-                                                // Left-swipe tethered (~0.55x) up to 32% breakaway threshold, then unhook
-                                                val leftDist = -rawSwipeX
-                                                val mappedLeft = if (leftDist <= dismissThresholdPx) {
-                                                    -(leftDist * 0.55f)
-                                                } else {
-                                                    -(dismissThresholdPx * 0.55f + (leftDist - dismissThresholdPx))
-                                                }
-                                                val crossedNow = leftDist >= dismissThresholdPx
-                                                if (crossedNow != hasCrossedDismiss) {
-                                                    hasCrossedDismiss = crossedNow
-                                                    hostView.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
-                                                    scope.launch(start = CoroutineStart.UNDISPATCHED) {
-                                                        unhookOffset.animateTo(
-                                                            if (crossedNow) -unhookPullPx else 0f,
-                                                            spring(dampingRatio = Spring.DampingRatioNoBouncy, stiffness = 900f),
-                                                        )
-                                                    }
-                                                }
-                                                scope.launch(start = CoroutineStart.UNDISPATCHED) { swipeX.snapTo(mappedLeft) }
+                                                swipeSign * (dismissThresholdPx * 0.60f + (swipeDist - dismissThresholdPx))
                                             }
+                                            val crossedNow = swipeDist >= dismissThresholdPx
+                                            if (crossedNow != hasCrossedDismiss) {
+                                                hasCrossedDismiss = crossedNow
+                                                hostView.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+                                                scope.launch(start = CoroutineStart.UNDISPATCHED) {
+                                                    unhookOffset.animateTo(
+                                                        if (crossedNow) swipeSign * unhookPullPx else 0f,
+                                                        spring(dampingRatio = Spring.DampingRatioNoBouncy, stiffness = 900f),
+                                                    )
+                                                }
+                                            } else if (crossedNow) {
+                                                scope.launch(start = CoroutineStart.UNDISPATCHED) {
+                                                    unhookOffset.snapTo(swipeSign * unhookPullPx)
+                                                }
+                                            }
+                                            scope.launch(start = CoroutineStart.UNDISPATCHED) { swipeX.snapTo(mappedX) }
                                         } else if (lockedAxis == 2) {
                                             change.consume()
                                             rawUpPx = (rawUpPx - delta.y).coerceAtLeast(0f)
@@ -1163,15 +1236,20 @@ fun MiniNowPlayingBar(
                                     when (lockedAxis) {
                                         1 -> {
                                             isActivelyDragging = false
-                                            val leftDismissTriggered = rawSwipeX < 0f && (
-                                                hasCrossedDismiss ||
-                                                    (velocity.x < -1200f && (-rawSwipeX) > dismissThresholdPx * 0.45f)
-                                                )
-                                            if (leftDismissTriggered) {
+                                            val swipeSign = if (rawSwipeX >= 0f) 1f else -1f
+                                            val swipeDist = abs(rawSwipeX)
+                                            val fastFlickMatchesDir = (rawSwipeX > 0f && velocity.x > 1200f) ||
+                                                (rawSwipeX < 0f && velocity.x < -1200f)
+                                            val dismissTriggered = hasCrossedDismiss ||
+                                                (fastFlickMatchesDir && swipeDist > dismissThresholdPx * 0.45f)
+                                            if (dismissTriggered) {
                                                 wasPlayingBeforeDismiss = isPlaying
                                                 if (isPlaying) onTogglePlayPause()
                                                 scope.launch {
-                                                    swipeX.animateTo(-(miniBarWidthPx + rightGuardCapPx), tween(160))
+                                                    swipeX.animateTo(
+                                                        swipeSign * (miniBarWidthPx + flyOffExtraPx),
+                                                        tween(160),
+                                                    )
                                                     unhookOffset.snapTo(0f)
                                                     dismissedWithUndo = true
                                                 }
@@ -1180,8 +1258,8 @@ fun MiniNowPlayingBar(
                                                     unhookOffset.animateTo(
                                                         0f,
                                                         spring(
-                                                            dampingRatio = Spring.DampingRatioNoBouncy,
-                                                            stiffness = 850f,
+                                                            dampingRatio = 0.65f,
+                                                            stiffness = 620f,
                                                         ),
                                                     )
                                                 }
@@ -1189,8 +1267,8 @@ fun MiniNowPlayingBar(
                                                     swipeX.animateTo(
                                                         0f,
                                                         spring(
-                                                            dampingRatio = Spring.DampingRatioNoBouncy,
-                                                            stiffness = 850f,
+                                                            dampingRatio = 0.65f,
+                                                            stiffness = 620f,
                                                         ),
                                                     )
                                                 }
@@ -1251,7 +1329,7 @@ fun MiniNowPlayingBar(
                                             verticalArrangement = Arrangement.spacedBy(2.dp),
                                         ) {
                                             Text(
-                                                text = ttsState.chapterTitle.ifBlank { displayBookTitle },
+                                                text = resolvedMiniChapterTitle,
                                                 style = MaterialTheme.typography.titleSmall,
                                                 fontWeight = FontWeight.Bold,
                                                 color = miniBarOnSurface,
@@ -1273,15 +1351,40 @@ fun MiniNowPlayingBar(
                                         ) {
                                             val showPrev = miniBarControlStyle == "PLAY_PREV" || miniBarControlStyle == "THREE_BUTTONS"
                                             val showNext = miniBarControlStyle == "PLAY_NEXT" || miniBarControlStyle == "THREE_BUTTONS"
+                                            val miniPrevInteraction = remember { MutableInteractionSource() }
+                                            val miniPlayInteraction = remember { MutableInteractionSource() }
+                                            val miniNextInteraction = remember { MutableInteractionSource() }
+                                            val miniPrevPressed by miniPrevInteraction.collectIsPressedAsState()
+                                            val miniPlayPressed by miniPlayInteraction.collectIsPressedAsState()
+                                            val miniNextPressed by miniNextInteraction.collectIsPressedAsState()
+                                            val miniPrevScale by animateFloatAsState(
+                                                targetValue = if (miniPrevPressed) 0.96f else 1f,
+                                                animationSpec = M3Motion.spatialFast(),
+                                                label = "miniPrevScale",
+                                            )
+                                            val miniPlayScale by animateFloatAsState(
+                                                targetValue = if (miniPlayPressed) 0.96f else 1f,
+                                                animationSpec = M3Motion.spatialFast(),
+                                                label = "miniPlayScale",
+                                            )
+                                            val miniNextScale by animateFloatAsState(
+                                                targetValue = if (miniNextPressed) 0.96f else 1f,
+                                                animationSpec = M3Motion.spatialFast(),
+                                                label = "miniNextScale",
+                                            )
 
                                             if (showPrev) {
                                                 Surface(
                                                     onClick = onSkipPrev,
                                                     enabled = ttsState.canSkipPrev,
+                                                    interactionSource = miniPrevInteraction,
                                                     shape = CircleShape,
                                                     color = Color.Transparent,
                                                     contentColor = miniBarOnSurface.copy(alpha = if (ttsState.canSkipPrev) 1f else 0.36f),
-                                                    modifier = Modifier.size(38.dp),
+                                                    modifier = Modifier
+                                                        .size(38.dp)
+                                                        .scale(miniPrevScale)
+                                                        .clip(CircleShape),
                                                 ) {
                                                     Box(contentAlignment = Alignment.Center) {
                                                         Icon(
@@ -1295,10 +1398,14 @@ fun MiniNowPlayingBar(
 
                                             Surface(
                                                 onClick = onTogglePlayPause,
+                                                interactionSource = miniPlayInteraction,
                                                 shape = CircleShape,
                                                 color = coverPlayBg,
                                                 contentColor = coverPlayFg,
-                                                modifier = Modifier.size(44.dp),
+                                                modifier = Modifier
+                                                    .size(44.dp)
+                                                    .scale(miniPlayScale)
+                                                    .clip(CircleShape),
                                             ) {
                                                 Box(contentAlignment = Alignment.Center) {
                                                     if (showLoadingRing) {
@@ -1323,10 +1430,14 @@ fun MiniNowPlayingBar(
                                                 Surface(
                                                     onClick = onSkipNext,
                                                     enabled = ttsState.canSkipNext,
+                                                    interactionSource = miniNextInteraction,
                                                     shape = CircleShape,
                                                     color = Color.Transparent,
                                                     contentColor = miniBarOnSurface.copy(alpha = if (ttsState.canSkipNext) 1f else 0.36f),
-                                                    modifier = Modifier.size(38.dp),
+                                                    modifier = Modifier
+                                                        .size(38.dp)
+                                                        .scale(miniNextScale)
+                                                        .clip(CircleShape),
                                                 ) {
                                                     Box(contentAlignment = Alignment.Center) {
                                                         Icon(
@@ -1379,6 +1490,7 @@ fun MiniNowPlayingBar(
                                         cloverSpinDeg = cloverSpinDeg,
                                         thumbnailShape = thumbnailShape,
                                         showLoadingRing = showLoadingRing,
+                                        isCoverSeedActive = isCoverSeedActive,
                                         sheetBottomTint = liveCanvasColor,
                                         coverAccentBg = coverPlayBg,
                                         coverAccentFg = coverPlayFg,
@@ -1436,6 +1548,7 @@ private fun ExpandedNowPlayingFloatingSheet(
     cloverSpinDeg: Float,
     thumbnailShape: Shape,
     showLoadingRing: Boolean,
+    isCoverSeedActive: Boolean = false,
     sheetBottomTint: Color,
     coverAccentBg: Color = MaterialTheme.colorScheme.primary,
     coverAccentFg: Color = MaterialTheme.colorScheme.onPrimary,
@@ -1545,7 +1658,7 @@ private fun ExpandedNowPlayingFloatingSheet(
     val displayBookTitle = resolveDisplayBookTitle(ttsState.bookTitle, ttsState.chapterTitle, appNameFallback)
     val displayChapterTitle = ttsState.chapterTitle.trim().takeUnless {
         it.isBlank() || it.equals("untitled", ignoreCase = true)
-    } ?: displayBookTitle
+    } ?: "Chapter ${ttsState.currentChapterIndex + 1}"
     val chapterHeaderSubtitle = if (ttsState.chapterSize > 0) {
         "Chapter ${ttsState.currentChapterIndex + 1} of ${ttsState.chapterSize}"
     } else {
@@ -1558,25 +1671,43 @@ private fun ExpandedNowPlayingFloatingSheet(
         onRememberSheetMode(next.name)
     }
 
+    val cs = MaterialTheme.colorScheme
     val isLightCanvas = sheetBottomTint.luminance() > 0.45f
-    val sheetOnSurface = if (isLightCanvas) Color(0xFF141418) else Color(0xFFF5F5F8)
-    val sheetOnSurfaceVariant = sheetOnSurface.copy(alpha = 0.70f)
+    val sheetOnSurface = if (isCoverSeedActive) {
+        if (isLightCanvas) Color(0xFF141418) else Color(0xFFF5F5F8)
+    } else {
+        cs.onSurface
+    }
+    val sheetOnSurfaceVariant = if (isCoverSeedActive) {
+        sheetOnSurface.copy(alpha = 0.70f)
+    } else {
+        cs.onSurfaceVariant
+    }
     val sheetTonalPillBg = if (isAmoled) {
         Color(0xFF1A1A20)
-    } else {
+    } else if (isCoverSeedActive) {
         lerp(sheetBottomTint, sheetOnSurface, if (isLightCanvas) 0.08f else 0.11f)
+    } else {
+        cs.surfaceContainerHigh
     }
     val readAlongBg = if (isAmoled) {
         Color(0xFF1E1E26)
-    } else {
+    } else if (isCoverSeedActive) {
         lerp(sheetBottomTint, coverAccentBg, if (isLightCanvas) 0.18f else 0.28f)
-    }
-    val activeSyncTextColor = if (isAmoled) {
-        MaterialTheme.colorScheme.primary
-    } else if (isLightCanvas) {
-        lerp(coverAccentBg, Color.Black, 0.16f)
     } else {
-        lerp(coverAccentBg, Color.White, 0.22f)
+        cs.secondaryContainer
+    }
+    val readAlongFg = if (isCoverSeedActive || isAmoled) sheetOnSurface else cs.onSecondaryContainer
+    val activeSyncTextColor = if (isCoverSeedActive) {
+        if (isAmoled) {
+            coverAccentBg
+        } else if (isLightCanvas) {
+            lerp(coverAccentBg, Color.Black, 0.16f)
+        } else {
+            lerp(coverAccentBg, Color.White, 0.22f)
+        }
+    } else {
+        cs.primary
     }
 
     Box(
@@ -1593,6 +1724,20 @@ private fun ExpandedNowPlayingFloatingSheet(
             verticalArrangement = Arrangement.SpaceBetween,
         ) {
             // === TOP BAR: [ ⌄ ] | "Now Playing" / Chapter X of Y | [ Read Along ] (ONLY Reader redirect) ===
+            val collapseInteraction = remember { MutableInteractionSource() }
+            val readAlongInteraction = remember { MutableInteractionSource() }
+            val collapsePressed by collapseInteraction.collectIsPressedAsState()
+            val readAlongPressed by readAlongInteraction.collectIsPressedAsState()
+            val collapseScale by animateFloatAsState(
+                targetValue = if (collapsePressed) 0.96f else 1f,
+                animationSpec = M3Motion.spatialFast(),
+                label = "outerCollapseScale",
+            )
+            val readAlongScale by animateFloatAsState(
+                targetValue = if (readAlongPressed) 0.96f else 1f,
+                animationSpec = M3Motion.spatialFast(),
+                label = "outerReadAlongScale",
+            )
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -1603,10 +1748,14 @@ private fun ExpandedNowPlayingFloatingSheet(
             ) {
                 Surface(
                     onClick = onDismiss,
+                    interactionSource = collapseInteraction,
                     shape = CircleShape,
                     color = sheetTonalPillBg,
                     contentColor = sheetOnSurface,
-                    modifier = Modifier.size(40.dp),
+                    modifier = Modifier
+                        .size(40.dp)
+                        .scale(collapseScale)
+                        .clip(CircleShape),
                 ) {
                     Box(contentAlignment = Alignment.Center) {
                         Icon(
@@ -1635,9 +1784,13 @@ private fun ExpandedNowPlayingFloatingSheet(
 
                 Surface(
                     onClick = onReadAlong,
+                    interactionSource = readAlongInteraction,
                     shape = CircleShape,
                     color = readAlongBg,
-                    contentColor = sheetOnSurface,
+                    contentColor = readAlongFg,
+                    modifier = Modifier
+                        .scale(readAlongScale)
+                        .clip(CircleShape),
                 ) {
                     Row(
                         modifier = Modifier.padding(horizontal = 13.dp, vertical = 8.dp),
@@ -1747,6 +1900,7 @@ private fun ExpandedNowPlayingFloatingSheet(
                             sheetOnSurfaceVariant = sheetOnSurfaceVariant,
                             coverAccentBg = coverAccentBg,
                             coverAccentFg = coverAccentFg,
+                            isCoverSeedActive = isCoverSeedActive,
                             onScrubChange = { next ->
                                 isScrubbing = true
                                 scrubProgress = next
@@ -1855,12 +2009,23 @@ private fun ExpandedNowPlayingFloatingSheet(
                     }
 
                     val inTextMode = mode == NowPlayingSheetMode.TEXT
+                    val modeToggleInteraction = remember { MutableInteractionSource() }
+                    val modeTogglePressed by modeToggleInteraction.collectIsPressedAsState()
+                    val modeToggleScale by animateFloatAsState(
+                        targetValue = if (modeTogglePressed) 0.96f else 1f,
+                        animationSpec = M3Motion.spatialFast(),
+                        label = "modeToggleScale",
+                    )
                     Surface(
                         onClick = toggleModeAction,
+                        interactionSource = modeToggleInteraction,
                         shape = CircleShape,
                         color = if (inTextMode) coverAccentBg else sheetTonalPillBg,
                         contentColor = if (inTextMode) coverAccentFg else sheetOnSurfaceVariant,
-                        modifier = Modifier.size(42.dp),
+                        modifier = Modifier
+                            .size(42.dp)
+                            .scale(modeToggleScale)
+                            .clip(CircleShape),
                     ) {
                         Box(contentAlignment = Alignment.Center) {
                             Icon(
@@ -1895,6 +2060,7 @@ private fun ExpandedNowPlayingFloatingSheet(
                     sheetOnSurfaceVariant = sheetOnSurfaceVariant,
                     coverAccentBg = coverAccentBg,
                     coverAccentFg = coverAccentFg,
+                    isCoverSeedActive = isCoverSeedActive,
                     onScrubChange = { next ->
                         isScrubbing = true
                         scrubProgress = next
@@ -1929,6 +2095,44 @@ private fun ExpandedNowPlayingFloatingSheet(
             )
         }
 
+        val popoverColorScheme = remember(cs, isCoverSeedActive, isAmoled, isLightCanvas, sheetBottomTint, coverAccentBg, coverAccentFg, sheetOnSurface, sheetOnSurfaceVariant) {
+            if (!isCoverSeedActive) {
+                cs
+            } else {
+                val outerBg = if (isAmoled) {
+                    Color(0xFF101014)
+                } else if (isLightCanvas) {
+                    lerp(sheetBottomTint, Color.Black, 0.08f)
+                } else {
+                    lerp(sheetBottomTint, Color.White, 0.07f)
+                }
+                val cardBg = if (isAmoled) {
+                    Color(0xFF1E1E26)
+                } else if (isLightCanvas) {
+                    lerp(sheetBottomTint, Color.White, 0.65f)
+                } else {
+                    lerp(sheetBottomTint, Color.White, 0.14f)
+                }
+                val containerAccent = lerp(sheetBottomTint, coverAccentBg, if (isLightCanvas) 0.24f else 0.34f)
+                cs.copy(
+                    primary = coverAccentBg,
+                    onPrimary = coverAccentFg,
+                    primaryContainer = containerAccent,
+                    onPrimaryContainer = sheetOnSurface,
+                    secondaryContainer = containerAccent,
+                    onSecondaryContainer = sheetOnSurface,
+                    surface = outerBg,
+                    onSurface = sheetOnSurface,
+                    onSurfaceVariant = sheetOnSurfaceVariant,
+                    surfaceContainerLowest = if (isLightCanvas) cardBg else outerBg,
+                    surfaceContainerLow = cardBg,
+                    surfaceContainer = outerBg,
+                    surfaceContainerHigh = outerBg,
+                    surfaceContainerHighest = if (isLightCanvas) outerBg else cardBg,
+                )
+            }
+        }
+
         androidx.compose.animation.AnimatedVisibility(
             visible = activePopover == OuterDockPopover.ENGINE,
             enter = fadeIn(tween(160)) + slideInVertically(tween(200)) { it / 4 } + scaleIn(tween(200), initialScale = 0.94f),
@@ -1938,16 +2142,23 @@ private fun ExpandedNowPlayingFloatingSheet(
                 .padding(horizontal = 18.dp)
                 .padding(bottom = 86.dp),
         ) {
-            OuterEngineVoicePopover(
-                liveEngineEnum = liveEngineEnum,
-                ttsState = ttsState,
-                hasGeminiKeys = hasGeminiKeys,
-                onSelectEngine = onSelectEngine,
-                onSelectGeminiModel = onSelectGeminiModel,
-                onSelectGeminiVoice = onSelectGeminiVoice,
-                onSelectEdgeVoice = onSelectEdgeVoice,
-                onClose = { activePopover = OuterDockPopover.NONE },
-            )
+            MaterialTheme(
+                colorScheme = popoverColorScheme,
+                shapes = MaterialTheme.shapes,
+                typography = MaterialTheme.typography,
+            ) {
+                OuterEngineVoicePopover(
+                    liveEngineEnum = liveEngineEnum,
+                    ttsState = ttsState,
+                    hasGeminiKeys = hasGeminiKeys,
+                    isCoverSeedActive = isCoverSeedActive,
+                    onSelectEngine = onSelectEngine,
+                    onSelectGeminiModel = onSelectGeminiModel,
+                    onSelectGeminiVoice = onSelectGeminiVoice,
+                    onSelectEdgeVoice = onSelectEdgeVoice,
+                    onClose = { activePopover = OuterDockPopover.NONE },
+                )
+            }
         }
 
         androidx.compose.animation.AnimatedVisibility(
@@ -1959,19 +2170,26 @@ private fun ExpandedNowPlayingFloatingSheet(
                 .padding(horizontal = 18.dp)
                 .padding(bottom = 86.dp),
         ) {
-            OuterSleepTimerPopover(
-                currentDurationMs = ttsState.timeDuration,
-                endOfChapterArmed = endOfChapterSleepArmed,
-                onSelectMinutes = { mins ->
-                    onSelectSleepMinutes(mins)
-                    activePopover = OuterDockPopover.NONE
-                },
-                onSelectEndOfChapter = {
-                    onSelectSleepEndOfChapter()
-                    activePopover = OuterDockPopover.NONE
-                },
-                onClose = { activePopover = OuterDockPopover.NONE },
-            )
+            MaterialTheme(
+                colorScheme = popoverColorScheme,
+                shapes = MaterialTheme.shapes,
+                typography = MaterialTheme.typography,
+            ) {
+                OuterSleepTimerPopover(
+                    currentDurationMs = ttsState.timeDuration,
+                    endOfChapterArmed = endOfChapterSleepArmed,
+                    isCoverSeedActive = isCoverSeedActive,
+                    onSelectMinutes = { mins ->
+                        onSelectSleepMinutes(mins)
+                        activePopover = OuterDockPopover.NONE
+                    },
+                    onSelectEndOfChapter = {
+                        onSelectSleepEndOfChapter()
+                        activePopover = OuterDockPopover.NONE
+                    },
+                    onClose = { activePopover = OuterDockPopover.NONE },
+                )
+            }
         }
     }
 }
@@ -1995,6 +2213,7 @@ private fun ExpandedSheetPlaybackControls(
     sheetOnSurfaceVariant: Color = MaterialTheme.colorScheme.onSurfaceVariant,
     coverAccentBg: Color = MaterialTheme.colorScheme.primary,
     coverAccentFg: Color = MaterialTheme.colorScheme.onPrimary,
+    isCoverSeedActive: Boolean = false,
     onScrubChange: (Float) -> Unit,
     onScrubFinish: () -> Unit,
     onSkipPrev: () -> Unit,
@@ -2078,10 +2297,12 @@ private fun ExpandedSheetPlaybackControls(
         )
         val skipBg = if (isAmoled) {
             Color(0xFF1C1C22)
+        } else if (isCoverSeedActive) {
+            lerp(sheetBg, coverAccentBg, 0.22f)
         } else {
-            androidx.compose.ui.graphics.lerp(sheetBg, coverAccentBg, 0.22f)
+            MaterialTheme.colorScheme.secondaryContainer
         }
-        val skipFg = sheetOnSurface
+        val skipFg = if (isCoverSeedActive || isAmoled) sheetOnSurface else MaterialTheme.colorScheme.onSecondaryContainer
 
         if (isClassic) {
             val heroHeight = 76.dp
@@ -2328,15 +2549,25 @@ private fun ExpandedSheetPlaybackControls(
         }
 
         // === BOTTOM 3-TILE PURE PIXEL MUSIC DOCK: [ 1.0x | Engine | Sleep ] (NO Stop X, NO redirects) ===
+        val cs = MaterialTheme.colorScheme
+        val isLightSheet = sheetBg.luminance() > 0.45f
         val dockOuterBg = if (isAmoled) {
-            Color(0xFF0E0E11)
+            Color(0xFF0C0C10)
+        } else if (isCoverSeedActive) {
+            if (isLightSheet) lerp(sheetBg, Color.Black, 0.13f) else lerp(sheetBg, Color.Black, 0.28f)
         } else {
-            androidx.compose.ui.graphics.lerp(sheetBg, sheetOnSurface, 0.08f)
+            if (isLightSheet) cs.surfaceContainerHighest else cs.surfaceContainerLowest
         }
         val dockTileBg = if (isAmoled) {
-            Color(0xFF1A1A20)
+            if (isCoverSeedActive) lerp(Color(0xFF22222C), coverAccentBg, 0.16f) else Color(0xFF202028)
+        } else if (isCoverSeedActive) {
+            if (isLightSheet) {
+                lerp(sheetBg, Color.White, 0.72f)
+            } else {
+                lerp(lerp(sheetBg, Color.White, 0.16f), coverAccentBg, 0.12f)
+            }
         } else {
-            androidx.compose.ui.graphics.lerp(sheetBg, coverAccentBg, 0.14f)
+            if (isLightSheet) cs.surfaceContainerLowest else cs.surfaceContainerHighest
         }
         val engineIcon = when (liveEngineEnum) {
             TTSEngineType.GEMINI -> Icons.Rounded.AutoAwesome
@@ -2349,12 +2580,24 @@ private fun ExpandedSheetPlaybackControls(
                 fontWeight = FontWeight.Bold,
             ),
         )
-        val leftTileShape = RoundedCornerShape(topStart = 26.dp, bottomStart = 26.dp, topEnd = 8.dp, bottomEnd = 8.dp)
+        val leftTileShape = RoundedCornerShape(topStart = 27.dp, bottomStart = 27.dp, topEnd = 8.dp, bottomEnd = 8.dp)
         val centerTileShape = RoundedCornerShape(8.dp)
-        val rightTileShape = RoundedCornerShape(topStart = 8.dp, bottomStart = 8.dp, topEnd = 26.dp, bottomEnd = 26.dp)
+        val rightTileShape = RoundedCornerShape(topStart = 8.dp, bottomStart = 8.dp, topEnd = 27.dp, bottomEnd = 27.dp)
         val speedInteraction = remember { MutableInteractionSource() }
         val engineInteraction = remember { MutableInteractionSource() }
         val sleepInteraction = remember { MutableInteractionSource() }
+        val enginePressed by engineInteraction.collectIsPressedAsState()
+        val sleepPressed by sleepInteraction.collectIsPressedAsState()
+        val engineScale by animateFloatAsState(
+            targetValue = if (enginePressed) 0.96f else 1f,
+            animationSpec = M3Motion.spatialFast(),
+            label = "outerDockEngineScale",
+        )
+        val sleepScale by animateFloatAsState(
+            targetValue = if (sleepPressed) 0.96f else 1f,
+            animationSpec = M3Motion.spatialFast(),
+            label = "outerDockSleepScale",
+        )
 
         Box(
             modifier = Modifier
@@ -2363,7 +2606,7 @@ private fun ExpandedSheetPlaybackControls(
             contentAlignment = Alignment.Center,
         ) {
             Surface(
-                shape = CircleShape,
+                shape = RoundedCornerShape(27.dp),
                 color = dockOuterBg,
                 contentColor = sheetOnSurface,
                 modifier = Modifier
@@ -2385,10 +2628,11 @@ private fun ExpandedSheetPlaybackControls(
                                 modifier = Modifier
                                     .weight(1f)
                                     .height(52.dp)
-                                    .animateWidth(speedInteraction),
+                                    .animateWidth(speedInteraction)
+                                    .clip(leftTileShape),
                             ) {
                                 MaterialTheme(
-                                    colorScheme = MaterialTheme.colorScheme,
+                                    colorScheme = cs,
                                     shapes = MaterialTheme.shapes,
                                     typography = dockSpeedTypography,
                                 ) {
@@ -2422,7 +2666,9 @@ private fun ExpandedSheetPlaybackControls(
                                 modifier = Modifier
                                     .weight(1f)
                                     .height(52.dp)
-                                    .animateWidth(engineInteraction),
+                                    .animateWidth(engineInteraction)
+                                    .scale(engineScale)
+                                    .clip(centerTileShape),
                             ) {
                                 Row(
                                     verticalAlignment = Alignment.CenterVertically,
@@ -2461,7 +2707,9 @@ private fun ExpandedSheetPlaybackControls(
                                 modifier = Modifier
                                     .weight(1f)
                                     .height(52.dp)
-                                    .animateWidth(sleepInteraction),
+                                    .animateWidth(sleepInteraction)
+                                    .scale(sleepScale)
+                                    .clip(rightTileShape),
                             ) {
                                 Row(
                                     verticalAlignment = Alignment.CenterVertically,
@@ -2497,6 +2745,7 @@ private fun OuterEngineVoicePopover(
     liveEngineEnum: TTSEngineType,
     ttsState: TtsState,
     hasGeminiKeys: Boolean,
+    isCoverSeedActive: Boolean = false,
     onSelectEngine: (TTSEngineType) -> Unit,
     onSelectGeminiModel: (String) -> Unit,
     onSelectGeminiVoice: (String) -> Unit,
@@ -2505,8 +2754,16 @@ private fun OuterEngineVoicePopover(
 ) {
     val isAmoled = LocalAmoledBlack.current || MaterialTheme.colorScheme.background == Color.Black
     val tintedSurfaces = rememberTintedSurfaceTokens()
-    val popoverBg = if (isAmoled) Color(0xFF101014) else tintedSurfaces.popoverOuter
-    val chipBg = if (isAmoled) Color(0xFF1C1C22) else tintedSurfaces.popoverCard
+    val popoverBg = when {
+        isAmoled -> Color(0xFF101014)
+        isCoverSeedActive -> MaterialTheme.colorScheme.surface
+        else -> tintedSurfaces.popoverOuter
+    }
+    val chipBg = when {
+        isAmoled -> Color(0xFF1C1C22)
+        isCoverSeedActive -> MaterialTheme.colorScheme.surfaceContainerLow
+        else -> tintedSurfaces.popoverCard
+    }
 
     val engineOptions = remember {
         listOf(TTSEngineType.GEMINI, TTSEngineType.EDGE_TTS, TTSEngineType.OFFLINE_NEURAL_AI)
@@ -2686,14 +2943,23 @@ private fun PopoverVoiceChip(
 private fun OuterSleepTimerPopover(
     currentDurationMs: Long,
     endOfChapterArmed: Boolean,
+    isCoverSeedActive: Boolean = false,
     onSelectMinutes: (Int) -> Unit,
     onSelectEndOfChapter: () -> Unit,
     onClose: () -> Unit,
 ) {
     val isAmoled = LocalAmoledBlack.current || MaterialTheme.colorScheme.background == Color.Black
     val tintedSurfaces = rememberTintedSurfaceTokens()
-    val popoverBg = if (isAmoled) Color(0xFF101014) else tintedSurfaces.popoverOuter
-    val chipBg = if (isAmoled) Color(0xFF1C1C22) else tintedSurfaces.popoverCard
+    val popoverBg = when {
+        isAmoled -> Color(0xFF101014)
+        isCoverSeedActive -> MaterialTheme.colorScheme.surface
+        else -> tintedSurfaces.popoverOuter
+    }
+    val chipBg = when {
+        isAmoled -> Color(0xFF1C1C22)
+        isCoverSeedActive -> MaterialTheme.colorScheme.surfaceContainerLow
+        else -> tintedSurfaces.popoverCard
+    }
     val currentMinutes = ((currentDurationMs + 30_000L) / 60_000L).toInt()
     val options = remember { listOf(0 to "Off", 15 to "15 min", 30 to "30 min", 45 to "45 min", 60 to "60 min") }
 

@@ -797,6 +797,7 @@ private fun ChaptersListContent(
                     downloadState = downloadState,
                     otherSavedVoices = scopedStatus.otherSavedVoices,
                     savedLangEngineBadges = savedBadgesByChapter[chapter.chapterIndex].orEmpty(),
+                    fallbackDisplayIndex = index,
                     onClick = { onChapterSelect(chapter) },
                     onDownloadAction = {
                         when (downloadState) {
@@ -832,7 +833,7 @@ private fun ChaptersListContent(
     pendingDownloadChapter?.let { targetChapter ->
         val percentages = scopedStatuses[targetChapter.chapterIndex]?.enginePercentages ?: emptyMap()
         OfflineChapterQualityDialog(
-            chapterTitle = targetChapter.chapterName,
+            chapterTitle = targetChapter.chapterName.ifBlank { "Chapter ${targetChapter.chapterIndex + 1}" },
             hasGeminiKey = hasGeminiKey,
             enginePercentages = percentages,
             savedLangEngineBadges = savedBadgesByChapter[targetChapter.chapterIndex].orEmpty(),
@@ -853,7 +854,7 @@ private fun ChaptersListContent(
     pendingDeleteChapter?.let { (targetChapter, sizeBytes) ->
         AlertDialog(
             onDismissRequest = { pendingDeleteChapter = null },
-            title = { Text(targetChapter.chapterName.ifBlank { stringResource(R.string.tts_delete_offline_audio) }) },
+            title = { Text(targetChapter.chapterName.ifBlank { "Chapter ${targetChapter.chapterIndex + 1}" }) },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     Text(
@@ -866,7 +867,7 @@ private fun ChaptersListContent(
                         onClick = {
                             onExportChapter(
                                 targetChapter.chapterIndex,
-                                targetChapter.chapterName,
+                                targetChapter.chapterName.ifBlank { "Chapter ${targetChapter.chapterIndex + 1}" },
                             )
                             pendingDeleteChapter = null
                         },
@@ -912,6 +913,7 @@ fun ChapterItem(
     downloadState: OfflineChapterDownloadState = OfflineChapterDownloadState.NotDownloaded,
     otherSavedVoices: List<SavedChapterVoiceInfo> = emptyList(),
     savedLangEngineBadges: List<String> = emptyList(),
+    fallbackDisplayIndex: Int = chapter.chapterIndex,
     onClick: () -> Unit,
     onDownloadAction: () -> Unit = {},
 ) {
@@ -947,7 +949,7 @@ fun ChapterItem(
             }
             Column(modifier = Modifier.weight(1f)) {
                 Text(
-                    text = chapter.chapterName ?: stringResource(R.string.untitled_chapter),
+                    text = chapter.chapterName.ifBlank { "Chapter ${fallbackDisplayIndex + 1}" },
                     maxLines = 2,
                     overflow = TextOverflow.Ellipsis,
                     style = if (isCurrentChapter) {

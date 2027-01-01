@@ -134,16 +134,8 @@ fun Slider(
         }
     }
 
-    val thumbColor = if (enabled) {
-        if (wavyActiveTrack) MaterialTheme.colorScheme.primary else colors.thumbColor
-    } else {
-        colors.disabledThumbColor
-    }
-    val activeTrackColor = if (enabled) {
-        if (wavyActiveTrack) MaterialTheme.colorScheme.primary else colors.activeTrackColor
-    } else {
-        colors.disabledActiveTrackColor
-    }
+    val thumbColor = if (enabled) colors.thumbColor else colors.disabledThumbColor
+    val activeTrackColor = if (enabled) colors.activeTrackColor else colors.disabledActiveTrackColor
     val neutralInactive = MaterialTheme.colorScheme.onSurfaceVariant.copy(
         alpha = if (enabled) 0.16f else 0.08f
     )
@@ -151,7 +143,13 @@ fun Slider(
     val bufferedTrackColor = MaterialTheme.colorScheme.onSurfaceVariant.copy(
         alpha = if (enabled) 0.42f else 0.18f
     )
-    val effectiveTrackHeight = if (trackHeight < 6.dp) 6.dp else trackHeight
+    val effectiveTrackHeight = if (wavyActiveTrack) {
+        trackHeight.coerceIn(4.5.dp, 5.dp)
+    } else if (trackHeight < 4.5.dp) {
+        4.5.dp
+    } else {
+        trackHeight
+    }
 
     val valuePercent = "${(normalizeValue(value, rangeStart, rangeSpan) * 100).roundToInt()}%"
 
@@ -263,10 +261,10 @@ fun Slider(
                     label = "slider-wave-amplitude",
                 )
                 val wavePath = remember { Path() }
-                val waveStrokeWidthPx = with(density) { 4.dp.toPx() }
+                val waveStrokeWidthPx = with(density) { effectiveTrackHeight.toPx() }
                 val waveAmplitudePx = with(density) { 2.0.dp.toPx() } * waveAmplitudeFactor
                 val wavelengthPx = with(density) { 26.dp.toPx() }
-                val inactiveHeightPx = with(density) { effectiveTrackHeight.toPx() }
+                val inactiveHeightPx = waveStrokeWidthPx
                 val thumbGapPx = with(density) { 6.dp.toPx() }
                 val waveStroke = remember(waveStrokeWidthPx) {
                     Stroke(

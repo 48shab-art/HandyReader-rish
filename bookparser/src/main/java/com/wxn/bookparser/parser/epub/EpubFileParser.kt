@@ -5,6 +5,7 @@ import androidx.documentfile.provider.DocumentFile
 import com.anggrayudi.storage.file.baseName
 import com.anggrayudi.storage.file.extension
 import com.wxn.base.bean.Book
+import com.wxn.base.bean.BookChapter
 import com.wxn.base.util.Logger
 import com.wxn.bookparser.FileParser
 import com.wxn.bookparser.domain.file.CachedFile
@@ -12,7 +13,12 @@ import com.wxn.bookparser.exts.rawFile
 import com.wxn.bookparser.util.fromMetaInfoToBook
 import com.wxn.mobi.EpubParser
 import com.wxn.mobi.data.model.MetaInfo
+import org.xmlpull.v1.XmlPullParser
+import org.xmlpull.v1.XmlPullParserFactory
 import java.io.File
+import java.io.StringReader
+import java.net.URLDecoder
+import java.util.zip.ZipFile
 import javax.inject.Inject
 
 /**
@@ -189,5 +195,647 @@ class EpubFileParser @Inject constructor(val context: Context) : FileParser {
 
         val metaInfo: MetaInfo = EpubParser.getEpubInfo(context, path) ?: return null
         return fromMetaInfoToBook(metaInfo, title, uriPath, format)
+    }
+}
+
+/**
+ * Pure-Kotlin recursive EPUB2 (`toc.ncx`) and EPUB3 (`nav.xhtml`) TOC parser.
+ *
+ * Ensures deeply nested multi-volume omnibuses (e.g., Volumes 1–8 / 1,400+ chapters)
+ * never stop after Volume 1 when native `xml_ext::parseEpub3NavInnerData` exits early
+ * on multi-level `</ol>` boundaries or anchorless volume `<li><span>Volume N</span><ol>...`.
+ */
+object EpubTocParser {
+    data class TocEntry(
+        val title: String,
+        val href: String,
+        val depth: Int = 0,
+    )
+
+    private data class NavPointFrame(
+        val label: StringBuilder = StringBuilder(),
+        var src: String = "",
+        val depth: Int = 0,
+        var emitted: Boolean = false,
+    )
+
+    private data class NavLiFrame(
+        val label: StringBuilder = StringBuilder(),
+        var href: String = "",
+        var hasAnchor: Boolean = false,
+        val depth: Int = 0,
+        var emitted: Boolean = false,
+    )
+
+    private val HTML_ENTITY_REGEX = Regex("&([a-zA-Z]+);")
+    private val DOCTYPE_REGEX = Regex("<!DOCTYPE[^>]*>", RegexOption.IGNORE_CASE)
+
+    /**
+     * Parses both EPUB3 `nav.xhtml` and EPUB2 `toc.ncx` (when present) and returns the
+     * richest deduplicated list of TOC entries in exact document order.
+     */
+    fun parseToc(epubPath: String): List<TocEntry> {
+        val file = File(epubPath)
+        if (!file.isFile || !file.exists() || !file.canRead()) return emptyList()
+
+        return runCatching {
+            ZipFile(file).use { zip ->
+                val zipEntryNames = HashSet<String>(zip.size() * 2)
+                val entriesEnum = zip.entries()
+                while (entriesEnum.hasMoreElements()) {
+                    zipEntryNames.add(entriesEnum.nextElement().name)
+                }
+
+                val opfPath = resolveOpfPath(zip) ?: return@use emptyList()
+                val opfDir = opfPath.substringBeforeLast('/', "")
+                val opfText = readZipText(zip, opfPath) ?: return@use emptyList()
+                val (navHref, ncxHref) = locateTocHrefsFromOpf(opfText, opfDir)
+
+                val navEntries = navHref?.let { path ->
+                    val actual = findZipEntryName(zipEntryNames, path) ?: return@let emptyList()
+                    val text = readZipText(zip, actual) ?: return@let emptyList()
+                    val navDir = actual.substringBeforeLast('/', "")
+                    parseEpub3NavRecursive(text, navDir)
+                }.orEmpty()
+
+                val ncxEntries = ncxHref?.let { path ->
+                    val actual = findZipEntryName(zipEntryNames, path) ?: return@let emptyList()
+                    val text = readZipText(zip, actual) ?: return@let emptyList()
+                    val ncxDir = actual.substringBeforeLast('/', "")
+                    parseNcxRecursive(text, ncxDir)
+                }.orEmpty()
+
+                val chosen = if (navEntries.size >= ncxEntries.size) navEntries else ncxEntries
+                val deduped = ArrayList<TocEntry>(chosen.size)
+                val seenHrefs = HashSet<String>(chosen.size * 2)
+                for (entry in chosen) {
+                    val normHref = normalizeHrefKey(entry.href)
+                    if (normHref.isEmpty()) continue
+                    if (seenHrefs.add(normHref)) {
+                        deduped.add(entry)
+                    }
+                }
+                deduped
+            }
+        }.getOrElse { e ->
+            Logger.w("EpubTocParser::parseToc failed for $epubPath: ${e.message}")
+            emptyList()
+        }
+    }
+
+    /**
+     * Fills blank/missing chapter titles across all volumes using recursive `toc.ncx` / `nav.xhtml`
+     * parsing, and restores omitted chapters if the native parser truncated a multi-volume omnibus
+     * after Volume 1. Returns `null` if no changes are needed.
+     */
+    fun enrichChaptersIfNeeded(
+        epubPath: String,
+        bookId: Long,
+        existingChapters: List<BookChapter>,
+    ): List<BookChapter>? {
+        if (existingChapters.isEmpty()) return null
+        val file = File(epubPath)
+        if (!file.isFile || !file.exists() || !file.canRead()) return null
+
+        return runCatching {
+            ZipFile(file).use { zip ->
+                val zipEntryNames = HashSet<String>(zip.size() * 2)
+                val entriesEnum = zip.entries()
+                while (entriesEnum.hasMoreElements()) {
+                    zipEntryNames.add(entriesEnum.nextElement().name)
+                }
+
+                val opfPath = resolveOpfPath(zip) ?: return@use null
+                val opfDir = opfPath.substringBeforeLast('/', "")
+                val opfText = readZipText(zip, opfPath) ?: return@use null
+                val (navHref, ncxHref) = locateTocHrefsFromOpf(opfText, opfDir)
+
+                val navEntries = navHref?.let { path ->
+                    val actual = findZipEntryName(zipEntryNames, path) ?: return@let emptyList()
+                    val text = readZipText(zip, actual) ?: return@let emptyList()
+                    parseEpub3NavRecursive(text, actual.substringBeforeLast('/', ""))
+                }.orEmpty()
+
+                val ncxEntries = ncxHref?.let { path ->
+                    val actual = findZipEntryName(zipEntryNames, path) ?: return@let emptyList()
+                    val text = readZipText(zip, actual) ?: return@let emptyList()
+                    parseNcxRecursive(text, actual.substringBeforeLast('/', ""))
+                }.orEmpty()
+
+                val rawChosen = if (navEntries.size >= ncxEntries.size) navEntries else ncxEntries
+                if (rawChosen.isEmpty()) return@use null
+
+                // Filter to entries whose base file actually exists inside the zip archive.
+                val validEntries = ArrayList<TocEntry>(rawChosen.size)
+                val seenHrefs = HashSet<String>(rawChosen.size * 2)
+                for (entry in rawChosen) {
+                    val normHref = normalizeHrefKey(entry.href)
+                    if (normHref.isEmpty()) continue
+                    val basePath = normHref.substringBefore('#')
+                    if (basePath.isEmpty()) continue
+                    val resolvedZipPath = findZipEntryName(zipEntryNames, basePath) ?: continue
+                    val canonicalHref = if (normHref.contains('#')) {
+                        "$resolvedZipPath#${normHref.substringAfter('#')}"
+                    } else {
+                        resolvedZipPath
+                    }
+                    if (seenHrefs.add(canonicalHref.lowercase())) {
+                        validEntries.add(entry.copy(href = canonicalHref))
+                    }
+                }
+                if (validEntries.isEmpty()) return@use null
+
+                val existingByExact = HashMap<String, BookChapter>(existingChapters.size * 2)
+                val existingByBase = HashMap<String, BookChapter>(existingChapters.size * 2)
+                val existingBasePaths = HashSet<String>(existingChapters.size * 2)
+                for (ch in existingChapters) {
+                    val rawSrc = ch.srcName.orEmpty()
+                    val norm = normalizeHrefKey(rawSrc)
+                    if (norm.isNotEmpty()) {
+                        existingByExact.putIfAbsent(norm, ch)
+                        val base = norm.substringBefore('#')
+                        if (base.isNotEmpty()) {
+                            existingByBase.putIfAbsent(base, ch)
+                            existingBasePaths.add(base)
+                        }
+                    }
+                }
+
+                var missingBaseCount = 0
+                val tocBasePaths = HashSet<String>(validEntries.size * 2)
+                for (entry in validEntries) {
+                    val base = normalizeHrefKey(entry.href).substringBefore('#')
+                    if (tocBasePaths.add(base) && base !in existingBasePaths) {
+                        missingBaseCount++
+                    }
+                }
+
+                // Case 1: Native parser stopped early (e.g., stopped after Volume 1)
+                val looksTruncated = validEntries.size > existingChapters.size + 4 &&
+                    (missingBaseCount >= 5 || existingChapters.size < (validEntries.size * 0.75).toInt())
+                if (looksTruncated) {
+                    val total = validEntries.size
+                    val rebuilt = ArrayList<BookChapter>(total)
+                    for ((idx, entry) in validEntries.withIndex()) {
+                        val normHref = normalizeHrefKey(entry.href)
+                        val base = normHref.substringBefore('#')
+                        val existing = existingByExact[normHref] ?: existingByBase[base]
+                        val title = entry.title.trim().ifBlank {
+                            existing?.chapterName?.trim().orEmpty().ifBlank { "Chapter ${idx + 1}" }
+                        }
+                        if (existing != null) {
+                            rebuilt.add(
+                                existing.copy(
+                                    bookId = bookId,
+                                    chapterIndex = idx,
+                                    chapterName = title,
+                                    srcName = entry.href,
+                                    chapterUrl = entry.href,
+                                    chaptersSize = total,
+                                )
+                            )
+                        } else {
+                            rebuilt.add(
+                                BookChapter(
+                                    chapterId = "toc_${idx}_${normHref.hashCode()}",
+                                    bookId = bookId,
+                                    chapterIndex = idx,
+                                    chapterName = title,
+                                    srcName = entry.href,
+                                    chapterUrl = entry.href,
+                                    chaptersSize = total,
+                                )
+                            )
+                        }
+                    }
+                    Logger.i("EpubTocParser::enrichChaptersIfNeeded expanded truncated TOC ${existingChapters.size} -> ${rebuilt.size}")
+                    return@use rebuilt
+                }
+
+                // Case 2: All spine chapters are present, fill any missing/blank chapter titles.
+                val hasBlankTitles = existingChapters.any { it.chapterName.isBlank() }
+                if (!hasBlankTitles) return@use null
+
+                val titleByExact = HashMap<String, String>(validEntries.size * 2)
+                val titleByBase = HashMap<String, String>(validEntries.size * 2)
+                val titleByFileName = HashMap<String, String?>(validEntries.size * 2)
+                for (entry in validEntries) {
+                    val cleanTitle = entry.title.trim()
+                    if (cleanTitle.isEmpty()) continue
+                    val norm = normalizeHrefKey(entry.href)
+                    titleByExact.putIfAbsent(norm, cleanTitle)
+                    val base = norm.substringBefore('#')
+                    titleByBase.putIfAbsent(base, cleanTitle)
+                    val fileName = base.substringAfterLast('/')
+                    if (fileName.isNotEmpty()) {
+                        titleByFileName[fileName] = if (!titleByFileName.containsKey(fileName)) {
+                            cleanTitle
+                        } else {
+                            null // ambiguous duplicate filename
+                        }
+                    }
+                }
+
+                var changed = false
+                val enriched = ArrayList<BookChapter>(existingChapters.size)
+                for (ch in existingChapters) {
+                    if (ch.chapterName.isNotBlank()) {
+                        enriched.add(ch)
+                        continue
+                    }
+                    val norm = normalizeHrefKey(ch.srcName.orEmpty())
+                    val base = norm.substringBefore('#')
+                    val fileName = base.substringAfterLast('/')
+                    val resolvedTitle = titleByExact[norm]
+                        ?: titleByBase[base]
+                        ?: titleByFileName[fileName]
+                        ?: ""
+                    if (resolvedTitle.isNotBlank()) {
+                        changed = true
+                        enriched.add(ch.copy(chapterName = resolvedTitle))
+                    } else {
+                        enriched.add(ch)
+                    }
+                }
+                if (changed) {
+                    Logger.i("EpubTocParser::enrichChaptersIfNeeded filled blank chapter titles for bookId=$bookId")
+                    enriched
+                } else {
+                    null
+                }
+            }
+        }.getOrElse { e ->
+            Logger.w("EpubTocParser::enrichChaptersIfNeeded failed for $epubPath: ${e.message}")
+            null
+        }
+    }
+
+    private fun resolveOpfPath(zip: ZipFile): String? {
+        val containerXml = readZipText(zip, "META-INF/container.xml") ?: return null
+        val parser = newPullParser(containerXml) ?: return null
+        var event = parser.eventType
+        while (event != XmlPullParser.END_DOCUMENT) {
+            if (event == XmlPullParser.START_TAG && localName(parser.name).equals("rootfile", ignoreCase = true)) {
+                val fullPath = parser.getAttributeValue(null, "full-path")
+                if (!fullPath.isNullOrBlank()) {
+                    return normalizeZipPath(fullPath)
+                }
+            }
+            event = parser.next()
+        }
+        return null
+    }
+
+    private fun locateTocHrefsFromOpf(opfXml: String, opfDir: String): Pair<String?, String?> {
+        val parser = newPullParser(opfXml) ?: return null to null
+        var navHref: String? = null
+        var ncxHref: String? = null
+        var fallbackNcxHref: String? = null
+        var spineTocId: String? = null
+        val idToHref = HashMap<String, String>()
+
+        var event = parser.eventType
+        while (event != XmlPullParser.END_DOCUMENT) {
+            if (event == XmlPullParser.START_TAG) {
+                val tag = localName(parser.name).lowercase()
+                when (tag) {
+                    "item" -> {
+                        val id = parser.getAttributeValue(null, "id").orEmpty()
+                        val href = parser.getAttributeValue(null, "href").orEmpty()
+                        val mediaType = parser.getAttributeValue(null, "media-type").orEmpty()
+                        val properties = parser.getAttributeValue(null, "properties").orEmpty()
+                        if (href.isNotBlank()) {
+                            val resolved = resolveRelativeHref(opfDir, href)
+                            if (id.isNotBlank()) idToHref[id] = resolved
+                            if (navHref == null && properties.split(' ', '\t', '\n', '\r').any { it.equals("nav", ignoreCase = true) }) {
+                                navHref = resolved
+                            }
+                            if (ncxHref == null && mediaType.equals("application/x-dtbncx+xml", ignoreCase = true)) {
+                                ncxHref = resolved
+                            }
+                            if (fallbackNcxHref == null && href.lowercase().endsWith(".ncx")) {
+                                fallbackNcxHref = resolved
+                            }
+                        }
+                    }
+                    "spine" -> {
+                        spineTocId = parser.getAttributeValue(null, "toc")
+                    }
+                }
+            }
+            event = parser.next()
+        }
+        val resolvedNcx = ncxHref ?: spineTocId?.let { idToHref[it] } ?: fallbackNcxHref
+        return navHref to resolvedNcx
+    }
+
+    private fun parseNcxRecursive(ncxXml: String, ncxDir: String): List<TocEntry> {
+        val parser = newPullParser(ncxXml) ?: return emptyList()
+        val out = ArrayList<TocEntry>(256)
+        val stack = ArrayDeque<NavPointFrame>()
+        var inNavMap = false
+        var inNavLabel = false
+        var inText = false
+
+        var event = parser.eventType
+        while (event != XmlPullParser.END_DOCUMENT) {
+            when (event) {
+                XmlPullParser.START_TAG -> {
+                    val tag = localName(parser.name).lowercase()
+                    when (tag) {
+                        "navmap" -> inNavMap = true
+                        "navpoint" -> if (inNavMap) {
+                            // Emit parent frame in document order before descending into children
+                            stack.lastOrNull()?.let { parent ->
+                                if (!parent.emitted) {
+                                    emitNavPointFrame(parent, out)
+                                }
+                            }
+                            stack.addLast(NavPointFrame(depth = stack.size))
+                        }
+                        "navlabel" -> if (stack.isNotEmpty()) inNavLabel = true
+                        "text" -> if (inNavLabel && stack.isNotEmpty()) inText = true
+                        "content" -> if (stack.isNotEmpty()) {
+                            val src = parser.getAttributeValue(null, "src").orEmpty().trim()
+                            if (src.isNotEmpty()) {
+                                stack.last().src = resolveRelativeHref(ncxDir, src)
+                            }
+                        }
+                    }
+                }
+                XmlPullParser.TEXT -> {
+                    if (inText && stack.isNotEmpty()) {
+                        stack.last().label.append(parser.text.orEmpty())
+                    }
+                }
+                XmlPullParser.END_TAG -> {
+                    val tag = localName(parser.name).lowercase()
+                    when (tag) {
+                        "text" -> inText = false
+                        "navlabel" -> inNavLabel = false
+                        "navpoint" -> if (stack.isNotEmpty()) {
+                            val finished = stack.removeLast()
+                            if (!finished.emitted) {
+                                emitNavPointFrame(finished, out)
+                            }
+                        }
+                        "navmap" -> inNavMap = false
+                    }
+                }
+            }
+            event = parser.next()
+        }
+        while (stack.isNotEmpty()) {
+            val frame = stack.removeLast()
+            if (!frame.emitted) emitNavPointFrame(frame, out)
+        }
+        return out
+    }
+
+    private fun emitNavPointFrame(frame: NavPointFrame, out: MutableList<TocEntry>) {
+        frame.emitted = true
+        if (frame.src.isNotBlank()) {
+            val cleanTitle = collapseWhitespace(frame.label.toString())
+            out.add(TocEntry(title = cleanTitle, href = frame.src, depth = frame.depth))
+        }
+    }
+
+    private fun parseEpub3NavRecursive(navXml: String, navDir: String): List<TocEntry> {
+        val primary = parseEpub3NavPass(navXml, navDir, requireTocType = true)
+        return if (primary.isNotEmpty()) primary else parseEpub3NavPass(navXml, navDir, requireTocType = false)
+    }
+
+    private fun parseEpub3NavPass(navXml: String, navDir: String, requireTocType: Boolean): List<TocEntry> {
+        val parser = newPullParser(navXml) ?: return emptyList()
+        val out = ArrayList<TocEntry>(256)
+        val liStack = ArrayDeque<NavLiFrame>()
+        var navDepth = 0
+        var inTargetNav = false
+        var olDepth = 0
+        var inAnchor = false
+
+        var event = parser.eventType
+        while (event != XmlPullParser.END_DOCUMENT) {
+            when (event) {
+                XmlPullParser.START_TAG -> {
+                    val tag = localName(parser.name).lowercase()
+                    when (tag) {
+                        "nav" -> {
+                            if (inTargetNav) {
+                                navDepth++
+                            } else if (!requireTocType || isTocNavTag(parser)) {
+                                inTargetNav = true
+                                navDepth = 1
+                            }
+                        }
+                        "ol" -> if (inTargetNav) {
+                            olDepth++
+                            // Flush parent <li> before descending into nested <ol> (handles Vol 1..8 nesting!)
+                            liStack.lastOrNull()?.let { parent ->
+                                if (!parent.emitted) {
+                                    emitNavLiFrame(parent, out)
+                                }
+                            }
+                        }
+                        "li" -> if (inTargetNav && olDepth > 0) {
+                            liStack.addLast(NavLiFrame(depth = (olDepth - 1).coerceAtLeast(0)))
+                        }
+                        "a" -> if (inTargetNav && liStack.isNotEmpty()) {
+                            val current = liStack.last()
+                            if (!current.hasAnchor) {
+                                val href = parser.getAttributeValue(null, "href").orEmpty().trim()
+                                if (href.isNotEmpty()) {
+                                    current.href = resolveRelativeHref(navDir, href)
+                                    current.hasAnchor = true
+                                }
+                            }
+                            inAnchor = true
+                        }
+                    }
+                }
+                XmlPullParser.TEXT -> {
+                    if (inTargetNav && inAnchor && liStack.isNotEmpty()) {
+                        liStack.last().label.append(parser.text.orEmpty())
+                    }
+                }
+                XmlPullParser.END_TAG -> {
+                    val tag = localName(parser.name).lowercase()
+                    when (tag) {
+                        "a" -> inAnchor = false
+                        "li" -> if (inTargetNav && liStack.isNotEmpty()) {
+                            val finished = liStack.removeLast()
+                            if (!finished.emitted) {
+                                emitNavLiFrame(finished, out)
+                            }
+                        }
+                        "ol" -> if (inTargetNav && olDepth > 0) {
+                            olDepth--
+                        }
+                        "nav" -> if (inTargetNav) {
+                            navDepth--
+                            if (navDepth <= 0) {
+                                if (out.isNotEmpty()) break
+                                inTargetNav = false
+                                navDepth = 0
+                                olDepth = 0
+                                liStack.clear()
+                            }
+                        }
+                    }
+                }
+            }
+            event = parser.next()
+        }
+        return out
+    }
+
+    private fun emitNavLiFrame(frame: NavLiFrame, out: MutableList<TocEntry>) {
+        frame.emitted = true
+        if (frame.hasAnchor && frame.href.isNotBlank()) {
+            val cleanTitle = collapseWhitespace(frame.label.toString())
+            out.add(TocEntry(title = cleanTitle, href = frame.href, depth = frame.depth))
+        }
+    }
+
+    private fun isTocNavTag(parser: XmlPullParser): Boolean {
+        for (i in 0 until parser.attributeCount) {
+            val attrName = parser.getAttributeName(i).orEmpty()
+            val attrVal = parser.getAttributeValue(i).orEmpty()
+            val attrLocal = localName(attrName).lowercase()
+            if (attrLocal == "type" && attrVal.split(' ', '\t').any { it.equals("toc", ignoreCase = true) }) {
+                return true
+            }
+            if (attrLocal == "role" && attrVal.equals("doc-toc", ignoreCase = true)) {
+                return true
+            }
+        }
+        return false
+    }
+
+    private fun newPullParser(rawXml: String): XmlPullParser? {
+        return runCatching {
+            val factory = XmlPullParserFactory.newInstance()
+            factory.isNamespaceAware = false
+            val parser = factory.newPullParser()
+            runCatching { parser.setFeature(XmlPullParser.FEATURE_PROCESS_NAMESPACES, false) }
+            runCatching { parser.setFeature(XmlPullParser.FEATURE_VALIDATION, false) }
+            parser.setInput(StringReader(sanitizeXmlEntities(rawXml)))
+            parser
+        }.getOrNull()
+    }
+
+    private fun sanitizeXmlEntities(raw: String): String {
+        val noBom = raw.removePrefix("\uFEFF")
+        val noDoctype = DOCTYPE_REGEX.replace(noBom, "")
+        return HTML_ENTITY_REGEX.replace(noDoctype) { m ->
+            when (m.groupValues[1].lowercase()) {
+                "lt", "gt", "amp", "quot", "apos" -> m.value
+                "nbsp" -> " "
+                "mdash" -> "—"
+                "ndash" -> "–"
+                "rsquo" -> "’"
+                "lsquo" -> "‘"
+                "rdquo" -> "”"
+                "ldquo" -> "“"
+                "hellip" -> "…"
+                "copy" -> "©"
+                "reg" -> "®"
+                "trade" -> "™"
+                "middot" -> "·"
+                else -> ""
+            }
+        }
+    }
+
+    private fun readZipText(zip: ZipFile, entryName: String): String? {
+        val entry = zip.getEntry(entryName) ?: return null
+        return runCatching {
+            zip.getInputStream(entry).bufferedReader(Charsets.UTF_8).use { it.readText() }
+        }.getOrNull()
+    }
+
+    private fun findZipEntryName(zipEntries: Set<String>, candidatePath: String): String? {
+        val normalized = normalizeZipPath(candidatePath)
+        if (normalized in zipEntries) return normalized
+        val lower = normalized.lowercase()
+        for (name in zipEntries) {
+            if (name.lowercase() == lower) return name
+        }
+        val suffix = "/$lower"
+        for (name in zipEntries) {
+            if (name.lowercase().endsWith(suffix)) return name
+        }
+        return null
+    }
+
+    private fun resolveRelativeHref(baseDir: String, rawHref: String): String {
+        val trimmed = rawHref.trim()
+        val hashIdx = trimmed.indexOf('#')
+        val pathPart = safeUrlDecode(if (hashIdx >= 0) trimmed.substring(0, hashIdx) else trimmed)
+            .replace('\\', '/')
+        val fragment = if (hashIdx >= 0) trimmed.substring(hashIdx) else ""
+        val combined = when {
+            pathPart.startsWith("/") -> pathPart.removePrefix("/")
+            baseDir.isBlank() -> pathPart
+            else -> "$baseDir/$pathPart"
+        }
+        val normalized = normalizeZipPath(combined)
+        return normalized + fragment
+    }
+
+    private fun normalizeZipPath(path: String): String {
+        val parts = path.replace('\\', '/').split('/')
+        val resolved = ArrayList<String>(parts.size)
+        for (part in parts) {
+            when {
+                part.isEmpty() || part == "." -> continue
+                part == ".." -> if (resolved.isNotEmpty()) resolved.removeAt(resolved.lastIndex)
+                else -> resolved.add(part)
+            }
+        }
+        return resolved.joinToString("/")
+    }
+
+    private fun normalizeHrefKey(rawHref: String): String {
+        val trimmed = rawHref.trim()
+        if (trimmed.isEmpty()) return ""
+        val hashIdx = trimmed.indexOf('#')
+        val pathPart = safeUrlDecode(if (hashIdx >= 0) trimmed.substring(0, hashIdx) else trimmed)
+            .replace('\\', '/')
+        val fragment = if (hashIdx >= 0) trimmed.substring(hashIdx) else ""
+        return (normalizeZipPath(pathPart) + fragment).lowercase()
+    }
+
+    private fun safeUrlDecode(value: String): String {
+        return runCatching {
+            URLDecoder.decode(value.replace("+", "%2B"), "UTF-8")
+        }.getOrDefault(value)
+    }
+
+    private fun localName(rawName: String?): String {
+        if (rawName == null) return ""
+        val colonIdx = rawName.indexOf(':')
+        return if (colonIdx >= 0) rawName.substring(colonIdx + 1) else rawName
+    }
+
+    private fun collapseWhitespace(raw: String): String {
+        if (raw.isEmpty()) return ""
+        val sb = StringBuilder(raw.length)
+        var lastSpace = true
+        for (ch in raw) {
+            if (ch.isWhitespace() || ch == '\u00A0') {
+                if (!lastSpace) {
+                    sb.append(' ')
+                    lastSpace = true
+                }
+            } else {
+                sb.append(ch)
+                lastSpace = false
+            }
+        }
+        if (sb.isNotEmpty() && sb[sb.lastIndex] == ' ') {
+            sb.deleteCharAt(sb.lastIndex)
+        }
+        return sb.toString()
     }
 }

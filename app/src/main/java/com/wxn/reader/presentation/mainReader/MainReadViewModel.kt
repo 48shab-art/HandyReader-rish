@@ -42,6 +42,7 @@ import com.wxn.bookparser.BookParserEngine
 import com.wxn.bookparser.TextParser
 import com.wxn.bookparser.domain.file.BookCacheManager
 import com.wxn.bookparser.domain.file.BookMemoryCache
+import com.wxn.bookparser.parser.epub.EpubTocParser
 import com.wxn.bookparser.parser.txt.TxtCharsetDetector
 import com.wxn.bookread.data.model.InfoBarSlots
 import com.wxn.bookread.data.model.InfoBarSpec
@@ -1266,6 +1267,59 @@ class MainReadViewModel @Inject constructor(
 
     private var allChapters = arrayListOf<BookChapter>()
 
+    @Volatile
+    private var cachedChaptersSnapshot: List<BookChapter> = emptyList()
+
+    @Volatile
+    private var chapterByIndexCache: Map<Int, BookChapter> = emptyMap()
+
+    @Volatile
+    private var chapterPosByIndexCache: Map<Int, Int> = emptyMap()
+
+    private fun replaceAllChapters(chapters: List<BookChapter>) {
+        allChapters.clear()
+        if (chapters.isNotEmpty()) {
+            allChapters.addAll(chapters)
+        }
+        if (chapters.isEmpty()) {
+            cachedChaptersSnapshot = emptyList()
+            chapterByIndexCache = emptyMap()
+            chapterPosByIndexCache = emptyMap()
+            return
+        }
+        val snapshot = ArrayList(chapters)
+        val byIdx = HashMap<Int, BookChapter>(snapshot.size * 2)
+        val posByIdx = HashMap<Int, Int>(snapshot.size * 2)
+        for (i in 0 until snapshot.size) {
+            val ch = snapshot[i]
+            byIdx[ch.chapterIndex] = ch
+            posByIdx[ch.chapterIndex] = i
+        }
+        cachedChaptersSnapshot = snapshot
+        chapterByIndexCache = byIdx
+        chapterPosByIndexCache = posByIdx
+    }
+
+    private suspend fun maybeEnrichEpubChaptersOnIo(
+        bookId: Long,
+        bookUri: String?,
+        chapters: List<BookChapter>,
+    ): List<BookChapter>? {
+        if (bookId <= 0L || bookUri.isNullOrBlank() || chapters.isEmpty()) return null
+        val lowerUri = bookUri.substringBefore('?').substringBefore('#').lowercase()
+        val isEpub = lowerUri.endsWith(".epub") ||
+            _book.value?.fileType?.equals("epub", ignoreCase = true) == true
+        if (!isEpub) return null
+        val rawPath = runCatching {
+            com.wxn.bookparser.domain.file.CachedFileCompat
+                .fromUri(context, Uri.parse(bookUri))
+                .rawFile?.absolutePath
+        }.getOrNull() ?: return null
+        val enriched = EpubTocParser.enrichChaptersIfNeeded(rawPath, bookId, chapters) ?: return null
+        runCatching { replaceChaptersByBookIdUseCase(bookId, enriched) }
+        return enriched
+    }
+
     val _showOutChapters = MutableStateFlow<List<BookChapter>>(emptyList())
 
     val showOutChapters : StateFlow<List<BookChapter>> = _showOutChapters.asStateFlow()
@@ -1994,9 +2048,8 @@ class MainReadViewModel @Inject constructor(
             if (_displayCover.value.isNullOrEmpty() && !warmBook.coverImage.isNullOrEmpty()) {
                 _displayCover.value = warmBook.coverImage
             }
-            allChapters.clear()
-            allChapters.addAll(warmEntry.chapters)
-            _showOutChapters.value = allChapters.filter { it.chapterName.isNotEmpty() }
+            replaceAllChapters(warmEntry.chapters)
+            _showOutChapters.value = cachedChaptersSnapshot
             stopAutoReadInternal()
             pageControllerOwnerToken = pageController.resetBookWithWarmCache(
                 book = warmBook,
@@ -2108,6 +2161,20 @@ class MainReadViewModel @Inject constructor(
                     pageController.loadAdjacentChaptersInBackground()
                 }
                 pageController.loadUserOverlaysInBackground(warmBook.id)
+                if (warmBook.fileType.equals("epub", ignoreCase = true) ||
+                    bookUri?.substringBefore('?')?.substringBefore('#')?.lowercase()?.endsWith(".epub") == true
+                ) {
+                    val enriched = maybeEnrichEpubChaptersOnIo(warmBook.id, bookUri, cachedChaptersSnapshot)
+                    if (enriched != null) {
+                        withContext(Dispatchers.Main) {
+                            replaceAllChapters(enriched)
+                            _showOutChapters.value = cachedChaptersSnapshot
+                        }
+                        if (!bookUri.isNullOrBlank()) {
+                            BookMemoryCache.putChapters(warmBook.id, bookUri, cachedChaptersSnapshot)
+                        }
+                    }
+                }
                 kickOffBackgroundBookSetup(warmBook, isMdOrTxt)
             }
         } else {
@@ -2121,10 +2188,10 @@ class MainReadViewModel @Inject constructor(
             }
 
             Logger.i("MainReadViewModel:bookload:init::bookId=$bookId")
-            allChapters.clear()
+            replaceAllChapters(emptyList())
             val memoryChapters = BookMemoryCache.getChapters(bookId, bookUri)
             val chapters = memoryChapters ?: getChaptersByBookIdUserCase.invoke(bookId).firstOrNull().orEmpty()
-            allChapters.addAll(chapters)
+            replaceAllChapters(chapters)
             val isTxtBookUri = bookUri?.substringBefore('?')?.substringBefore('#')
                 ?.lowercase()?.endsWith(".txt") == true
             val needsMigrationRescan = (isTxtBookUri || bookUri.isNullOrBlank()) &&
@@ -2156,17 +2223,15 @@ class MainReadViewModel @Inject constructor(
                     emptyList()
                 }
                 if (reparsed.isNotEmpty()) {
-                    val previousChapters = allChapters.toList()
-                    allChapters.clear()
-                    allChapters.addAll(reparsed)
+                    val previousChapters = cachedChaptersSnapshot
+                    replaceAllChapters(reparsed)
                     Logger.d("MainReaderViewModel:bookload:load all chapters from book file:${System.currentTimeMillis()}")
                     var dbWriteOk = true
                     try {
                         replaceChaptersByBookIdUseCase(bookId, reparsed)
                     } catch (e: Exception) {
                         dbWriteOk = false
-                        allChapters.clear()
-                        allChapters.addAll(previousChapters)
+                        replaceAllChapters(previousChapters)
                         Logger.e("MainReadViewModel: replaceChapters DB write failed, rolled back memory", e)
                     }
 
@@ -2177,11 +2242,15 @@ class MainReadViewModel @Inject constructor(
                     }
                 }
             }
-            _showOutChapters.value = allChapters.filter {
-                !it.chapterName.isEmpty()
+            val effectiveTocUri = bookUri?.takeIf { it.isNotBlank() }
+                ?: runCatching { getBookByIdUseCase(bookId)?.filePath }.getOrNull()
+            val enrichedEpubChapters = maybeEnrichEpubChaptersOnIo(bookId, effectiveTocUri, cachedChaptersSnapshot)
+            if (enrichedEpubChapters != null) {
+                replaceAllChapters(enrichedEpubChapters)
             }
-            if (allChapters.isNotEmpty() && !bookUri.isNullOrBlank()) {
-                BookMemoryCache.putChapters(bookId, bookUri, allChapters)
+            _showOutChapters.value = cachedChaptersSnapshot
+            if (cachedChaptersSnapshot.isNotEmpty() && !bookUri.isNullOrBlank()) {
+                BookMemoryCache.putChapters(bookId, bookUri, cachedChaptersSnapshot)
             }
 
             val loadedBook = runCatching { getBookByIdUseCase(bookId) }.getOrNull()
@@ -2445,8 +2514,7 @@ class MainReadViewModel @Inject constructor(
                         // 刷新 allChapters：calcChaptersWords 已将 wordCount + chapterProgress 写入 DB
                         val updated = getChaptersByBookIdUserCase.invoke(currentBook.id).firstOrNull().orEmpty()
                         if (updated.isNotEmpty()) {
-                            allChapters.clear()
-                            allChapters.addAll(updated)
+                            replaceAllChapters(updated)
                         }
                     }
                     _showProgressBar.value = true
@@ -2732,8 +2800,7 @@ class MainReadViewModel @Inject constructor(
                 _showOutHrefDialog.value = true
             } else {
                 val curIndex = curChapterIndex.value
-                val currentChapter: BookChapter? =
-                    allChapters.firstOrNull { it.chapterIndex == curIndex }
+                val currentChapter: BookChapter? = chapterByIndexCache[curIndex]
                 if (currentChapter == null) {
                     Logger.d("MainReaderViewModel::onLinkClick:currentChapter is null")
                     return
@@ -2745,7 +2812,7 @@ class MainReadViewModel @Inject constructor(
                 }
 
                 // 检查 href 是否与某个章节的 srcName 完全匹配（章节级链接）
-                val directChapterMatch = allChapters.firstOrNull {
+                val directChapterMatch = cachedChaptersSnapshot.firstOrNull {
                     it.srcName?.equals(href, ignoreCase = true) == true
                 }
                 if (directChapterMatch != null) {
@@ -2786,7 +2853,7 @@ class MainReadViewModel @Inject constructor(
                         targetSrcName = href
                     }
 
-                    val chapters = allChapters.toList()
+                    val chapters = cachedChaptersSnapshot
                     if (chapters.isEmpty()) {
                         Logger.w("MainReaderViewModel::onLinkClick:chapters not loaded yet, skip")
                         return
@@ -3341,7 +3408,7 @@ class MainReadViewModel @Inject constructor(
             lastCachedScrollBookId = activeBookId
             lastCachedScrollChapter = chapterIndex
             lastCachedScrollPage = pageIndex
-            val snapshotChapters = allChapters.toList()
+            val snapshotChapters = cachedChaptersSnapshot
             val styleVer = ChapterProvider.styleVersion.get()
             val w = ChapterProvider.viewWidth
             val h = ChapterProvider.viewHeight
@@ -3382,9 +3449,9 @@ class MainReadViewModel @Inject constructor(
                     _uiState.value = BookReaderUiState.Error(context.getString(R.string.chapter_load_failed))
                     return@launchIO
                 }
-                allChapters.clear()
-                allChapters.addAll(reparsed)
-                _showOutChapters.value = allChapters.filter { it.chapterName.isNotEmpty() }
+                val enriched = maybeEnrichEpubChaptersOnIo(loadedBook.id, loadedBook.filePath, reparsed) ?: reparsed
+                replaceAllChapters(enriched)
+                _showOutChapters.value = cachedChaptersSnapshot
             }
             val watchdog = viewModelScope.launch {
                 delay(LOADING_TIMEOUT_MS)
@@ -3402,7 +3469,7 @@ class MainReadViewModel @Inject constructor(
                     pageController.curTextChapter?.let { loadedChapter ->
                         BookOpenMemoryCache.put(
                             book = loadedBook,
-                            chapters = allChapters,
+                            chapters = cachedChaptersSnapshot,
                             activeChapterIndex = pageController.durChapterIndex,
                             activeTextChapter = loadedChapter,
                             styleVersion = ChapterProvider.styleVersion.get(),
@@ -3424,7 +3491,7 @@ class MainReadViewModel @Inject constructor(
     fun changePageByProgress(newProgress: Double): Boolean {
         val clamped = newProgress.coerceIn(0.0, 1.0)
         if (isMarkdownOrTextBook(_book.value)) {
-            val chapters = allChapters.toList()
+            val chapters = cachedChaptersSnapshot
             val totalChapters = chapters.size.coerceAtLeast(1)
             val scaled = clamped * totalChapters
             val targetIdx = scaled.toInt().coerceIn(0, totalChapters - 1)
@@ -3464,7 +3531,7 @@ class MainReadViewModel @Inject constructor(
             return true
         }
         val curTextChapter = pageController.curTextChapter ?: return false
-        val chapters = allChapters.toList()
+        val chapters = cachedChaptersSnapshot
         val hasWordCount = if (curTextChapter.totalWordCount > 0L) {
             true
         } else {
@@ -5266,7 +5333,7 @@ class MainReadViewModel @Inject constructor(
         get() = selectedLocator?.text
 
     fun getChapterName(chapterIndex: Int): String {
-        return allChapters.firstOrNull { it.chapterIndex == chapterIndex }?.chapterName ?: ""
+        return chapterByIndexCache[chapterIndex]?.chapterName ?: ""
     }
 
     fun startSearch(query: String) {
@@ -5277,7 +5344,7 @@ class MainReadViewModel @Inject constructor(
             return
         }
         val currentBook = book.value ?: return
-        val chapters = allChapters.toList()
+        val chapters = cachedChaptersSnapshot
         if (chapters.isEmpty()) return
 
         _returnLocator.value = null
@@ -6273,8 +6340,8 @@ class MainReadViewModel @Inject constructor(
     fun onTranslatedActiveChapterChanged(newChapterIndex: Int, inChapterProgress: Float = 0f) {
         val st = _chapterTranslationState.value
         if (st.displayMode == com.wxn.reader.util.translation.TranslationDisplayMode.ORIGINAL) return
-        val chaptersSnapshot = allChapters.toList()
-        val pos = chaptersSnapshot.indexOfFirst { it.chapterIndex == newChapterIndex }
+        val chaptersSnapshot = cachedChaptersSnapshot
+        val pos = chapterPosByIndexCache[newChapterIndex] ?: -1
         if (pos >= 0 && chaptersSnapshot.isNotEmpty()) {
             val ch = chaptersSnapshot[pos]
             val startP = ch.chapterProgress.toDouble()
@@ -6513,9 +6580,9 @@ class MainReadViewModel @Inject constructor(
     }
 
     private fun getChapterNeighbors(chapterIndex: Int): Triple<Int?, Int, Int?> {
-        val chapters = allChapters.toList()
+        val chapters = cachedChaptersSnapshot
         if (chapters.isNotEmpty()) {
-            val pos = chapters.indexOfFirst { it.chapterIndex == chapterIndex }
+            val pos = chapterPosByIndexCache[chapterIndex] ?: -1
             if (pos >= 0) {
                 val prev = if (pos > 0) chapters[pos - 1].chapterIndex else null
                 val next = if (pos < chapters.lastIndex) chapters[pos + 1].chapterIndex else null
@@ -6661,7 +6728,7 @@ class MainReadViewModel @Inject constructor(
         }
         if (result.isEmpty()) {
             val book = _book.value
-            val chapter = allChapters.toList().firstOrNull { it.chapterIndex == chapterIndex }
+            val chapter = chapterByIndexCache[chapterIndex]
             if (book != null && chapter != null) {
                 try {
                     val rawItems = BookHelper.loadChapterContent(context, book, chapter, textParser)
@@ -6864,7 +6931,7 @@ class MainReadViewModel @Inject constructor(
                 _chapterTranslationState.update { it.copy(isPlayingTranslatedAudio = false) }
                 return@launch
             }
-            val chTitle = allChapters.firstOrNull { it.chapterIndex == chIdx }?.chapterName
+            val chTitle = chapterByIndexCache[chIdx]?.chapterName?.ifBlank { null }
                 ?: "Chapter ${chIdx + 1}"
             val joined = lines.joinToString("\n") { it.text }
             val textPage = TextPage(
@@ -7231,7 +7298,7 @@ class MainReadViewModel @Inject constructor(
 
     fun downloadAllOfflineChapters(mode: OfflineTtsMode) {
         val bookId = _book.value?.id ?: _currentBookId.value ?: return
-        val chapters = _showOutChapters.value.ifEmpty { allChapters.toList() }
+        val chapters = _showOutChapters.value.ifEmpty { cachedChaptersSnapshot }
         if (chapters.isEmpty()) return
         val prefs = _ttsPrefs.value
         val engine = when (mode) {
@@ -7989,9 +8056,8 @@ class MainReadViewModel @Inject constructor(
                         }
                     }
                     withContext(Dispatchers.Main) {
-                        allChapters.clear()
-                        allChapters.addAll(resolvedChapters)
-                        _showOutChapters.value = resolvedChapters.filter { it.chapterName.isNotEmpty() }
+                        replaceAllChapters(resolvedChapters)
+                        _showOutChapters.value = cachedChaptersSnapshot
                     }
                 }
 
@@ -8139,9 +8205,8 @@ class MainReadViewModel @Inject constructor(
                         BookMemoryCache.putChapters(currentBook.id, currentBook.filePath, resolvedChapters)
                     }
                     withContext(Dispatchers.Main) {
-                        allChapters.clear()
-                        allChapters.addAll(resolvedChapters)
-                        _showOutChapters.value = resolvedChapters.filter { it.chapterName.isNotEmpty() }
+                        replaceAllChapters(resolvedChapters)
+                        _showOutChapters.value = cachedChaptersSnapshot
                     }
                 }
                 offlineTtsRepository.notifyPoolChanged()
