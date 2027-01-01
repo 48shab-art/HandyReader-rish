@@ -1,17 +1,11 @@
 package com.wxn.reader.presentation.home.components
 
-import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Animatable
-import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
-import androidx.compose.animation.expandHorizontally
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
-import androidx.compose.animation.shrinkHorizontally
 import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
@@ -168,16 +162,37 @@ fun FloatingPillNavigationBar(
     val pillLeftPx = remember { Animatable(0f) }
     val pillWidthPx = remember { Animatable(0f) }
     val slideProgress = remember { Animatable(1f) }
-    var prevSelectedTab by remember { mutableIntStateOf(selectedTabRow.coerceIn(0, tabs.lastIndex)) }
+    var animTargetTab by remember { mutableIntStateOf(selectedTabRow.coerceIn(0, tabs.lastIndex)) }
     var fromTabIndex by remember { mutableIntStateOf(selectedTabRow.coerceIn(0, tabs.lastIndex)) }
     var dragOriginLeft by remember { mutableFloatStateOf(0f) }
     var dragOriginWidth by remember { mutableFloatStateOf(0f) }
     var useDragOrigin by remember { mutableStateOf(false) }
     var isDraggingPill by remember { mutableStateOf(false) }
     var dragHoveredTab by remember { mutableIntStateOf(-1) }
+    val tabExpandSnapshots = remember(tabs.size) {
+        FloatArray(tabs.size) { idx ->
+            if (!compactMode && idx == selectedTabRow.coerceIn(0, tabs.lastIndex)) 1f else 0f
+        }
+    }
+    val tabCurrentExpands = remember(tabs.size) {
+        FloatArray(tabs.size) { idx ->
+            if (!compactMode && idx == selectedTabRow.coerceIn(0, tabs.lastIndex)) 1f else 0f
+        }
+    }
+    val pillTracker = remember {
+        object {
+            var curLeft: Float = 0f
+            var curWidth: Float = 0f
+        }
+    }
 
     val isTransitionSettled by remember {
-        derivedStateOf { !isDraggingPill && !useDragOrigin && slideProgress.value >= 0.999f }
+        derivedStateOf {
+            !isDraggingPill &&
+                !useDragOrigin &&
+                animTargetTab == fromTabIndex &&
+                slideProgress.value >= 0.999f
+        }
     }
 
     val pillColor = if (isLightTheme) {
@@ -189,23 +204,45 @@ fun FloatingPillNavigationBar(
 
     LaunchedEffect(selectedTabRow) {
         val safeTarget = selectedTabRow.coerceIn(0, tabs.lastIndex)
-        if (!isDraggingPill && safeTarget != prevSelectedTab) {
-            if (!useDragOrigin) {
-                fromTabIndex = prevSelectedTab.coerceIn(0, tabs.lastIndex)
+        if (!isDraggingPill && safeTarget != animTargetTab) {
+            for (i in tabs.indices) {
+                tabExpandSnapshots[i] = tabCurrentExpands[i]
             }
-            prevSelectedTab = safeTarget
+            if (useDragOrigin) {
+                // Drag end already captured dragOriginLeft / dragOriginWidth
+                fromTabIndex = animTargetTab.coerceIn(0, tabs.lastIndex)
+            } else if (slideProgress.isRunning || slideProgress.value < 0.999f || animTargetTab != fromTabIndex) {
+                // Mid-flight tap interruption: glide smoothly from the pill's current rendered rect
+                if (pillTracker.curWidth > 1f) {
+                    dragOriginLeft = pillTracker.curLeft
+                    dragOriginWidth = pillTracker.curWidth
+                    useDragOrigin = true
+                }
+                fromTabIndex = animTargetTab.coerceIn(0, tabs.lastIndex)
+            } else {
+                fromTabIndex = animTargetTab.coerceIn(0, tabs.lastIndex)
+            }
+
             if (cachedTabWidths[fromTabIndex] > 1f || useDragOrigin) {
                 slideProgress.snapTo(0f)
+                animTargetTab = safeTarget
                 slideProgress.animateTo(
                     targetValue = 1f,
-                    animationSpec = tween(durationMillis = 200, easing = FastOutSlowInEasing),
+                    animationSpec = spring(
+                        dampingRatio = 0.82f,
+                        stiffness = 420f,
+                    ),
                 )
             } else {
+                animTargetTab = safeTarget
                 slideProgress.snapTo(1f)
             }
             useDragOrigin = false
             fromTabIndex = safeTarget
-        } else if (!isDraggingPill && safeTarget == prevSelectedTab && !useDragOrigin) {
+            for (i in tabs.indices) {
+                tabExpandSnapshots[i] = if (!compactMode && i == safeTarget) 1f else 0f
+            }
+        } else if (!isDraggingPill && safeTarget == animTargetTab && !useDragOrigin) {
             fromTabIndex = safeTarget
         }
     }
@@ -322,7 +359,10 @@ fun FloatingPillNavigationBar(
                                 }
                                 detectHorizontalDragGestures(
                                     onDragStart = { startOffset ->
-                                        scope.launch { slideProgress.stop() }
+                                        scope.launch {
+                                            slideProgress.stop()
+                                            slideProgress.snapTo(0f)
+                                        }
                                         useDragOrigin = false
                                         isDraggingPill = true
                                         fingerX = startOffset.x
@@ -341,6 +381,9 @@ fun FloatingPillNavigationBar(
                                         } else {
                                             resolveNearestTab(fingerX)
                                         }
+                                        for (i in tabs.indices) {
+                                            tabExpandSnapshots[i] = tabCurrentExpands[i]
+                                        }
                                         dragOriginLeft = pillLeftPx.value
                                         dragOriginWidth = pillWidthPx.value
                                         useDragOrigin = true
@@ -351,17 +394,27 @@ fun FloatingPillNavigationBar(
                                         } else {
                                             scope.launch {
                                                 slideProgress.snapTo(0f)
+                                                animTargetTab = target
                                                 slideProgress.animateTo(
                                                     targetValue = 1f,
-                                                    animationSpec = spring(dampingRatio = 0.78f, stiffness = 460f),
+                                                    animationSpec = spring(
+                                                        dampingRatio = 0.82f,
+                                                        stiffness = 420f,
+                                                    ),
                                                 )
                                                 useDragOrigin = false
                                                 fromTabIndex = target
+                                                for (i in tabs.indices) {
+                                                    tabExpandSnapshots[i] = if (!compactMode && i == target) 1f else 0f
+                                                }
                                             }
                                         }
                                     },
                                     onDragCancel = {
                                         val fallback = latestSelectedTab.coerceIn(0, tabs.lastIndex)
+                                        for (i in tabs.indices) {
+                                            tabExpandSnapshots[i] = tabCurrentExpands[i]
+                                        }
                                         dragOriginLeft = pillLeftPx.value
                                         dragOriginWidth = pillWidthPx.value
                                         useDragOrigin = true
@@ -369,12 +422,19 @@ fun FloatingPillNavigationBar(
                                         dragHoveredTab = -1
                                         scope.launch {
                                             slideProgress.snapTo(0f)
+                                            animTargetTab = fallback
                                             slideProgress.animateTo(
                                                 targetValue = 1f,
-                                                animationSpec = spring(dampingRatio = 0.78f, stiffness = 460f),
+                                                animationSpec = spring(
+                                                    dampingRatio = 0.82f,
+                                                    stiffness = 420f,
+                                                ),
                                             )
                                             useDragOrigin = false
                                             fromTabIndex = fallback
+                                            for (i in tabs.indices) {
+                                                tabExpandSnapshots[i] = if (!compactMode && i == fallback) 1f else 0f
+                                            }
                                         }
                                     },
                                 )
@@ -382,12 +442,26 @@ fun FloatingPillNavigationBar(
                     ) {
                         Layout(
                             content = {
+                                val safeAnimTarget = animTargetTab.coerceIn(0, tabs.lastIndex)
+                                val isAnimating = !isDraggingPill && (useDragOrigin || safeAnimTarget != fromTabIndex || slideProgress.value < 0.999f)
+                                val clampedP = slideProgress.value.coerceIn(0f, 1f)
                                 tabs.forEach { tab ->
                                     val isHighlighted = if (isDraggingPill && dragHoveredTab >= 0) {
                                         dragHoveredTab == tab.index
                                     } else {
                                         selectedTabRow == tab.index
                                     }
+                                    val expandFraction = when {
+                                        compactMode -> 0f
+                                        isDraggingPill -> if (selectedTabRow == tab.index) 1f else 0f
+                                        isAnimating -> {
+                                            val startExpand = tabExpandSnapshots[tab.index]
+                                            val endExpand = if (tab.index == safeAnimTarget) 1f else 0f
+                                            lerp(startExpand, endExpand, clampedP).coerceIn(0f, 1f)
+                                        }
+                                        else -> if (safeAnimTarget == tab.index) 1f else 0f
+                                    }
+                                    tabCurrentExpands[tab.index] = expandFraction
                                     val itemModifier = if (tab.index == 1) {
                                         Modifier.onGloballyPositioned { coords ->
                                             if (!coords.isAttached) return@onGloballyPositioned
@@ -405,6 +479,7 @@ fun FloatingPillNavigationBar(
                                         tab = tab,
                                         isSelected = selectedTabRow == tab.index,
                                         isHighlighted = isHighlighted,
+                                        expandFraction = expandFraction,
                                         isLightTheme = isLightTheme,
                                         compactMode = compactMode,
                                         extraAccessibilityLabel = if (tab.index == 1) libraryOptionsCd else null,
@@ -442,18 +517,23 @@ fun FloatingPillNavigationBar(
                             val totalHeight = maxTabHeight.coerceIn(constraints.minHeight, constraints.maxHeight)
 
                             val safeFrom = fromTabIndex.coerceIn(0, tabCount - 1)
-                            val safeTo = selectedTabRow.coerceIn(0, tabCount - 1)
-                            val p = slideProgress.value.coerceIn(0f, 1f)
-                            val curLeft = when {
-                                isDraggingPill -> pillLeftPx.value
-                                useDragOrigin -> lerp(dragOriginLeft, measuredLefts[safeTo], p)
-                                else -> lerp(measuredLefts[safeFrom], measuredLefts[safeTo], p)
-                            }
+                            val safeTo = animTargetTab.coerceIn(0, tabCount - 1)
+                            val rawP = slideProgress.value
+                            val clampedP = rawP.coerceIn(0f, 1f)
                             val curWidth = when {
                                 isDraggingPill -> pillWidthPx.value
-                                useDragOrigin -> lerp(dragOriginWidth, measuredWidths[safeTo], p)
-                                else -> lerp(measuredWidths[safeFrom], measuredWidths[safeTo], p)
+                                useDragOrigin -> lerp(dragOriginWidth, measuredWidths[safeTo], clampedP)
+                                else -> lerp(measuredWidths[safeFrom], measuredWidths[safeTo], clampedP)
+                            }.coerceIn(0f, totalWidth.toFloat())
+                            val rawLeft = when {
+                                isDraggingPill -> pillLeftPx.value
+                                useDragOrigin -> lerp(dragOriginLeft, measuredLefts[safeTo], rawP)
+                                else -> lerp(measuredLefts[safeFrom], measuredLefts[safeTo], rawP)
                             }
+                            val curLeft = rawLeft.coerceIn(0f, (totalWidth.toFloat() - curWidth).coerceAtLeast(0f))
+                            pillTracker.curLeft = curLeft
+                            pillTracker.curWidth = curWidth
+
                             val pillPlaceable = measurables[tabCount].measure(
                                 Constraints.fixed(
                                     width = curWidth.roundToInt().coerceAtLeast(0),
@@ -528,6 +608,7 @@ private fun FloatingPillTabItem(
     tab: FloatingNavTab,
     isSelected: Boolean,
     isHighlighted: Boolean,
+    expandFraction: Float,
     isLightTheme: Boolean,
     compactMode: Boolean = false,
     extraAccessibilityLabel: String?,
@@ -607,6 +688,13 @@ private fun FloatingPillTabItem(
         Modifier
     }
 
+    val safeExpand = if (compactMode) 0f else expandFraction.coerceIn(0f, 1f)
+    val horizontalPad = if (compactMode) {
+        lerp(15f, 18f, if (isSelected) 1f else 0f).dp
+    } else {
+        lerp(13f, 16f, safeExpand).dp
+    }
+
     Surface(
         shape = CircleShape,
         color = Color.Transparent,
@@ -632,15 +720,7 @@ private fun FloatingPillTabItem(
             },
     ) {
         Row(
-            modifier = Modifier
-                .padding(
-                    horizontal = when {
-                        compactMode && isSelected -> 18.dp
-                        compactMode -> 15.dp
-                        isSelected -> 16.dp
-                        else -> 13.dp
-                    },
-                ),
+            modifier = Modifier.padding(horizontal = horizontalPad),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.Center,
         ) {
@@ -655,31 +735,36 @@ private fun FloatingPillTabItem(
                         scaleY = iconScale
                     },
             )
-            AnimatedVisibility(
-                visible = isSelected && !compactMode,
-                enter = fadeIn(tween(120)) + expandHorizontally(
-                    animationSpec = tween(120, easing = FastOutSlowInEasing),
-                    expandFrom = Alignment.Start,
-                    clip = false,
-                ),
-                exit = fadeOut(tween(100)) + shrinkHorizontally(
-                    animationSpec = tween(120, easing = FastOutSlowInEasing),
-                    shrinkTowards = Alignment.Start,
-                    clip = false,
-                ),
-            ) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Spacer(modifier = Modifier.width(8.dp))
-                    Text(
-                        text = tab.label,
-                        style = MaterialTheme.typography.labelLarge.copy(
-                            fontSize = 14.sp,
-                            fontWeight = FontWeight.SemiBold,
-                        ),
-                        maxLines = 1,
-                        softWrap = false,
-                        overflow = TextOverflow.Ellipsis,
-                    )
+            if (!compactMode) {
+                Layout(
+                    modifier = Modifier.graphicsLayer { clip = true },
+                    content = {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text(
+                                text = tab.label,
+                                style = MaterialTheme.typography.labelLarge.copy(
+                                    fontSize = 14.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                ),
+                                maxLines = 1,
+                                softWrap = false,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                    },
+                ) { measurables, constraints ->
+                    val labelPlaceable = measurables[0].measure(constraints.copy(minWidth = 0))
+                    val visibleWidth = (labelPlaceable.width * safeExpand)
+                        .roundToInt()
+                        .coerceIn(0, labelPlaceable.width)
+                    layout(visibleWidth, labelPlaceable.height) {
+                        if (visibleWidth > 0) {
+                            labelPlaceable.placeWithLayer(0, 0) {
+                                alpha = safeExpand
+                            }
+                        }
+                    }
                 }
             }
         }

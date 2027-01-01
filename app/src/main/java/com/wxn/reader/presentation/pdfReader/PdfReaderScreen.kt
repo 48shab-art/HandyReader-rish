@@ -23,6 +23,7 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkVertically
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitEachGesture
@@ -123,6 +124,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.graphics.ColorMatrix
 import androidx.compose.ui.graphics.TransformOrigin
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
@@ -149,7 +151,6 @@ import androidx.core.view.WindowInsetsControllerCompat
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.navigation.NavHostController
-import coil3.compose.AsyncImage
 import com.wxn.base.bean.TtsHighlightStyle
 import com.wxn.base.bean.TtsPlaybackStatus
 import com.wxn.bookparser.parser.pdf.PdfTextCleaner
@@ -194,6 +195,7 @@ fun PdfReaderScreen(
 
     val book by viewModel.book.collectAsStateWithLifecycle()
     val pdfPages by viewModel.pdfPages.collectAsStateWithLifecycle()
+    val previewPages by viewModel.previewPages.collectAsStateWithLifecycle()
     val isLoading by viewModel.isLoading.collectAsStateWithLifecycle()
     val errorMessage by viewModel.errorMessage.collectAsStateWithLifecycle()
     val pageCount by viewModel.pageCount.collectAsStateWithLifecycle()
@@ -209,7 +211,7 @@ fun PdfReaderScreen(
     val isReadingTextMode by viewModel.isReadingTextMode.collectAsStateWithLifecycle()
     val readingFontSizeSp by viewModel.readingTextFontSizeSp.collectAsStateWithLifecycle()
     val readingLineHeightMult by viewModel.readingTextLineHeightMult.collectAsStateWithLifecycle()
-    val readingHeadingScale by viewModel.readingHeadingScale.collectAsStateWithLifecycle()
+    val readingHeadingScale by viewModel.readingTextHeadingScale.collectAsStateWithLifecycle()
     val isTtsPlayerMinimized by viewModel.isTtsPlayerMinimized.collectAsStateWithLifecycle()
     val autoMinimizeFixedPages by viewModel.autoMinimizeFixedPages.collectAsStateWithLifecycle()
     val isBookmarked by viewModel.isBookmarked.collectAsStateWithLifecycle()
@@ -265,10 +267,12 @@ fun PdfReaderScreen(
     var isDrawerOpen by remember { mutableStateOf(false) }
     var showReaderSettingsCard by remember { mutableStateOf(false) }
     var showStyleCard by remember { mutableStateOf(false) }
-    var hasRenderedInitialPage by remember(book?.id) { mutableStateOf(pdfPages.any { it != null }) }
+    var hasRenderedInitialPage by remember(book?.id) {
+        mutableStateOf(pdfPages.any { it != null } || previewPages.any { it != null })
+    }
 
-    LaunchedEffect(pdfPages) {
-        if (!hasRenderedInitialPage && pdfPages.any { it != null }) {
+    LaunchedEffect(pdfPages, previewPages) {
+        if (!hasRenderedInitialPage && (pdfPages.any { it != null } || previewPages.any { it != null })) {
             hasRenderedInitialPage = true
             if (BuildConfig.DEBUG) {
                 android.util.Log.d(
@@ -731,6 +735,9 @@ fun PdfReaderScreen(
                                 val viewportWidthPx = constraints.maxWidth.toFloat().coerceAtLeast(1f)
                                 val viewportHeightPx = constraints.maxHeight.toFloat().coerceAtLeast(1f)
                                 val viewportWidthDp = maxWidth
+                                val verticalAvailableHeightDp = (
+                                    maxHeight - topSafeInset - 8.dp - bottomSafeInset - 16.dp
+                                ).coerceAtLeast(320.dp)
 
                                 if (scrollMode == PdfScrollMode.VERTICAL) {
                                     LaunchedEffect(verticalListState) {
@@ -822,18 +829,42 @@ fun PdfReaderScreen(
                                             LaunchedEffect(page) {
                                                 viewModel.loadPage(page)
                                             }
-                                            PdfOriginalPageCard(
-                                                pageIndex = page,
-                                                bitmap = pdfPages.getOrElse(page) { null },
-                                                isFailed = page in failedPages,
-                                                colorFilter = pdfImageColorFilter,
-                                                scale = scale,
-                                                offsetX = offsetX,
-                                                offsetY = if (page == currentPage) liftOffsetPx else 0f,
-                                                fillMaxHeight = false,
-                                                viewportWidthDp = viewportWidthDp,
-                                                onRetry = { viewModel.loadPage(page) },
-                                            )
+                                            if (pageCount == 1) {
+                                                Box(
+                                                    modifier = Modifier
+                                                        .fillMaxWidth()
+                                                        .heightIn(min = verticalAvailableHeightDp),
+                                                    contentAlignment = Alignment.Center,
+                                                ) {
+                                                    PdfOriginalPageCard(
+                                                        pageIndex = page,
+                                                        bitmap = pdfPages.getOrElse(page) { null },
+                                                        previewBitmap = previewPages.getOrElse(page) { null },
+                                                        isFailed = page in failedPages,
+                                                        colorFilter = pdfImageColorFilter,
+                                                        scale = scale,
+                                                        offsetX = offsetX,
+                                                        offsetY = if (page == currentPage) liftOffsetPx else 0f,
+                                                        fillMaxHeight = false,
+                                                        viewportWidthDp = viewportWidthDp,
+                                                        onRetry = { viewModel.loadPage(page) },
+                                                    )
+                                                }
+                                            } else {
+                                                PdfOriginalPageCard(
+                                                    pageIndex = page,
+                                                    bitmap = pdfPages.getOrElse(page) { null },
+                                                    previewBitmap = previewPages.getOrElse(page) { null },
+                                                    isFailed = page in failedPages,
+                                                    colorFilter = pdfImageColorFilter,
+                                                    scale = scale,
+                                                    offsetX = offsetX,
+                                                    offsetY = if (page == currentPage) liftOffsetPx else 0f,
+                                                    fillMaxHeight = false,
+                                                    viewportWidthDp = viewportWidthDp,
+                                                    onRetry = { viewModel.loadPage(page) },
+                                                )
+                                            }
                                         }
                                     }
                                 } else {
@@ -907,6 +938,7 @@ fun PdfReaderScreen(
                                         PdfOriginalPageCard(
                                             pageIndex = page,
                                             bitmap = pdfPages.getOrElse(page) { null },
+                                            previewBitmap = previewPages.getOrElse(page) { null },
                                             isFailed = page in failedPages,
                                             colorFilter = pdfImageColorFilter,
                                             scale = scale,
@@ -2108,6 +2140,7 @@ private fun ttsSessionActiveOrPlaying(status: TtsPlaybackStatus): Boolean {
 private fun PdfOriginalPageCard(
     pageIndex: Int,
     bitmap: android.graphics.Bitmap?,
+    previewBitmap: android.graphics.Bitmap? = null,
     isFailed: Boolean,
     colorFilter: ColorFilter?,
     scale: Float,
@@ -2117,14 +2150,30 @@ private fun PdfOriginalPageCard(
     viewportWidthDp: Dp,
     onRetry: () -> Unit,
 ) {
-    val naturalAspect = remember(bitmap) {
-        if (bitmap != null && bitmap.width > 0 && bitmap.height > 0) {
-            (bitmap.width.toFloat() / bitmap.height.toFloat()).coerceIn(0.35f, 3.0f)
-        } else {
-            1f / 1.414f
-        }
+    val activeBitmap = bitmap ?: previewBitmap
+    var lockedAspect by remember(pageIndex) { mutableStateOf<Float?>(null) }
+    if (lockedAspect == null && activeBitmap != null && activeBitmap.width > 0 && activeBitmap.height > 0) {
+        lockedAspect = (activeBitmap.width.toFloat() / activeBitmap.height.toFloat()).coerceIn(0.35f, 3.0f)
     }
+    val naturalAspect = lockedAspect ?: (1f / 1.414f)
     val verticalBaseHeightDp = (viewportWidthDp / naturalAspect).coerceAtLeast(320.dp)
+    val resolvedContentScale = if (fillMaxHeight) ContentScale.Fit else ContentScale.FillWidth
+    val pageLayerModifier = Modifier
+        .then(
+            if (fillMaxHeight) {
+                Modifier.fillMaxSize()
+            } else {
+                Modifier
+                    .width(viewportWidthDp)
+                    .height(verticalBaseHeightDp)
+            }
+        )
+        .graphicsLayer(
+            scaleX = scale,
+            scaleY = scale,
+            translationX = offsetX,
+            translationY = offsetY,
+        )
 
     Box(
         modifier = Modifier
@@ -2143,28 +2192,31 @@ private fun PdfOriginalPageCard(
         contentAlignment = Alignment.Center,
     ) {
         when {
-            bitmap != null -> AsyncImage(
-                model = bitmap,
-                contentDescription = "PDF page ${pageIndex + 1}",
-                colorFilter = colorFilter,
-                modifier = Modifier
-                    .then(
-                        if (fillMaxHeight) {
-                            Modifier.fillMaxSize()
-                        } else {
-                            Modifier
-                                .width(viewportWidthDp)
-                                .height(verticalBaseHeightDp)
-                        }
+            activeBitmap != null -> Box(
+                modifier = pageLayerModifier,
+                contentAlignment = Alignment.Center,
+            ) {
+                if (previewBitmap != null) {
+                    val previewImageBitmap = remember(previewBitmap) { previewBitmap.asImageBitmap() }
+                    Image(
+                        bitmap = previewImageBitmap,
+                        contentDescription = if (bitmap == null) "PDF page ${pageIndex + 1}" else null,
+                        colorFilter = colorFilter,
+                        modifier = Modifier.fillMaxSize(),
+                        contentScale = resolvedContentScale,
                     )
-                    .graphicsLayer(
-                        scaleX = scale,
-                        scaleY = scale,
-                        translationX = offsetX,
-                        translationY = offsetY,
-                    ),
-                contentScale = if (fillMaxHeight) ContentScale.Fit else ContentScale.FillWidth,
-            )
+                }
+                if (bitmap != null) {
+                    val sharpImageBitmap = remember(bitmap) { bitmap.asImageBitmap() }
+                    Image(
+                        bitmap = sharpImageBitmap,
+                        contentDescription = "PDF page ${pageIndex + 1}",
+                        colorFilter = colorFilter,
+                        modifier = Modifier.fillMaxSize(),
+                        contentScale = resolvedContentScale,
+                    )
+                }
+            }
 
             isFailed -> Column(
                 modifier = Modifier.padding(16.dp),

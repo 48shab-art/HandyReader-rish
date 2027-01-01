@@ -1,6 +1,7 @@
 package com.wxn.reader.presentation.home
 
 import android.content.ActivityNotFoundException
+import android.content.ClipData
 import android.content.Intent
 import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -14,6 +15,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -27,10 +29,10 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.layout.navigationBars
+import androidx.compose.foundation.layout.navigationBarsIgnoringVisibility
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.statusBars
+import androidx.compose.foundation.layout.statusBarsIgnoringVisibility
 import androidx.compose.foundation.layout.union
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
@@ -82,6 +84,7 @@ import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -99,6 +102,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.core.content.FileProvider
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.wxn.base.bean.MiniBarThumbnailShape
@@ -106,6 +110,7 @@ import com.wxn.base.bean.PlayerButtonStyle
 import com.wxn.base.bean.TTSEngineType
 import com.wxn.base.bean.TtsHighlightStyle
 import com.wxn.base.util.ToastUtil
+import com.wxn.reader.BuildConfig
 import com.wxn.reader.R
 import com.wxn.reader.navigation.LocalNavController
 import com.wxn.reader.navigation.Screens
@@ -123,6 +128,9 @@ import com.wxn.reader.ui.theme.LocalIsDarkTheme
 import com.wxn.reader.util.LanguageInfo
 import com.wxn.reader.util.LanguageUtil
 import com.wxn.reader.util.tts.TtsVoiceCatalog
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 private data class PastelBadgeColors(val container: Color, val content: Color)
 
@@ -141,6 +149,7 @@ private fun minePastel(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun HomeMinePanel(
     innerPadding: PaddingValues,
@@ -153,11 +162,12 @@ fun HomeMinePanel(
 ) {
     val navController = LocalNavController.current
     val context = LocalContext.current
+    val coroutineScope = rememberCoroutineScope()
     val density = LocalDensity.current
     val layoutDirection = LocalLayoutDirection.current
     val isAmoled = LocalAmoledBlack.current
-    val navBarBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
-    val statusBarTop = WindowInsets.statusBars.union(WindowInsets.displayCutout)
+    val navBarBottom = WindowInsets.navigationBarsIgnoringVisibility.asPaddingValues().calculateBottomPadding()
+    val statusBarTop = WindowInsets.statusBarsIgnoringVisibility.union(WindowInsets.displayCutout)
         .asPaddingValues().calculateTopPadding()
     val headerTop = innerPadding.calculateTopPadding().coerceAtLeast(statusBarTop + 64.dp)
     val bottomContentPadding = (innerPadding.calculateBottomPadding() + 48.dp)
@@ -178,11 +188,17 @@ fun HomeMinePanel(
         derivedStateOf { ((collapseProgress - 0.08f) / 0.52f).coerceIn(0f, 1f) }
     }
 
-    val appPrefs by settingsViewModel.appPreferences.collectAsStateWithLifecycle()
+    val homeAppPrefs by viewModel.appPreferences.collectAsStateWithLifecycle()
+    val homeThemePrefs by viewModel.themePreferences.collectAsStateWithLifecycle()
+    val homeTtsPrefs by viewModel.ttsPreferences.collectAsStateWithLifecycle()
+    val rawAppPrefs by settingsViewModel.appPreferences.collectAsStateWithLifecycle()
     val opdsPrefs by settingsViewModel.opdsDownloadPrefs.collectAsStateWithLifecycle()
     val deleteState by settingsViewModel.deleteDirectoryState.collectAsStateWithLifecycle()
-    val themePrefs by themeViewModel.themePreferences.collectAsStateWithLifecycle()
-    val ttsPrefs by audioViewModel.ttsPreferences.collectAsStateWithLifecycle()
+    val rawThemePrefs by themeViewModel.themePreferences.collectAsStateWithLifecycle()
+    val rawTtsPrefs by audioViewModel.ttsPreferences.collectAsStateWithLifecycle()
+    val appPrefs = rawAppPrefs ?: homeAppPrefs
+    val themePrefs = rawThemePrefs ?: homeThemePrefs
+    val ttsPrefs = rawTtsPrefs ?: homeTtsPrefs
     val downloadedAudio by audioViewModel.downloadedAudioBooks.collectAsStateWithLifecycle()
 
     var showBgPickerDialog by remember { mutableStateOf(false) }
@@ -908,12 +924,49 @@ fun HomeMinePanel(
                                     MineStackItem(index = 7, count = 9, containerColor = stackColor) {
                                         MineCardRow(
                                             title = "Share Speed & Color Log",
-                                            subtitle = "Copy perf timings, book opens & live color palette",
+                                            subtitle = "Export multi-session .txt log (perf, book opens & color palette)",
                                             icon = Icons.Outlined.QueryStats,
                                             badge = badgeIndigo,
                                             isAmoled = isAmoled,
                                             onClick = {
-                                                com.wxn.reader.data.source.local.PerfColorTelemetry.copyAndShareReport(context)
+                                                coroutineScope.launch {
+                                                    val exportedUri = runCatching {
+                                                        val file = withContext(Dispatchers.IO) {
+                                                            com.wxn.reader.data.source.local.PerfColorTelemetry.exportSpeedLogFile(context)
+                                                        }
+                                                        FileProvider.getUriForFile(
+                                                            context,
+                                                            "${context.packageName}.fileprovider",
+                                                            file,
+                                                        )
+                                                    }.getOrNull()
+
+                                                    if (exportedUri != null) {
+                                                        runCatching {
+                                                            val sendIntent = Intent(Intent.ACTION_SEND).apply {
+                                                                type = "text/plain"
+                                                                putExtra(Intent.EXTRA_STREAM, exportedUri)
+                                                                putExtra(
+                                                                    Intent.EXTRA_SUBJECT,
+                                                                    "HandyReader Speed & Color Log (${BuildConfig.PASS_LABEL})",
+                                                                )
+                                                                clipData = ClipData.newRawUri("HandyReader Speed Log", exportedUri)
+                                                                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                                                            }
+                                                            val chooser = Intent.createChooser(
+                                                                sendIntent,
+                                                                "Share Speed & Color Log (.txt)",
+                                                            ).apply {
+                                                                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                                            }
+                                                            context.startActivity(chooser)
+                                                        }.onFailure {
+                                                            com.wxn.reader.data.source.local.PerfColorTelemetry.copyAndShareReport(context)
+                                                        }
+                                                    } else {
+                                                        com.wxn.reader.data.source.local.PerfColorTelemetry.copyAndShareReport(context)
+                                                    }
+                                                }
                                             },
                                         )
                                     }

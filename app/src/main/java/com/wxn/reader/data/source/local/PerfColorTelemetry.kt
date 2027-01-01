@@ -2,11 +2,13 @@ package com.wxn.reader.data.source.local
 
 import android.app.Activity
 import android.app.ActivityManager
+import android.app.Application
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.os.Build
+import android.os.Bundle
 import android.os.Debug
 import android.os.Handler
 import android.os.Looper
@@ -17,15 +19,48 @@ import android.widget.Toast
 import androidx.compose.material3.ColorScheme
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.toArgb
+import com.wxn.reader.BookApplication
 import com.wxn.reader.BuildConfig
+import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import java.util.UUID
+import java.util.concurrent.atomic.AtomicBoolean
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 
 object PerfColorTelemetry {
     private val lock = Any()
+    private val ioPersistLock = Any()
     private const val MAX_EVENTS = 600
     private val events = ArrayDeque<String>(MAX_EVENTS)
+
+    private const val HISTORY_DIR_NAME = "telemetry"
+    private const val HISTORY_FILE_NAME = "speed_log_history.txt"
+    private const val SHARE_CACHE_DIR = "shared_cards"
+    private const val MAX_HISTORY_SESSIONS = 5
+    private const val MAX_HISTORY_BYTES = 120 * 1024
+    private const val SESSION_START_PREFIX = "<<<SESSION "
+    private const val SESSION_END_MARKER = "<<<END_SESSION>>>"
+
+    private val persistScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private var debouncedFlushJob: Job? = null
+    private val lifecycleHookRegistered = AtomicBoolean(false)
+
+    @Volatile
+    private var appContext: Context? = null
+
+    @Volatile
+    private var currentSessionId: String = UUID.randomUUID().toString().take(8)
+
+    @Volatile
+    private var currentSessionStartedAt: String =
+        SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.US).format(Date())
 
     private const val DEFAULT_DEADLINE_NS = 16_666_667L
     private const val DOUBLE_JANK_MS = 33.4
@@ -477,6 +512,7 @@ object PerfColorTelemetry {
                 addEventLocked("APP_COLD_START: ${ms}ms")
             }
         }
+        scheduleDebouncedFlush(600L)
     }
 
     fun recordTabTap(fromTab: Int, toTab: Int) {
@@ -500,6 +536,7 @@ object PerfColorTelemetry {
     fun recordTabSettled(tabIndex: Int, frameMs: Long) {
         if (!BuildConfig.ENABLE_UI_LAB || tabIndex < 0) return
         val now = SystemClock.elapsedRealtime()
+        var recorded = false
         synchronized(lock) {
             if (tabIndex == lastSettledTab && pendingTabTo != tabIndex) return
             val from = if (pendingTabTo == tabIndex && pendingTabFrom >= 0) pendingTabFrom else lastSettledTab
@@ -517,7 +554,9 @@ object PerfColorTelemetry {
             pendingTabFrom = -1
             pendingTabTo = -1
             pendingTabTapMs = 0L
+            recorded = true
         }
+        if (recorded) scheduleDebouncedFlush()
     }
 
     fun beginBookOpen(bookId: Long, title: String, fileType: String, source: String) {
@@ -669,6 +708,7 @@ object PerfColorTelemetry {
             totalMs
         }
         UiLabPreferences.recordBookOpenMs(totalVisibleMs)
+        scheduleDebouncedFlush(1000L)
         return totalVisibleMs
     }
 
@@ -716,6 +756,7 @@ object PerfColorTelemetry {
                 activeOpenFinished = true
             }
         }
+        scheduleDebouncedFlush(400L)
     }
 
     fun updatePaletteSnapshot(
@@ -750,7 +791,10 @@ object PerfColorTelemetry {
     }
 
     fun attachFrameMetrics(activity: Activity?): () -> Unit {
-        if (activity == null || !BuildConfig.ENABLE_UI_LAB) return {}
+        if (activity == null) return {}
+        captureContext(activity)
+        registerLifecycleFlushIfNeeded(activity.application)
+        if (!BuildConfig.ENABLE_UI_LAB) return {}
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.N) return {}
         val window = activity.window ?: return {}
         val listener = Window.OnFrameMetricsAvailableListener { _, metrics, _ ->
@@ -867,6 +911,7 @@ object PerfColorTelemetry {
                 addEventLocked("AUDIO: $clean")
             }
         }
+        scheduleDebouncedFlush()
     }
 
     fun recordGeminiCall(
@@ -895,6 +940,7 @@ object PerfColorTelemetry {
             twoVoiceCounts[safeState] = (twoVoiceCounts[safeState] ?: 0) + 1
             addEventLocked("GEMINI: $shortModel key#$keySlot http=$httpCode 2v=$safeState")
         }
+        scheduleDebouncedFlush()
     }
 
     fun recordDownloadNotifEvent(event: String, failed: Boolean = false) {
@@ -909,6 +955,7 @@ object PerfColorTelemetry {
             lastDownloadNotifEvent = clean
             addEventLocked(if (failed) "DL_NOTIF_FAIL: $clean" else "DL_NOTIF: $clean")
         }
+        scheduleDebouncedFlush()
     }
 
     fun recordAnimationDiagnostic(
@@ -941,10 +988,20 @@ object PerfColorTelemetry {
             if (animationEntries.size >= MAX_ANIM_ENTRIES) animationEntries.removeFirst()
             animationEntries.addLast(entry)
         }
+        scheduleDebouncedFlush()
     }
 
     fun resetSession(context: Context) {
+        captureContext(context)
+        val prevId = currentSessionId
+        val prevStarted = currentSessionStartedAt
+        val prevReport = buildReport(context)
+        persistScope.launch {
+            flushHistoryWithReportSync(context.applicationContext, prevId, prevStarted, prevReport)
+        }
         synchronized(lock) {
+            currentSessionId = UUID.randomUUID().toString().take(8)
+            currentSessionStartedAt = SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.US).format(Date())
             events.clear()
             animationEntries.clear()
             firstDrawFrames = 0L
@@ -989,6 +1046,7 @@ object PerfColorTelemetry {
     }
 
     fun buildReport(context: Context): String {
+        captureContext(context)
         val am = context.getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager
         val memInfo = ActivityManager.MemoryInfo()
         am?.getMemoryInfo(memInfo)
@@ -1029,6 +1087,7 @@ object PerfColorTelemetry {
 
             buildString {
                 appendLine("=== HANDYREADER STAGE-1.5 SPEED & COLOR LOG ===")
+                appendLine("Session: id=$currentSessionId | started=$currentSessionStartedAt")
                 appendLine("Build: $buildKind | Tag=${BuildConfig.PASS_LABEL} | Ver=${BuildConfig.VERSION_NAME} | Pkg=${BuildConfig.APPLICATION_ID}")
                 appendLine("Device: ${Build.MANUFACTURER} ${Build.MODEL} | Android ${Build.VERSION.RELEASE} (SDK ${Build.VERSION.SDK_INT}) | RAM=${availMb}MB/${totalMb}MB free")
                 appendLine("UI Lab: unlocked=${lab.unlocked}, style=${lab.playerStyle.name}, height=${lab.playerHeight.name}, scroll=${lab.scrollPhysics.name}, coverSeed=${lab.coverSeedMode.name}, hud=${lab.debugTimingHud}, inAccent=${lab.forceIndianEnglishAccent}")
@@ -1193,6 +1252,59 @@ object PerfColorTelemetry {
         }
     }
 
+    /**
+     * Builds a timestamped .txt report inside FileProvider's exposed cache/shared_cards/ directory,
+     * with Current Session at the top followed by rolling Previous Sessions History.
+     * Safe to invoke from Dispatchers.IO.
+     */
+    fun exportSpeedLogFile(context: Context): File {
+        val appCtx = context.applicationContext
+        captureContext(appCtx)
+        val curId = currentSessionId
+        val curStarted = currentSessionStartedAt
+        val currentReport = buildReport(appCtx).trimEnd()
+
+        val previousBlocks: List<HistorySessionBlock> = synchronized(ioPersistLock) {
+            flushHistoryWithReportSync(appCtx, curId, curStarted, currentReport)
+            readHistoryBlocksLocked(appCtx)
+                .filter { it.sessionId != curId }
+                .asReversed()
+        }
+
+        val shareDir = File(appCtx.cacheDir, SHARE_CACHE_DIR).apply { mkdirs() }
+        val cutoffMs = System.currentTimeMillis() - 24L * 60L * 60L * 1000L
+        shareDir.listFiles { file ->
+            file.isFile &&
+                file.name.startsWith("HandyReader_SpeedLog_") &&
+                file.name.endsWith(".txt") &&
+                file.lastModified() < cutoffMs
+        }?.forEach { stale -> runCatching { stale.delete() } }
+
+        val timestamp = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date())
+        val outFile = File(shareDir, "HandyReader_SpeedLog_${timestamp}.txt")
+        val fullText = buildString {
+            appendLine("========================================================================")
+            appendLine("CURRENT SESSION (id=$curId | started=$curStarted)")
+            appendLine("========================================================================")
+            appendLine(currentReport)
+            appendLine()
+            appendLine("========================================================================")
+            appendLine("PREVIOUS SESSIONS HISTORY (${previousBlocks.size} prior session(s), capped at last $MAX_HISTORY_SESSIONS)")
+            appendLine("========================================================================")
+            if (previousBlocks.isEmpty()) {
+                appendLine("(No previous sessions recorded yet)")
+            } else {
+                previousBlocks.forEachIndexed { idx, block ->
+                    appendLine()
+                    appendLine("--- PREVIOUS SESSION #${idx + 1} (id=${block.sessionId} | started=${block.startedAt}) ---")
+                    appendLine(block.body.trimEnd())
+                }
+            }
+        }
+        outFile.writeText(fullText, Charsets.UTF_8)
+        return outFile
+    }
+
     fun copyAndShareReport(context: Context) {
         val report = buildReport(context)
         val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
@@ -1209,5 +1321,186 @@ object PerfColorTelemetry {
             }
             context.startActivity(chooser)
         }
+    }
+
+    private data class HistorySessionBlock(
+        val sessionId: String,
+        val startedAt: String,
+        val body: String,
+    )
+
+    private fun captureContext(context: Context?) {
+        if (appContext == null && context != null) {
+            appContext = context.applicationContext
+        }
+    }
+
+    private fun resolveContext(): Context? {
+        appContext?.let { return it }
+        val fallback = runCatching { BookApplication.app.applicationContext }.getOrNull()
+        if (fallback != null) {
+            appContext = fallback
+        }
+        return fallback
+    }
+
+    private fun registerLifecycleFlushIfNeeded(application: Application?) {
+        if (application == null || !lifecycleHookRegistered.compareAndSet(false, true)) return
+        application.registerActivityLifecycleCallbacks(object : Application.ActivityLifecycleCallbacks {
+            override fun onActivityCreated(activity: Activity, savedInstanceState: Bundle?) = Unit
+            override fun onActivityStarted(activity: Activity) = Unit
+            override fun onActivityResumed(activity: Activity) = Unit
+            override fun onActivityPaused(activity: Activity) {
+                captureContext(activity)
+                scheduleDebouncedFlush(300L)
+            }
+            override fun onActivityStopped(activity: Activity) {
+                captureContext(activity)
+                flushHistoryNowAsync()
+            }
+            override fun onActivitySaveInstanceState(activity: Activity, outState: Bundle) = Unit
+            override fun onActivityDestroyed(activity: Activity) = Unit
+        })
+    }
+
+    private fun scheduleDebouncedFlush(delayMs: Long = 1500L) {
+        val ctx = resolveContext() ?: return
+        debouncedFlushJob?.cancel()
+        debouncedFlushJob = persistScope.launch {
+            delay(delayMs)
+            flushHistoryToDiskSync(ctx)
+        }
+    }
+
+    private fun flushHistoryNowAsync() {
+        val ctx = resolveContext() ?: return
+        debouncedFlushJob?.cancel()
+        persistScope.launch {
+            flushHistoryToDiskSync(ctx)
+        }
+    }
+
+    private fun flushHistoryToDiskSync(context: Context) {
+        val curId = currentSessionId
+        val curStarted = currentSessionStartedAt
+        val report = runCatching { buildReport(context) }.getOrNull() ?: return
+        synchronized(ioPersistLock) {
+            flushHistoryWithReportSync(context, curId, curStarted, report)
+        }
+    }
+
+    private fun historyFile(context: Context): File {
+        val dir = File(context.filesDir, HISTORY_DIR_NAME).apply { mkdirs() }
+        return File(dir, HISTORY_FILE_NAME)
+    }
+
+    private fun flushHistoryWithReportSync(
+        context: Context,
+        sessionId: String,
+        startedAt: String,
+        reportText: String,
+    ) {
+        runCatching {
+            val blocks = readHistoryBlocksLocked(context)
+                .filter { it.sessionId != sessionId }
+                .toMutableList()
+            blocks.add(
+                HistorySessionBlock(
+                    sessionId = sessionId,
+                    startedAt = startedAt,
+                    body = reportText.trimEnd(),
+                )
+            )
+            while (blocks.size > MAX_HISTORY_SESSIONS) {
+                blocks.removeAt(0)
+            }
+
+            fun serializeBlocks(list: List<HistorySessionBlock>): String = buildString {
+                list.forEachIndexed { idx, block ->
+                    if (idx > 0) appendLine()
+                    appendLine("${SESSION_START_PREFIX}id=${block.sessionId} started=${block.startedAt}>>>")
+                    appendLine(block.body.trimEnd())
+                    appendLine(SESSION_END_MARKER)
+                }
+            }
+
+            var serialized = serializeBlocks(blocks)
+            while (blocks.size > 1 && serialized.toByteArray(Charsets.UTF_8).size > MAX_HISTORY_BYTES) {
+                blocks.removeAt(0)
+                serialized = serializeBlocks(blocks)
+            }
+            if (serialized.toByteArray(Charsets.UTF_8).size > MAX_HISTORY_BYTES && blocks.isNotEmpty()) {
+                val single = blocks.last()
+                val header = "${SESSION_START_PREFIX}id=${single.sessionId} started=${single.startedAt}>>>\n"
+                val footer = "\n$SESSION_END_MARKER\n"
+                val maxBodyBytes = (MAX_HISTORY_BYTES - header.length - footer.length).coerceAtLeast(2048)
+                val bodyBytes = single.body.toByteArray(Charsets.UTF_8)
+                val trimmedBody = if (bodyBytes.size > maxBodyBytes) {
+                    String(bodyBytes, 0, maxBodyBytes, Charsets.UTF_8)
+                } else {
+                    single.body
+                }
+                serialized = header + trimmedBody.trimEnd() + footer
+            }
+
+            val target = historyFile(context)
+            val tmp = File(target.parentFile, "$HISTORY_FILE_NAME.tmp")
+            tmp.writeText(serialized, Charsets.UTF_8)
+            if (!tmp.renameTo(target)) {
+                target.writeText(serialized, Charsets.UTF_8)
+                runCatching { tmp.delete() }
+            }
+        }
+    }
+
+    private fun readHistoryBlocksLocked(context: Context): List<HistorySessionBlock> {
+        val file = historyFile(context)
+        if (!file.exists() || !file.isFile) return emptyList()
+        val lines = runCatching { file.readLines(Charsets.UTF_8) }.getOrNull().orEmpty()
+        if (lines.isEmpty()) return emptyList()
+        val result = mutableListOf<HistorySessionBlock>()
+        var activeId: String? = null
+        var activeStarted = "unknown"
+        val bodyBuilder = StringBuilder()
+
+        for (line in lines) {
+            when {
+                line.startsWith(SESSION_START_PREFIX) && line.endsWith(">>>") -> {
+                    activeId = null
+                    bodyBuilder.clear()
+                    val meta = line.removePrefix(SESSION_START_PREFIX).removeSuffix(">>>").trim()
+                    val idStart = meta.indexOf("id=")
+                    val startedIdx = meta.indexOf("started=")
+                    if (idStart >= 0) {
+                        val idValEnd = if (startedIdx > idStart) startedIdx else meta.length
+                        activeId = meta.substring(idStart + 3, idValEnd).trim().takeIf { it.isNotEmpty() }
+                    }
+                    activeStarted = if (startedIdx >= 0) {
+                        meta.substring(startedIdx + 8).trim().ifBlank { "unknown" }
+                    } else {
+                        "unknown"
+                    }
+                }
+                line == SESSION_END_MARKER -> {
+                    val id = activeId
+                    if (!id.isNullOrBlank()) {
+                        result.add(
+                            HistorySessionBlock(
+                                sessionId = id,
+                                startedAt = activeStarted,
+                                body = bodyBuilder.toString().trimEnd(),
+                            )
+                        )
+                    }
+                    activeId = null
+                    bodyBuilder.clear()
+                }
+                activeId != null -> {
+                    if (bodyBuilder.isNotEmpty()) bodyBuilder.append('\n')
+                    bodyBuilder.append(line)
+                }
+            }
+        }
+        return result
     }
 }

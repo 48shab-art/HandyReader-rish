@@ -219,6 +219,11 @@ class PdfReaderViewModel @Inject constructor(
     private val _pdfPages = MutableStateFlow<List<Bitmap?>>(emptyList())
     val pdfPages = _pdfPages.asStateFlow()
 
+    private val _previewPages = MutableStateFlow<List<Bitmap?>>(emptyList())
+    val previewPages = _previewPages.asStateFlow()
+
+    private val sharpRenderedPages = mutableSetOf<Int>()
+
     private val _isLoading = MutableStateFlow(true)
     val isLoading = _isLoading.asStateFlow()
 
@@ -605,6 +610,7 @@ class PdfReaderViewModel @Inject constructor(
             val total = pdfBitmapConverter.getPageCount(uri)
             _pageCount.value = total
             _pdfPages.value = List(total) { null }
+            sharpRenderedPages.clear()
 
             val savedProgress = getReadingProgressUseCase(_pdfId.value)
             val savedPage = (savedProgress.toIntOrNull() ?: 0).coerceIn(0, (total - 1).coerceAtLeast(0))
@@ -613,14 +619,16 @@ class PdfReaderViewModel @Inject constructor(
             hasResolvedInitialPage = true
 
             val cachedBitmap = PdfInitialPageCache.get(_pdfId.value, savedPage)
-            val initialSlots = MutableList<Bitmap?>(total) { null }
+            val previewSlots = MutableList<Bitmap?>(total) { null }
+            val sharpSlots = MutableList<Bitmap?>(total) { null }
             if (cachedBitmap != null) {
-                initialSlots[savedPage] = cachedBitmap
+                previewSlots[savedPage] = cachedBitmap
                 wasInitialPageWarmHit = true
             } else {
                 wasInitialPageWarmHit = false
             }
-            _pdfPages.value = initialSlots
+            _previewPages.value = previewSlots
+            _pdfPages.value = sharpSlots
 
             val activeBook = _book.value
             com.wxn.reader.data.source.local.PerfColorTelemetry.markBookLoaded(
@@ -2420,7 +2428,7 @@ class PdfReaderViewModel @Inject constructor(
         if (index < 0 || index >= _pageCount.value) return
         val uri = contentUri ?: return
         val currentPages = _pdfPages.value
-        if (index < currentPages.size && currentPages[index] != null) return
+        if (index in sharpRenderedPages && index < currentPages.size && currentPages[index] != null) return
         if (pageRenderJobs[index]?.isActive == true) return
         _failedPages.value = _failedPages.value - index
 
@@ -2428,24 +2436,27 @@ class PdfReaderViewModel @Inject constructor(
             try {
                 val metrics = context.resources.displayMetrics
                 val bid = _book.value?.id ?: _pdfId.value
-                // 1. Fast lower-res preview pass so pages appear almost instantaneously
-                val preview = pdfBitmapConverter.pdfToBitmap(
-                    uri,
-                    index,
-                    metrics.widthPixels,
-                    metrics.heightPixels,
-                    qualityScale = 0.85f,
-                )
-                val previewUpdated = _pdfPages.value.toMutableList()
-                if (index < previewUpdated.size && previewUpdated[index] == null) {
-                    previewUpdated[index] = preview
-                    _pdfPages.value = previewUpdated
-                }
-                if (index == _initialPage.value && bid > 0L) {
-                    PdfInitialPageCache.put(bid, index, preview)
+                // 1. Fast lower-res preview pass if no preview exists yet (keep preview layer intact until sharp arrives)
+                val existingPreview = _previewPages.value.getOrNull(index)
+                if (existingPreview == null) {
+                    val preview = pdfBitmapConverter.pdfToBitmap(
+                        uri,
+                        index,
+                        metrics.widthPixels,
+                        metrics.heightPixels,
+                        qualityScale = 0.85f,
+                    )
+                    val previewUpdated = _previewPages.value.toMutableList()
+                    if (index < previewUpdated.size && previewUpdated[index] == null) {
+                        previewUpdated[index] = preview
+                        _previewPages.value = previewUpdated
+                    }
+                    if (index == _initialPage.value && bid > 0L) {
+                        PdfInitialPageCache.put(bid, index, preview)
+                    }
                 }
 
-                // 2. Sharpen to full 2x display resolution if page is still in the active cache window
+                // 2. Sharpen to full 2x display resolution while keeping the preview visible underneath
                 val sharp = pdfBitmapConverter.pdfToBitmap(
                     uri,
                     index,
@@ -2456,6 +2467,7 @@ class PdfReaderViewModel @Inject constructor(
                 val sharpUpdated = _pdfPages.value.toMutableList()
                 if (index < sharpUpdated.size) {
                     sharpUpdated[index] = sharp
+                    sharpRenderedPages.add(index)
                     _pdfPages.value = sharpUpdated
                 }
                 if (index == _initialPage.value && bid > 0L) {
@@ -2500,8 +2512,24 @@ class PdfReaderViewModel @Inject constructor(
             val updated = currentList.toMutableList()
             for (i in indicesToEvict) {
                 updated[i] = null
+                sharpRenderedPages.remove(i)
             }
             _pdfPages.value = updated
+        }
+
+        val currentPreviewList = _previewPages.value
+        val previewEvict = mutableListOf<Int>()
+        for (i in currentPreviewList.indices) {
+            if ((i < windowStart || i > windowEnd) && currentPreviewList[i] != null) {
+                previewEvict.add(i)
+            }
+        }
+        if (previewEvict.isNotEmpty()) {
+            val updatedPreviews = currentPreviewList.toMutableList()
+            for (i in previewEvict) {
+                updatedPreviews[i] = null
+            }
+            _previewPages.value = updatedPreviews
         }
 
         for (i in windowStart..windowEnd) {
@@ -2525,12 +2553,12 @@ class PdfReaderViewModel @Inject constructor(
                     else -> 0f
                 }
                 val newProgression = if (rawProgression <= 0f && book.progress > 0f && currentPage > 0) {
-                    book.progress
+                    book.progress.takeIf { it.isFinite() }?.coerceIn(0f, 100f) ?: 0f
                 } else {
                     rawProgression
                 }
 
-                val newReadingStatus = if (newProgression >= 98f) {
+                val newReadingStatus = if (newProgression >= 99.5f) {
                     ReadingStatus.FINISHED
                 } else {
                     ReadingStatus.IN_PROGRESS
@@ -2601,7 +2629,7 @@ class PdfReaderViewModel @Inject constructor(
     private fun updateBook(updatedBook: Book) {
         viewModelScope.launch {
             var updatedBook2 = updatedBook
-            if (updatedBook.progress.isFinite() && updatedBook.progress >= 98f) {
+            if (updatedBook.progress.isFinite() && updatedBook.progress >= 99.5f) {
                 updatedBook2 = updatedBook.copy(readingStatus = ReadingStatus.FINISHED.value)
             }
             updateBookUseCase(updatedBook2)
@@ -2618,6 +2646,8 @@ class PdfReaderViewModel @Inject constructor(
             pdfBitmapConverter.close()
         }
         _pdfPages.value = emptyList()
+        _previewPages.value = emptyList()
+        sharpRenderedPages.clear()
         _failedPages.value = emptySet()
     }
 

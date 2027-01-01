@@ -167,11 +167,16 @@ private fun HeroContent(
     isAudioPlayingForBook: Boolean,
 ) {
     val formatLabel = resolveBookFormatLabel(book)
-    val isFinished = book.readingStatus == ReadingStatus.FINISHED.ordinal
     val isAudiobook = stringToFileType(book.fileType) == FileType.AUDIOBOOK
     val readingTimeText = formatCompactReadingTime(book.readingTime)
-    val normalizedFraction = (book.progress.takeIf { it.isFinite() } ?: 0f).div(100f).coerceIn(0f, 1f)
-    val progressPercent = (normalizedFraction * 100f).toInt().coerceIn(0, 100)
+    val normalizedProgress = (book.progress.takeIf { it.isFinite() } ?: 0f).coerceIn(0f, 100f)
+    val isFinished = book.readingStatus == ReadingStatus.FINISHED.value && normalizedProgress >= 99.5f
+    val normalizedFraction = (normalizedProgress / 100f).coerceIn(0f, 1f)
+    val progressPercent = if (isFinished) {
+        100
+    } else {
+        normalizedProgress.toInt().coerceIn(0, 99)
+    }
 
     val metadataText = buildString {
         append(formatLabel)
@@ -296,7 +301,8 @@ private fun HeroContent(
 
 @Composable
 private fun HeroProgressSection(book: Book) {
-    val isFinished = book.readingStatus == ReadingStatus.FINISHED.ordinal
+    val normalizedProgress = (book.progress.takeIf { it.isFinite() } ?: 0f).coerceIn(0f, 100f)
+    val isFinished = book.readingStatus == ReadingStatus.FINISHED.value && normalizedProgress >= 99.5f
     if (isFinished) {
         Surface(
             shape = CircleShape,
@@ -313,7 +319,7 @@ private fun HeroProgressSection(book: Book) {
         return
     }
 
-    val fraction = (book.progress.takeIf { it.isFinite() } ?: 0f).div(100f).coerceIn(0f, 1f)
+    val fraction = (normalizedProgress / 100f).coerceIn(0f, 1f)
     Box(
         modifier = Modifier
             .fillMaxWidth()
@@ -341,7 +347,8 @@ private fun HeroActionRow(
     onOpenBook: (Book) -> Unit,
     onListenBook: (Book) -> Unit,
 ) {
-    val isFinished = book.readingStatus == ReadingStatus.FINISHED.ordinal
+    val normalizedProgress = (book.progress.takeIf { it.isFinite() } ?: 0f).coerceIn(0f, 100f)
+    val isFinished = book.readingStatus == ReadingStatus.FINISHED.value && normalizedProgress >= 99.5f
     val isAudiobook = stringToFileType(book.fileType) == FileType.AUDIOBOOK
 
     val buttonText = when {

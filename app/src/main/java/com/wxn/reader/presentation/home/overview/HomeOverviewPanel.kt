@@ -4,6 +4,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -16,9 +17,9 @@ import androidx.compose.foundation.layout.displayCutout
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.navigationBars
+import androidx.compose.foundation.layout.navigationBarsIgnoringVisibility
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.statusBars
+import androidx.compose.foundation.layout.statusBarsIgnoringVisibility
 import androidx.compose.foundation.layout.union
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
@@ -57,6 +58,7 @@ import com.wxn.reader.ui.theme.LocalAmoledBlack
 /****
  * 首页Tab页面
  */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun HomeOverviewPanel(
     contentPadding: PaddingValues,
@@ -81,8 +83,8 @@ fun HomeOverviewPanel(
     val layoutDirection = LocalLayoutDirection.current
     val density = LocalDensity.current
     val isAmoled = LocalAmoledBlack.current
-    val navBarBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
-    val statusBarInsets = WindowInsets.statusBars
+    val navBarBottom = WindowInsets.navigationBarsIgnoringVisibility.asPaddingValues().calculateBottomPadding()
+    val statusBarInsets = WindowInsets.statusBarsIgnoringVisibility
     val displayCutoutInsets = WindowInsets.displayCutout
     val topInsets = remember(statusBarInsets, displayCutoutInsets) {
         statusBarInsets.union(displayCutoutInsets)

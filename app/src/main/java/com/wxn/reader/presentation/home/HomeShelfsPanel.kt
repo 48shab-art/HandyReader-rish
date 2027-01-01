@@ -10,6 +10,7 @@ import androidx.compose.animation.slideInVertically
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.asPaddingValues
@@ -20,10 +21,10 @@ import androidx.compose.foundation.layout.displayCutout
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.navigationBars
+import androidx.compose.foundation.layout.navigationBarsIgnoringVisibility
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.statusBars
+import androidx.compose.foundation.layout.statusBarsIgnoringVisibility
 import androidx.compose.foundation.layout.union
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.grid.LazyGridState
@@ -72,6 +73,7 @@ import com.wxn.reader.presentation.sharedComponents.dialogs.AddShelfDialog
 import kotlin.math.roundToInt
 
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun HomeShelfsPanel(
     innerPadding: PaddingValues,
@@ -98,8 +100,8 @@ fun HomeShelfsPanel(
     if (appPreferences != null) {
         val layoutDirection = LocalLayoutDirection.current
         val density = LocalDensity.current
-        val navBarBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
-        val statusBarTop = WindowInsets.statusBars.union(WindowInsets.displayCutout)
+        val navBarBottom = WindowInsets.navigationBarsIgnoringVisibility.asPaddingValues().calculateBottomPadding()
+        val statusBarTop = WindowInsets.statusBarsIgnoringVisibility.union(WindowInsets.displayCutout)
             .asPaddingValues().calculateTopPadding()
         val headerTop = innerPadding.calculateTopPadding().coerceAtLeast(statusBarTop + 64.dp)
         val bottomInsetPadding = innerPadding.calculateBottomPadding()

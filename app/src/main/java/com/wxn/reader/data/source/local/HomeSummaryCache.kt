@@ -30,7 +30,7 @@ data class CachedBookMeta(
         filePath = filePath,
         fileType = fileType,
         coverImage = coverImage,
-        progress = progress,
+        progress = sanitizePercent(progress),
         scrollIndex = scrollIndex,
         scrollOffset = scrollOffset,
         lastOpened = lastOpened,
@@ -38,6 +38,9 @@ data class CachedBookMeta(
     )
 
     companion object {
+        private fun sanitizePercent(raw: Float): Float =
+            if (raw.isFinite()) raw.coerceIn(0f, 100f) else 0f
+
         fun fromBook(book: Book): CachedBookMeta = CachedBookMeta(
             id = book.id,
             title = book.title,
@@ -45,7 +48,7 @@ data class CachedBookMeta(
             filePath = book.filePath,
             fileType = book.fileType,
             coverImage = book.coverImage,
-            progress = book.progress,
+            progress = sanitizePercent(book.progress),
             lastOpened = book.lastOpened,
             scrollIndex = book.scrollIndex,
             scrollOffset = book.scrollOffset,
@@ -74,6 +77,9 @@ object HomeSummaryCache {
 
     private val _liveSnapshot = MutableStateFlow<HomeSummarySnapshot?>(null)
     val liveSnapshot: StateFlow<HomeSummarySnapshot?> = _liveSnapshot.asStateFlow()
+
+    private fun sanitizePercent(raw: Float): Float =
+        if (raw.isFinite()) raw.coerceIn(0f, 100f) else 0f
 
     fun read(context: Context): HomeSummarySnapshot {
         _liveSnapshot.value?.let { return it }
@@ -110,18 +116,21 @@ object HomeSummaryCache {
             prevHero?.id == openedBook.id -> prevHero
             else -> current.recent.firstOrNull { it.id == openedBook.id }
         }
-        val safeProgress = if (knownSameBook != null && knownSameBook.progress > openedBook.progress) {
-            knownSameBook.progress
-        } else {
-            openedBook.progress
-        }
-        val safeScrollIndex = if (knownSameBook != null && openedBook.progress <= 0f && knownSameBook.progress > 0f) {
-            maxOf(openedBook.scrollIndex, knownSameBook.scrollIndex)
+        val incomingProgress = sanitizePercent(openedBook.progress)
+        val knownProgress = knownSameBook?.let { sanitizePercent(it.progress) } ?: 0f
+        val shouldFallbackToKnown = knownSameBook != null &&
+            incomingProgress <= 0f &&
+            knownProgress > 0f &&
+            openedBook.scrollIndex <= 0 &&
+            openedBook.scrollOffset <= 0
+        val safeProgress = if (shouldFallbackToKnown) knownProgress else incomingProgress
+        val safeScrollIndex = if (shouldFallbackToKnown) {
+            maxOf(openedBook.scrollIndex, knownSameBook!!.scrollIndex)
         } else {
             openedBook.scrollIndex
         }
-        val safeScrollOffset = if (knownSameBook != null && openedBook.progress <= 0f && knownSameBook.progress > 0f) {
-            if (safeScrollIndex == knownSameBook.scrollIndex) knownSameBook.scrollOffset else openedBook.scrollOffset
+        val safeScrollOffset = if (shouldFallbackToKnown) {
+            if (safeScrollIndex == knownSameBook!!.scrollIndex) knownSameBook.scrollOffset else openedBook.scrollOffset
         } else {
             openedBook.scrollOffset
         }

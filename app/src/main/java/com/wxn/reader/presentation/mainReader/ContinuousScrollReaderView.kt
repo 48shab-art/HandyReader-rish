@@ -475,12 +475,19 @@ fun ContinuousScrollReaderView(viewModel: MainReadViewModel) {
             )
         }
 
+        var lastStablePages by remember(book?.id) { mutableStateOf(mergedPages) }
         if (mergedPages.isNotEmpty()) {
+            lastStablePages = mergedPages
+        }
+        val hasPaintedPages = mergedPages.isNotEmpty() || lastStablePages.isNotEmpty()
+
+        if (hasPaintedPages) {
             // Initialize LazyListState directly at the resolved reading page once mergedPages arrives,
             // eliminating the wasted page-0 layout pass and redundant scrollToItem on warm opens.
+            val seedPages = if (mergedPages.isNotEmpty()) mergedPages else lastStablePages
             val initialScrollTarget = remember {
                 ScrollInitialPositionPolicy.resolve(
-                    mergedPages,
+                    seedPages,
                     pageProvider.pageController.durChapterIndex,
                     pageProvider.pageController.durPageIndex,
                 )
@@ -1008,12 +1015,21 @@ fun ContinuousScrollContent(
                         pageProvider.pageController.durPageIndex = newPageIndex
                     }
 
-                    val newProgression = if (pageProvider.pageController.curTextChapter != null
-                        && pageProvider.pageController.curTextChapter?.position == newChapterIndex
+                    val targetScrollChapter = pageProvider.pageController.getCachedChapter(newChapterIndex)
+                        ?: pageProvider.pageController.curTextChapter?.takeIf { it.position == newChapterIndex }
+                    val newProgression = if (targetScrollChapter != null &&
+                        targetScrollChapter.totalWordCount > 0L &&
+                        targetScrollChapter.wordCount <= targetScrollChapter.totalWordCount
                     ) {
-                        pageProvider.pageController.progression
+                        val pageObj = targetScrollChapter.pages.getOrNull(newPageIndex)
+                        if (pageObj != null) {
+                            ((targetScrollChapter.chapterStartWordCount + pageObj.endWordCount).toDouble() /
+                                targetScrollChapter.totalWordCount.toDouble()).coerceIn(0.0, 1.0)
+                        } else {
+                            targetScrollChapter.chapterProgress.toDouble().takeIf { it in 0.0..1.0 } ?: -1.0
+                        }
                     } else {
-                        viewModel.readProgression.value
+                        -1.0
                     }
                     viewModel.updateProgressionFromScroll(
                         newProgression, newChapterIndex, newPageIndex,
@@ -1048,6 +1064,7 @@ fun ContinuousScrollContent(
                 pageProvider.pageController.durChapterIndex = currentVisibleChapter
                 pageProvider.pageController.durPageIndex = currentVisiblePage
                 pageProvider.pageController.saveRead()
+                viewModel.persistScrollProgressOnExit(currentVisibleChapter, currentVisiblePage)
             }
         }
     }

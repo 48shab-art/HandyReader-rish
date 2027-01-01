@@ -581,8 +581,8 @@ class MainReadViewModel @Inject constructor(
         if (book == null) return false
         val ft = FileType.stringToFileType(book.fileType)
         if (ft == FileType.MD || ft == FileType.TXT) return true
-        val ext = book.filePath.substringAfterLast('.', "").substringBefore('?').lowercase()
-        return ext == "md" || ext == "txt"
+        val ext = book.filePath.substringAfterLast('.', "").substringBefore('?').substringBefore('#').lowercase()
+        return ext == "md" || ext == "markdown" || ext == "txt"
     }
 
     private fun computeMdTxtProgression(chapterIndex: Int, pageIndex: Int, pageSize: Int): Double {
@@ -604,16 +604,44 @@ class MainReadViewModel @Inject constructor(
         }
     }
 
+    private fun isChapterProgressionValid(
+        chapter: TextChapter?,
+        chapterIndex: Int,
+    ): Boolean {
+        if (chapter == null) return false
+        if (chapter.totalWordCount <= 0L || chapter.wordCount > chapter.totalWordCount) return false
+        if (chapter.chapterProgress !in 0f..1.0f) return false
+        if (chapterIndex > 0 && chapter.chapterProgress <= 0f) return false
+        return true
+    }
+
     private fun sanitizeProgression(
         raw: Double,
         chapterIndex: Int,
         pageIndex: Int,
         pageSize: Int,
     ): Double {
-        if (!raw.isFinite() || raw < 0.0 || raw > 1.05) {
-            return computeMdTxtProgression(chapterIndex, pageIndex, pageSize)
+        val totalChapters = allChapters.size.coerceAtLeast(1)
+        val safeChapter = chapterIndex.coerceIn(0, totalChapters - 1)
+        val invalidNonLastFinished = totalChapters > 1 && safeChapter < totalChapters - 1 && raw >= 0.995
+        val invalidZeroMidBook = safeChapter > 0 && raw <= 0.0
+        if (!raw.isFinite() || raw < 0.0 || raw > 1.0001 || invalidNonLastFinished || invalidZeroMidBook) {
+            return computeMdTxtProgression(safeChapter, pageIndex, pageSize)
         }
         return raw.coerceIn(0.0, 1.0)
+    }
+
+    private fun resolveChapterProgression(
+        chapter: TextChapter?,
+        rawProgression: Double,
+        chapterIndex: Int,
+        pageIndex: Int,
+        pageSize: Int,
+    ): Double {
+        if (!isChapterProgressionValid(chapter, chapterIndex)) {
+            return computeMdTxtProgression(chapterIndex, pageIndex, pageSize)
+        }
+        return sanitizeProgression(rawProgression, chapterIndex, pageIndex, pageSize)
     }
 
     data class BatchChapterDownloadState(
@@ -1522,6 +1550,11 @@ class MainReadViewModel @Inject constructor(
     private var loadingShowTimestamp: Long = 0L
     private var pendingLoadingTargetIndex: Int = -1
 
+    private var scrollLoadingShowJob: Job? = null
+    private var scrollLoadingTimeoutJob: Job? = null
+    private var scrollLoadingMinDisplayJob: Job? = null
+    private var scrollLoadingShowTimestamp: Long = 0L
+
     private var _returnLocator = MutableStateFlow<Locator?>(null)
     val returnLocator: StateFlow<Locator?> = _returnLocator.asStateFlow()
 
@@ -1695,7 +1728,7 @@ class MainReadViewModel @Inject constructor(
             // when ChapterProvider & BookOpenMemoryCache already share the active global style.
             val skipInitialWarmRelayout = isInitialSync &&
                 !isPerBookMode &&
-                ChapterProvider.styleVersion.get() > 0
+                (ChapterProvider.styleVersion.get() > 0 || pageController.curTextChapter != null)
 
             val isLayoutChange =
                 oldPref.fontSize != newPref.fontSize ||
@@ -1736,7 +1769,13 @@ class MainReadViewModel @Inject constructor(
 
             if (!skipInitialWarmRelayout) {
                 when {
-                    isLayoutChange -> pageController.updatePageViews(newPref)
+                    isLayoutChange -> {
+                        if (ChapterProvider.viewWidth > 0 && ChapterProvider.viewHeight > 0) {
+                            pageController.updatePageViews(newPref)
+                        } else {
+                            ChapterProvider.upStyle(context, newPref)
+                        }
+                    }
                     isBgOnlyChange -> pageController.updateBg()
                     isInvertPageTurnChange -> pageController.updatePageControl()
                     else -> Logger.d("applyReaderPreferences: non-layout/non-bg field changed, skip pageController refresh")
@@ -1983,14 +2022,19 @@ class MainReadViewModel @Inject constructor(
                 )
             }
             val isMdOrTxt = isMarkdownOrTextBook(warmBook)
-            _readProgression.value = if (isMdOrTxt && warmBook.progress <= 0f) {
-                computeMdTxtProgression(
+            val warmProgressValid = warmBook.progress.isFinite() &&
+                warmBook.progress in 0.01f..100f &&
+                (pageController.durChapterIndex >= (allChapters.size - 1).coerceAtLeast(0) || warmBook.progress < 99.5f)
+            _readProgression.value = if (warmProgressValid) {
+                (warmBook.progress / 100.0).coerceIn(0.0, 1.0)
+            } else {
+                resolveChapterProgression(
+                    chapter = warmActiveChapter,
+                    rawProgression = pageController.progression,
                     chapterIndex = pageController.durChapterIndex,
                     pageIndex = pageController.durPageIndex,
-                    pageSize = pageController.curTextChapter?.pageSize ?: 1,
+                    pageSize = warmActiveChapter.pageSize,
                 )
-            } else {
-                (warmBook.progress / 100.0).coerceIn(0.0, 1.0)
             }
             _enableTts.value = !pageController.currentPage()?.text.isNullOrEmpty()
             _showProgressBar.value = isMdOrTxt || warmBook.wordCount > 0L
@@ -2000,8 +2044,8 @@ class MainReadViewModel @Inject constructor(
 
             val needsLayoutRefresh = warmEntry.styleVersion != ChapterProvider.styleVersion.get() ||
                 (ChapterProvider.viewWidth > 0 && ChapterProvider.viewHeight > 0 &&
-                    (warmEntry.layoutWidth != ChapterProvider.viewWidth ||
-                        warmEntry.layoutHeight != ChapterProvider.viewHeight))
+                    (kotlin.math.abs(warmEntry.layoutWidth - ChapterProvider.viewWidth) > 2 ||
+                        kotlin.math.abs(warmEntry.layoutHeight - ChapterProvider.viewHeight) > 2))
 
             viewModelScope.launchIO {
                 val freshBook = runCatching { getBookByIdUseCase(warmBook.id) }.getOrNull()
@@ -2021,7 +2065,8 @@ class MainReadViewModel @Inject constructor(
                     if (freshBook != _book.value) {
                         _book.value = freshBook
                     }
-                    if (freshBook.scrollIndex != warmEntry.activeChapterIndex || needsLayoutRefresh) {
+                    val chapterChanged = freshBook.scrollIndex.coerceIn(0, (allChapters.size - 1).coerceAtLeast(0)) != warmEntry.activeChapterIndex
+                    if (chapterChanged) {
                         triggeredLayoutRefresh = true
                         pageControllerOwnerToken = pageController.resetBookActiveChapterFirst(freshBook, allChapters.size) { ok ->
                             if (ok) {
@@ -2041,6 +2086,20 @@ class MainReadViewModel @Inject constructor(
                                     pageController.loadAdjacentChaptersInBackground()
                                 }
                             }
+                        }
+                    } else if (needsLayoutRefresh && ChapterProvider.viewWidth > 0 && ChapterProvider.viewHeight > 0) {
+                        triggeredLayoutRefresh = true
+                        pageController.updatePageViews(_readerPreferences.value, resetPageOffset = false)
+                        pageController.curTextChapter?.let { loaded ->
+                            BookOpenMemoryCache.put(
+                                book = freshBook,
+                                chapters = allChapters,
+                                activeChapterIndex = pageController.durChapterIndex,
+                                activeTextChapter = loaded,
+                                styleVersion = ChapterProvider.styleVersion.get(),
+                                layoutWidth = ChapterProvider.viewWidth,
+                                layoutHeight = ChapterProvider.viewHeight,
+                            )
                         }
                     }
                 }
@@ -2236,14 +2295,21 @@ class MainReadViewModel @Inject constructor(
                         chaptersCount = allChapters.size,
                     )
                     val isMdOrTxt = isMarkdownOrTextBook(targetBook)
-                    _readProgression.value = if (isMdOrTxt && targetBook.progress <= 0f) {
-                        computeMdTxtProgression(
+                    val totalChapters = allChapters.size.coerceAtLeast(1)
+                    val curChIdx = pageController.durChapterIndex.coerceIn(0, totalChapters - 1)
+                    val coldProgressValid = targetBook.progress.isFinite() &&
+                        targetBook.progress in 0.01f..100f &&
+                        (totalChapters <= 1 || curChIdx >= totalChapters - 1 || targetBook.progress < 99.5f)
+                    _readProgression.value = if (coldProgressValid) {
+                        (targetBook.progress / 100.0).coerceIn(0.0, 1.0)
+                    } else {
+                        resolveChapterProgression(
+                            chapter = pageController.curTextChapter,
+                            rawProgression = pageController.progression,
                             chapterIndex = pageController.durChapterIndex,
                             pageIndex = pageController.durPageIndex,
                             pageSize = pageController.curTextChapter?.pageSize ?: 1,
                         )
-                    } else {
-                        (targetBook.progress / 100.0).coerceIn(0.0, 1.0)
                     }
                     _enableTts.value = !pageController.currentPage()?.text.isNullOrEmpty()
                     _showProgressBar.value = isMdOrTxt || targetBook.wordCount > 0L
@@ -2384,8 +2450,9 @@ class MainReadViewModel @Inject constructor(
                         }
                     }
                     _showProgressBar.value = true
-                    _readProgression.value = sanitizeProgression(
-                        raw = pageController.progression,
+                    _readProgression.value = resolveChapterProgression(
+                        chapter = pageController.curTextChapter,
+                        rawProgression = pageController.progression,
                         chapterIndex = pageController.durChapterIndex,
                         pageIndex = pageController.durPageIndex,
                         pageSize = pageController.curTextChapter?.pageSize ?: 1,
@@ -2397,15 +2464,35 @@ class MainReadViewModel @Inject constructor(
                 if (pageController.curTextChapter?.totalWordCount ?: 0L == 0L) {
                     val bookId = _book.value?.id ?: return@launchIO
                     val freshBook = getBookByIdUseCase(bookId) ?: return@launchIO
-                    _readProgression.value = (freshBook.progress / 100.0).coerceIn(0.0, 1.0)
+                    val totalChapters = allChapters.size.coerceAtLeast(1)
+                    val curChIdx = pageController.durChapterIndex.coerceIn(0, totalChapters - 1)
+                    val freshValid = freshBook.progress.isFinite() &&
+                        freshBook.progress in 0.01f..100f &&
+                        (totalChapters <= 1 || curChIdx >= totalChapters - 1 || freshBook.progress < 99.5f)
+                    _readProgression.value = if (freshValid) {
+                        (freshBook.progress / 100.0).coerceIn(0.0, 1.0)
+                    } else {
+                        resolveChapterProgression(
+                            chapter = pageController.curTextChapter,
+                            rawProgression = pageController.progression,
+                            chapterIndex = pageController.durChapterIndex,
+                            pageIndex = pageController.durPageIndex,
+                            pageSize = pageController.curTextChapter?.pageSize ?: 1,
+                        )
+                    }
                 }
             }
         }
     }
 
     internal fun handleNavigationLoadingStart(targetChapterIndex: Int, immediate: Boolean = false) {
+        if (pageController.getCachedChapter(targetChapterIndex) != null ||
+            pageController.curTextChapter?.position == targetChapterIndex
+        ) {
+            return
+        }
         Logger.d("MainReadViewModel::handleNavigationLoadingStart: targetChapterIndex=$targetChapterIndex, immediate=$immediate")
-        cancelLoadingJobs()
+        cancelNavLoadingJobs()
         pendingLoadingTargetIndex = targetChapterIndex
         val chapterName = getChapterName(targetChapterIndex)
 
@@ -2447,7 +2534,7 @@ class MainReadViewModel @Inject constructor(
         Logger.e("MainReadViewModel::handleNavigationLoadingError: chapterIndex=$chapterIndex")
         if (_navigationLoading.value.targetChapterIndex == chapterIndex
             || pendingLoadingTargetIndex == chapterIndex) {
-            cancelLoadingJobs()
+            cancelNavLoadingJobs()
             _navigationLoading.value = NavigationLoadingState()
             ToastUtil.show(R.string.chapter_load_failed)
         }
@@ -2457,14 +2544,14 @@ class MainReadViewModel @Inject constructor(
         loadingTimeoutJob = viewModelScope.launch {
             delay(LOADING_TIMEOUT_MS)
             Logger.w("MainReadViewModel::navigation loading timeout, force dismiss")
-            cancelLoadingJobs()
+            cancelNavLoadingJobs()
             _navigationLoading.value = NavigationLoadingState()
             ToastUtil.show(R.string.chapter_load_failed)
         }
     }
 
     private fun dismissLoadingWithMinDisplay() {
-        cancelLoadingJobs()
+        cancelNavLoadingJobs()
         if (!_navigationLoading.value.isLoading) {
             return
         }
@@ -2480,7 +2567,7 @@ class MainReadViewModel @Inject constructor(
         }
     }
 
-    private fun cancelLoadingJobs() {
+    private fun cancelNavLoadingJobs() {
         loadingShowJob?.cancel()
         loadingShowJob = null
         loadingTimeoutJob?.cancel()
@@ -2490,35 +2577,56 @@ class MainReadViewModel @Inject constructor(
         pendingLoadingTargetIndex = -1
     }
 
+    private fun cancelScrollLoadingJobs() {
+        scrollLoadingShowJob?.cancel()
+        scrollLoadingShowJob = null
+        scrollLoadingTimeoutJob?.cancel()
+        scrollLoadingTimeoutJob = null
+        scrollLoadingMinDisplayJob?.cancel()
+        scrollLoadingMinDisplayJob = null
+    }
+
+    private fun cancelLoadingJobs() {
+        cancelNavLoadingJobs()
+        cancelScrollLoadingJobs()
+    }
+
     override fun onContinuousScrollLoadingChanged(isLoading: Boolean) {
         if (isLoading) {
-            cancelLoadingJobs()
-            loadingShowJob = viewModelScope.launch {
+            // Once content is painted in LOAD_SUCCESS with pages present, never regress to a blocking overlay.
+            if (_uiState.value is BookReaderUiState.LOAD_SUCCESS && pageProvider.mergedPages.value.isNotEmpty()) {
+                return
+            }
+            cancelScrollLoadingJobs()
+            scrollLoadingShowJob = viewModelScope.launch {
                 delay(LOADING_SHOW_DELAY_MS)
-                loadingShowTimestamp = System.currentTimeMillis()
+                if (_uiState.value is BookReaderUiState.LOAD_SUCCESS && pageProvider.mergedPages.value.isNotEmpty()) {
+                    return@launch
+                }
+                scrollLoadingShowTimestamp = System.currentTimeMillis()
                 _continuousScrollLoading.value = true
-                loadingTimeoutJob = viewModelScope.launch {
+                scrollLoadingTimeoutJob = viewModelScope.launch {
                     delay(LOADING_TIMEOUT_MS)
                     Logger.w("MainReadViewModel::continuous scroll loading timeout")
-                    cancelLoadingJobs()
+                    cancelScrollLoadingJobs()
                     _continuousScrollLoading.value = false
                 }
             }
         } else {
-            loadingShowJob?.cancel()
-            loadingShowJob = null
+            scrollLoadingShowJob?.cancel()
+            scrollLoadingShowJob = null
             dismissContinuousScrollLoadingMinDisplay()
         }
     }
 
     private fun dismissContinuousScrollLoadingMinDisplay() {
-        cancelLoadingJobs()
+        cancelScrollLoadingJobs()
         if (!_continuousScrollLoading.value) return
-        val elapsed = System.currentTimeMillis() - loadingShowTimestamp
+        val elapsed = System.currentTimeMillis() - scrollLoadingShowTimestamp
         if (elapsed >= LOADING_MIN_DISPLAY_MS) {
             _continuousScrollLoading.value = false
         } else {
-            loadingMinDisplayJob = viewModelScope.launch {
+            scrollLoadingMinDisplayJob = viewModelScope.launch {
                 delay(LOADING_MIN_DISPLAY_MS - elapsed)
                 _continuousScrollLoading.value = false
             }
@@ -2589,6 +2697,22 @@ class MainReadViewModel @Inject constructor(
 
     fun onChapterClick(chapter: BookChapter) {
         com.wxn.reader.data.source.local.PerfColorTelemetry.markManualChapterJump()
+        val totalChapters = allChapters.size.coerceAtLeast(1)
+        val safeChapterIdx = chapter.chapterIndex.coerceIn(0, totalChapters - 1)
+        val isMdOrTxt = isMarkdownOrTextBook(_book.value)
+        val validChapterProg = !isMdOrTxt &&
+            chapter.chapterProgress.isFinite() &&
+            chapter.chapterProgress in 0f..1.0f &&
+            (safeChapterIdx == 0 || chapter.chapterProgress > 0f) &&
+            (totalChapters <= 1 || safeChapterIdx >= totalChapters - 1 || chapter.chapterProgress < 0.995f)
+        val immediateProg = if (validChapterProg) {
+            chapter.chapterProgress.toDouble().coerceIn(0.0, 1.0)
+        } else {
+            computeMdTxtProgression(safeChapterIdx, 0, 1)
+        }
+        _curChapterIndex.value = safeChapterIdx
+        _curChapterName.value = chapter.chapterName.ifBlank { getChapterName(safeChapterIdx) }
+        _readProgression.value = immediateProg
         pageController.changeChapter(chapter.chapterIndex)
         if (_chapterTranslationState.value.displayMode != com.wxn.reader.util.translation.TranslationDisplayMode.ORIGINAL) {
             cancelChapterPrefetch(clearPendingReady = true)
@@ -2704,19 +2828,16 @@ class MainReadViewModel @Inject constructor(
         val curPageInChpaterIndex = pageController.durPageIndex
         Logger.d("MainReadViewModel:onPageChange:chapter.index=${curChapterIndex},page.index=${pageController.durPageIndex}")
         val isMdOrTxt = isMarkdownOrTextBook(_book.value)
-        val hasInvalidWordCount = curChapter != null &&
-            (curChapter.totalWordCount <= 0L || curChapter.wordCount > curChapter.totalWordCount)
-        val newProgression = if (isMdOrTxt && hasInvalidWordCount) {
+        if (isMdOrTxt) {
             _showProgressBar.value = true
-            computeMdTxtProgression(curChapterIndex, curPageInChpaterIndex, curChapter?.pageSize ?: 1)
-        } else {
-            sanitizeProgression(
-                raw = pageController.progression,
-                chapterIndex = curChapterIndex,
-                pageIndex = curPageInChpaterIndex,
-                pageSize = curChapter?.pageSize ?: 1,
-            )
         }
+        val newProgression = resolveChapterProgression(
+            chapter = curChapter,
+            rawProgression = pageController.progression,
+            chapterIndex = curChapterIndex,
+            pageIndex = curPageInChpaterIndex,
+            pageSize = curChapter?.pageSize ?: 1,
+        )
 
         if (curChapter != null) {
             _readProgression.value = newProgression
@@ -2728,24 +2849,35 @@ class MainReadViewModel @Inject constructor(
             refreshInfoBarPage()
             val activeBook = _book.value
             val curBookId = activeBook?.id
+            val safeProgression = if (newProgression.isFinite()) newProgression.coerceIn(0.0, 1.0) else 0.0
+            val rawProgress = (safeProgression * 100.0).toFloat().coerceIn(0f, 100f)
+            val fallbackProgress = activeBook?.progress?.takeIf { it.isFinite() }?.coerceIn(0f, 100f) ?: 0f
             val hasCorruptedProgress = activeBook != null && (!activeBook.progress.isFinite() || activeBook.progress > 100f)
-            if (curBookId != null && ((isMdOrTxt && hasInvalidWordCount) || hasCorruptedProgress)) {
-                val safeProgression = if (newProgression.isFinite()) newProgression.coerceIn(0.0, 1.0) else 0.0
-                val rawProgress = (safeProgression * 100.0).toFloat().coerceIn(0f, 100f)
-                val fallbackProgress = activeBook.progress.takeIf { it.isFinite() }?.coerceIn(0f, 100f) ?: 0f
-                val safeProgress = if (
-                    rawProgress <= 0f &&
-                    fallbackProgress in 0.01f..100f &&
-                    (!pageController.hasFinishedInitialPosition || curChapterIndex > 0 || curPageInChpaterIndex > 0)
-                ) {
-                    fallbackProgress
-                } else {
-                    rawProgress
+            val safeProgress = if (
+                rawProgress <= 0f &&
+                fallbackProgress in 0.01f..100f &&
+                (!pageController.hasFinishedInitialPosition || curChapterIndex > 0 || curPageInChpaterIndex > 0)
+            ) {
+                fallbackProgress
+            } else {
+                rawProgress
+            }
+            if (curBookId != null && activeBook != null) {
+                val shouldUpdateBook = hasCorruptedProgress ||
+                    kotlin.math.abs(activeBook.progress - safeProgress) >= 0.05f ||
+                    activeBook.scrollIndex != curChapterIndex ||
+                    activeBook.scrollOffset != curPageInChpaterIndex
+                if (shouldUpdateBook) {
+                    _book.value = activeBook.copy(
+                        progress = safeProgress,
+                        scrollIndex = curChapterIndex,
+                        scrollOffset = curPageInChpaterIndex,
+                    )
                 }
-                if (hasCorruptedProgress) {
-                    _book.value = activeBook.copy(progress = safeProgress)
-                }
-                if (!(safeProgress <= 0f && fallbackProgress > 0f && !pageController.hasFinishedInitialPosition)) {
+                val needsDbSync = isMdOrTxt ||
+                    hasCorruptedProgress ||
+                    kotlin.math.abs(activeBook.progress - safeProgress) >= 0.1f
+                if (needsDbSync && !(safeProgress <= 0f && fallbackProgress > 0f && !pageController.hasFinishedInitialPosition)) {
                     viewModelScope.launchIO {
                         pageController.updateProgressFieldsUseCase(
                             bookId = curBookId,
@@ -2764,6 +2896,9 @@ class MainReadViewModel @Inject constructor(
             } else {
                 false
             }
+        val totalChapters = allChapters.size.coerceAtLeast(curChapter?.chaptersSize ?: 1)
+        val isGenuineFinished = newProgression >= 0.995 &&
+            (totalChapters <= 1 || curChapterIndex >= totalChapters - 1)
 
         _selectionVisibleOnPage.value = pageController.isSelectionOnCurrentPage()
 
@@ -2776,7 +2911,7 @@ class MainReadViewModel @Inject constructor(
             }
             updateStartReadingDate() //尝试更新开始阅读时间
 
-            if (newProgression >= 0.999) {  //尝试更新结束阅读时间
+            if (isGenuineFinished || (isLastPage && newProgression >= 0.995)) {  //尝试更新结束阅读时间
                 updateEndReadingDate()
                 // F1：此分支在 curBook(:1458) 声明之前，作用域内无 curBook，单独读取 _book.value
                 // E1：进程内 Set 去重，防与 isLastPage 分支重复通知
@@ -2794,10 +2929,15 @@ class MainReadViewModel @Inject constructor(
 
             //更新阅读状态
             if (readingStatus == 0) {
-                curBook = curBook.copy(readingStatus = ReadingStatus.IN_PROGRESS.value)
+                val targetStatus = if (isGenuineFinished || isLastPage) {
+                    ReadingStatus.FINISHED
+                } else {
+                    ReadingStatus.IN_PROGRESS
+                }
+                curBook = curBook.copy(readingStatus = targetStatus.value)
                 _book.value = curBook
-                updateReadingStatusUseCase(curBook.id, ReadingStatus.IN_PROGRESS)
-            } else if (isLastPage && readingStatus != ReadingStatus.FINISHED.value) {
+                updateReadingStatusUseCase(curBook.id, targetStatus)
+            } else if ((isGenuineFinished || isLastPage) && readingStatus != ReadingStatus.FINISHED.value) {
                 curBook = curBook.copy(readingStatus = ReadingStatus.FINISHED.value)
                 _book.value = curBook
                 updateReadingStatusUseCase(curBook.id, ReadingStatus.FINISHED)
@@ -2805,6 +2945,10 @@ class MainReadViewModel @Inject constructor(
                 if (notifiedBookIds.add(curBook.id)) {
                     reviewPromptManager.notifyBookFinished(curBook.id, curBook.wordCount)
                 }
+            } else if (!isGenuineFinished && !isLastPage && readingStatus == ReadingStatus.FINISHED.value) {
+                curBook = curBook.copy(readingStatus = ReadingStatus.IN_PROGRESS.value)
+                _book.value = curBook
+                updateReadingStatusUseCase(curBook.id, ReadingStatus.IN_PROGRESS)
             }
         }
     }
@@ -3051,27 +3195,62 @@ class MainReadViewModel @Inject constructor(
     private var lastCachedScrollBookId: Long = -1L
     private var lastCachedScrollChapter: Int = -1
     private var lastCachedScrollPage: Int = -1
+    @Volatile
+    private var lastScrollDbSyncTimeMs: Long = 0L
+    @Volatile
+    private var lastScrollDbSyncedProgress: Float = -1f
+
+    fun persistScrollProgressOnExit(chapterIndex: Int, pageIndex: Int) {
+        val activeBook = _book.value ?: return
+        val bookId = activeBook.id
+        if (bookId <= 0L) return
+        val targetChapter = pageController.getCachedChapter(chapterIndex)
+            ?: pageController.curTextChapter?.takeIf { it.position == chapterIndex }
+        val pageSize = targetChapter?.pageSize ?: 1
+        val resolvedProg = resolveChapterProgression(
+            chapter = targetChapter,
+            rawProgression = _readProgression.value,
+            chapterIndex = chapterIndex,
+            pageIndex = pageIndex,
+            pageSize = pageSize,
+        )
+        val safeProgress = (resolvedProg * 100.0).toFloat().coerceIn(0f, 100f)
+        val totalChapters = allChapters.size.coerceAtLeast(targetChapter?.chaptersSize ?: 1)
+        val isGenuineFinished = resolvedProg >= 0.995 && (totalChapters <= 1 || chapterIndex >= totalChapters - 1)
+        viewModelScope.launchIO {
+            pageController.updateProgressFieldsUseCase(
+                bookId = bookId,
+                lastOpened = System.currentTimeMillis(),
+                scrollIndex = chapterIndex.coerceAtLeast(0),
+                scrollOffset = pageIndex.coerceAtLeast(0),
+                progress = safeProgress,
+            )
+            if (!isGenuineFinished && activeBook.readingStatus == ReadingStatus.FINISHED.value) {
+                updateReadingStatusUseCase(bookId, ReadingStatus.IN_PROGRESS)
+            } else if (isGenuineFinished && activeBook.readingStatus != ReadingStatus.FINISHED.value) {
+                updateReadingStatusUseCase(bookId, ReadingStatus.FINISHED)
+            }
+        }
+    }
 
     fun updateProgressionFromScroll(progression: Double, chapterIndex: Int, pageIndex: Int, chapterTitle: String? = null) {
         val isMdOrTxt = isMarkdownOrTextBook(_book.value)
-        val curTextChapter = pageController.curTextChapter
-        val pageSize = pageController.textChapter(0)?.pageSize
-            ?: curTextChapter?.pageSize
-            ?: 1
-        val hasInvalidWordCount = curTextChapter == null ||
-            curTextChapter.totalWordCount <= 0L ||
-            curTextChapter.wordCount > curTextChapter.totalWordCount
-        val resolvedProgression = if (isMdOrTxt && hasInvalidWordCount) {
-            if (!_showProgressBar.value) _showProgressBar.value = true
-            computeMdTxtProgression(chapterIndex, pageIndex, pageSize)
-        } else {
-            sanitizeProgression(
-                raw = progression,
-                chapterIndex = chapterIndex,
-                pageIndex = pageIndex,
-                pageSize = pageSize,
-            )
+        if (isMdOrTxt && !_showProgressBar.value) {
+            _showProgressBar.value = true
         }
+        val targetChapter = pageController.getCachedChapter(chapterIndex)
+            ?: pageController.curTextChapter?.takeIf { it.position == chapterIndex }
+            ?: pageController.textChapter(0)?.takeIf { it.position == chapterIndex }
+        val pageSize = targetChapter?.pageSize
+            ?: pageProvider.mergedPages.value.firstOrNull { it.chapterIndex == chapterIndex }?.chapterPageSize
+            ?: 1
+        val resolvedProgression = resolveChapterProgression(
+            chapter = targetChapter,
+            rawProgression = progression,
+            chapterIndex = chapterIndex,
+            pageIndex = pageIndex,
+            pageSize = pageSize,
+        )
         if (_readProgression.value != resolvedProgression) {
             _readProgression.value = resolvedProgression
         }
@@ -3099,7 +3278,58 @@ class MainReadViewModel @Inject constructor(
             if (_isBookmarked.value != bookmarked) _isBookmarked.value = bookmarked
         }
         val activeBookId = activeBook?.id ?: -1L
-        val activeTextChapter = pageController.getCachedChapter(chapterIndex) ?: pageController.curTextChapter
+        val safeProgress = (resolvedProgression * 100.0).toFloat().coerceIn(0f, 100f)
+        val totalChapters = allChapters.size.coerceAtLeast(targetChapter?.chaptersSize ?: 1)
+        val isGenuineFinished = resolvedProgression >= 0.995 && (totalChapters <= 1 || chapterIndex >= totalChapters - 1)
+        if (activeBook != null) {
+            val nextStatus = when {
+                isGenuineFinished -> ReadingStatus.FINISHED.value
+                activeBook.readingStatus == ReadingStatus.FINISHED.value -> ReadingStatus.IN_PROGRESS.value
+                (activeBook.readingStatus ?: 0) == 0 -> ReadingStatus.IN_PROGRESS.value
+                else -> activeBook.readingStatus
+            }
+            if (kotlin.math.abs(activeBook.progress - safeProgress) >= 0.05f ||
+                activeBook.scrollIndex != chapterIndex ||
+                activeBook.scrollOffset != pageIndex ||
+                activeBook.readingStatus != nextStatus
+            ) {
+                _book.value = activeBook.copy(
+                    progress = safeProgress,
+                    scrollIndex = chapterIndex,
+                    scrollOffset = pageIndex,
+                    readingStatus = nextStatus,
+                )
+            }
+            val nowMs = System.currentTimeMillis()
+            if (activeBookId > 0L &&
+                (nowMs - lastScrollDbSyncTimeMs >= 1500L ||
+                    lastScrollDbSyncedProgress < 0f ||
+                    kotlin.math.abs(lastScrollDbSyncedProgress - safeProgress) >= 1f ||
+                    activeBook.readingStatus != nextStatus)
+            ) {
+                lastScrollDbSyncTimeMs = nowMs
+                lastScrollDbSyncedProgress = safeProgress
+                val prevStatus = activeBook.readingStatus
+                viewModelScope.launchIO {
+                    pageController.updateProgressFieldsUseCase(
+                        bookId = activeBookId,
+                        lastOpened = nowMs,
+                        scrollIndex = chapterIndex,
+                        scrollOffset = pageIndex,
+                        progress = safeProgress,
+                    )
+                    if (nextStatus != null && nextStatus != prevStatus) {
+                        val statusEnum = if (nextStatus == ReadingStatus.FINISHED.value) {
+                            ReadingStatus.FINISHED
+                        } else {
+                            ReadingStatus.IN_PROGRESS
+                        }
+                        updateReadingStatusUseCase(activeBookId, statusEnum)
+                    }
+                }
+            }
+        }
+        val activeTextChapter = targetChapter ?: pageController.curTextChapter
         if (activeBook != null &&
             activeTextChapter != null &&
             allChapters.isNotEmpty() &&
@@ -3120,7 +3350,7 @@ class MainReadViewModel @Inject constructor(
                     book = activeBook.copy(
                         scrollIndex = chapterIndex,
                         scrollOffset = pageIndex,
-                        progress = (resolvedProgression * 100.0).toFloat().coerceIn(0f, 100f),
+                        progress = safeProgress,
                     ),
                     chapters = snapshotChapters,
                     activeChapterIndex = chapterIndex,
@@ -3246,7 +3476,9 @@ class MainReadViewModel @Inject constructor(
                 false
             }
         }
-        val hasChapterProgress = chapters.any { it.chapterProgress > 0f }
+        val hasChapterProgress = chapters.isNotEmpty() &&
+            chapters.all { it.chapterProgress.isFinite() && it.chapterProgress in 0f..1.0f } &&
+            chapters.any { it.chapterProgress > 0f }
         if (!hasWordCount || !hasChapterProgress) {
             if (chapters.isEmpty()) {
                 ToastUtil.show(stringResource(R.string.is_load_chapter_info))
@@ -3300,6 +3532,10 @@ class MainReadViewModel @Inject constructor(
             if (clamped >= startProgress && clamped < endProgress) {
                 targetChapter = chapters[index]
             }
+        }
+        if (targetChapter == null && chapters.isNotEmpty()) {
+            val fallbackIdx = (clamped * chapters.size).toInt().coerceIn(0, chapters.lastIndex)
+            targetChapter = chapters[fallbackIdx]
         }
         Logger.d("MainReadViewModel::changePageByProgress:newProgress[$clamped],targetChapterIndex=${targetChapter?.chapterIndex}")
         targetChapter?.chapterIndex?.let { newChapterIndex ->
@@ -6047,7 +6283,9 @@ class MainReadViewModel @Inject constructor(
             } else {
                 1.0
             }
-            val computed = if (endP > startP) {
+            val hasValidRange = startP.isFinite() && endP.isFinite() &&
+                startP in 0.0..1.0 && endP in startP..1.0 && endP > startP
+            val computed = if (hasValidRange) {
                 (startP + (endP - startP) * inChapterProgress.coerceIn(0f, 1f)).coerceIn(0.0, 1.0)
             } else {
                 ((pos + inChapterProgress.coerceIn(0f, 1f).toDouble()) / chaptersSnapshot.size.coerceAtLeast(1)).coerceIn(0.0, 1.0)
