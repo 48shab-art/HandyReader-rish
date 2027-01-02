@@ -234,6 +234,13 @@ object BookTransitionState {
 
     var animationStyle: BookOpenAnimationStyle by mutableStateOf(BookOpenAnimationStyle.ORIGIN_ZOOM)
 
+    /**
+     * Snapshot progress of how open the book overlay currently is:
+     * `0f` = fully closed on Home/Library, `1f` = fully open in Reader.
+     * Read strictly inside `Modifier.graphicsLayer { ... }` so Home/Library never recompose per frame.
+     */
+    var bookOverlayProgress: Float by mutableFloatStateOf(0f)
+
     private fun isValidRect(rect: Rect?): Boolean =
         rect != null &&
             rect.width > 1f &&
@@ -342,6 +349,7 @@ object BookTransitionState {
     ) {
         isReturningFromBook = false
         isCloseInFlight = false
+        bookOverlayProgress = 0f
         activeBookId = bookId
         activeCoverPath = coverPath
         activeBookTitle = title
@@ -670,7 +678,12 @@ fun BookTransitionContainer(
 
     DisposableEffect(Unit) {
         onDispose {
+            val shouldClearOverlay = BookTransitionState.activeBookId == effectiveBookId ||
+                BookTransitionState.isCloseInFlight
             BookTransitionState.isCloseInFlight = false
+            if (shouldClearOverlay) {
+                BookTransitionState.bookOverlayProgress = 0f
+            }
         }
     }
 
@@ -720,7 +733,15 @@ fun BookTransitionContainer(
                     viewportW,
                     viewportH,
                 ) != null
-                delay(260L)
+                val startOverlayProgress = BookTransitionState.bookOverlayProgress.coerceIn(0f, 1f)
+                val hingeClose = Animatable(0f)
+                hingeClose.animateTo(
+                    targetValue = 1f,
+                    animationSpec = tween(durationMillis = 260, easing = FastOutSlowInEasing),
+                ) {
+                    BookTransitionState.bookOverlayProgress = lerp(startOverlayProgress, 0f, value).coerceIn(0f, 1f)
+                }
+                BookTransitionState.bookOverlayProgress = 0f
                 tracker.cancel()
                 PerfColorTelemetry.setActiveSurface(PerfColorTelemetry.lastHomeSurface)
                 PerfColorTelemetry.recordAnimationDiagnostic(
@@ -777,6 +798,7 @@ fun BookTransitionContainer(
         transitionVeilAlpha = 0f
         scrimAlpha = 0f
 
+        val startOverlayProgress = BookTransitionState.bookOverlayProgress.coerceIn(0f, 1f)
         scope.launch {
             PerfColorTelemetry.setActiveSurface("Anim_Close")
             val stats = FrameStatsAccumulator()
@@ -795,6 +817,7 @@ fun BookTransitionContainer(
                     ),
                 ) {
                     val t = value
+                    BookTransitionState.bookOverlayProgress = lerp(startOverlayProgress, 0f, t).coerceIn(0f, 1f)
                     val arcOffsetY = -4f * t * (1f - t) * arcLiftPx
                     val currentScale = lerp(startScale, endScale, t)
                     cardTx = lerp(startTx, endTx, t)
@@ -842,6 +865,7 @@ fun BookTransitionContainer(
                     incomingOffsetY = catchOffsetY,
                 )
             } finally {
+                BookTransitionState.bookOverlayProgress = 0f
                 tracker.cancel()
                 PerfColorTelemetry.setActiveSurface(PerfColorTelemetry.lastHomeSurface)
                 PerfColorTelemetry.recordAnimationDiagnostic(
@@ -913,6 +937,7 @@ fun BookTransitionContainer(
                 cardCornerDp = lerp(bezelCornerDp, 18f, p).coerceIn(18f, 22f)
                 cardRotationZ = 0f
                 scrimAlpha = lerp(0.12f, 0.02f, p)
+                BookTransitionState.bookOverlayProgress = lerp(1f, 0.35f, p).coerceIn(0f, 1f)
             }
             if (controller.closeInProgress) {
                 tracker.cancel()
@@ -951,6 +976,7 @@ fun BookTransitionContainer(
             val fromScale = cardScale
             val fromRot = cardRotationZ
             val fromScrim = scrimAlpha
+            val fromOverlayProgress = BookTransitionState.bookOverlayProgress.coerceIn(0f, 1f)
             isAnimating = true
             cardCornerDp = bezelCornerDp
             cardVerticalInsetPx = 0f
@@ -972,6 +998,7 @@ fun BookTransitionContainer(
                         cardCornerDp = bezelCornerDp
                         cardRotationZ = lerp(fromRot, 0f, t)
                         scrimAlpha = lerp(fromScrim, 0f, t).coerceAtLeast(0f)
+                        BookTransitionState.bookOverlayProgress = lerp(fromOverlayProgress, 1f, t).coerceIn(0f, 1f)
                     }
                     if (!controller.closeInProgress) {
                         cardTx = 0f
@@ -980,6 +1007,7 @@ fun BookTransitionContainer(
                         cardRotationZ = 0f
                         scrimAlpha = 0f
                         cardCornerDp = 0f
+                        BookTransitionState.bookOverlayProgress = 1f
                     }
                 } finally {
                     if (!controller.closeInProgress) {
@@ -1004,6 +1032,9 @@ fun BookTransitionContainer(
         LaunchedEffect(Unit) {
             if (hasStartedOpen || controller.closeInProgress) {
                 isOpenFlightInProgress = false
+                if (!controller.closeInProgress) {
+                    BookTransitionState.bookOverlayProgress = 1f
+                }
                 return@LaunchedEffect
             }
             hasStartedOpen = true
@@ -1025,6 +1056,7 @@ fun BookTransitionContainer(
                 transitionCoverAlpha = 0f
                 transitionVeilAlpha = 0f
                 scrimAlpha = 0f
+                BookTransitionState.bookOverlayProgress = 0f
                 PerfColorTelemetry.setActiveSurface("Anim_Open")
                 val stats = FrameStatsAccumulator()
                 val tracker = launch {
@@ -1032,9 +1064,18 @@ fun BookTransitionContainer(
                         withFrameNanos { stats.onFrame(it) }
                     }
                 }
-                delay(380L)
+                val hingeOpen = Animatable(0f)
+                hingeOpen.animateTo(
+                    targetValue = 1f,
+                    animationSpec = tween(durationMillis = 380, easing = FastOutSlowInEasing),
+                ) {
+                    if (!controller.closeInProgress) {
+                        BookTransitionState.bookOverlayProgress = value.coerceIn(0f, 1f)
+                    }
+                }
                 tracker.cancel()
                 if (!controller.closeInProgress) {
+                    BookTransitionState.bookOverlayProgress = 1f
                     PerfColorTelemetry.setActiveSurface(if (resolvedFormat == "PDF") "Pdf_Idle" else "Reader_Idle")
                 }
                 PerfColorTelemetry.recordAnimationDiagnostic(
@@ -1079,6 +1120,7 @@ fun BookTransitionContainer(
             scrimAlpha = 0f
             transitionCoverAlpha = if (coverMatched) 1f else 0f
             transitionVeilAlpha = if (coverMatched) 1f else 0f
+            BookTransitionState.bookOverlayProgress = 0f
             openPoseInitialized = true
 
             activeMotionJob = launch {
@@ -1098,6 +1140,7 @@ fun BookTransitionContainer(
                     ) {
                         if (controller.closeInProgress) return@animateTo
                         val t = value
+                        BookTransitionState.bookOverlayProgress = t.coerceIn(0f, 1f)
                         val currentScale = lerp(startScale, 1f, t)
                         cardTx = lerp(startTx, 0f, t)
                         cardTy = lerp(startTy, 0f, t)
@@ -1136,6 +1179,7 @@ fun BookTransitionContainer(
                         transitionCoverAlpha = 0f
                         transitionVeilAlpha = 0f
                         scrimAlpha = 0f
+                        BookTransitionState.bookOverlayProgress = 1f
                         openOutcome = "COMMITTED"
                     }
                 } finally {

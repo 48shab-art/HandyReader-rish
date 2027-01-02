@@ -528,6 +528,19 @@ fun HomeScreen(
         }
     }
 
+    LaunchedEffect(isActiveRoute, com.wxn.reader.navigation.BookTransitionState.isCloseInFlight) {
+        val currentNavRoute = navController.currentDestination?.route.orEmpty()
+        val isReaderRouteActive = currentNavRoute.startsWith(Screens.MainReaderScreen.route) ||
+            currentNavRoute.startsWith(Screens.PdfReaderScreen.route)
+        if (isActiveRoute &&
+            !com.wxn.reader.navigation.BookTransitionState.isCloseInFlight &&
+            !com.wxn.reader.navigation.BookTransitionState.isReturningFromBook &&
+            !isReaderRouteActive
+        ) {
+            com.wxn.reader.navigation.BookTransitionState.bookOverlayProgress = 0f
+        }
+    }
+
     val lastOpenBookRoute by viewModel.openLastBookRoute.collectAsStateWithLifecycle()
 
     val getDirectoryPermissionLauncher =
@@ -768,11 +781,14 @@ fun HomeScreen(
                             selectedTabRow = selectedTabRow,
                             compactMode = expressiveExtras.navBarStyle == com.wxn.reader.data.model.NavBarStylePref.COMPACT,
                             modifier = Modifier.graphicsLayer {
-                                translationY = navSep * 20.dp.toPx()
-                                val s = 1f - navSep * 0.04f
+                                val bookNavHide = ((com.wxn.reader.navigation.BookTransitionState.bookOverlayProgress - 0.04f) / 0.24f)
+                                    .coerceIn(0f, 1f)
+                                val combinedHide = maxOf(navSep, bookNavHide)
+                                translationY = maxOf(navSep * 20.dp.toPx(), bookNavHide * 56.dp.toPx())
+                                val s = 1f - combinedHide * 0.05f
                                 scaleX = s
                                 scaleY = s
-                                alpha = 1f - navSep
+                                alpha = 1f - combinedHide
                             },
                             onTabSelected = { tabIndex ->
                                 com.wxn.reader.navigation.BookTransitionState.isReturningFromBook = false
