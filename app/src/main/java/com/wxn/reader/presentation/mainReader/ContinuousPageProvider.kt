@@ -83,7 +83,11 @@ class ContinuousPageProvider(
     internal var currentScrollGlobalIndex: Int = -1
 
     // 序列号避免 StateFlow 去重（同一位置连续点击两次需要两次滚动）
-    data class ScrollTarget(val seq: Long, val globalIndex: Int)
+    data class ScrollTarget(
+        val seq: Long,
+        val globalIndex: Int,
+        val preserveOffset: Boolean = false,
+    )
 
     private val _scrollTarget = MutableStateFlow<ScrollTarget?>(null)
     val scrollTarget: StateFlow<ScrollTarget?> = _scrollTarget.asStateFlow()
@@ -835,44 +839,52 @@ class ContinuousPageProvider(
         }
 
         val previousPages = _mergedPages.value
-        val previousVisibleIdx = currentScrollGlobalIndex
+        val previousVisibleIdx = currentScrollGlobalIndex.coerceAtLeast(0)
         val previousVisibleItem = previousPages.getOrNull(previousVisibleIdx)
 
         _mergedPages.value = mergedList
 
-        if (pendingJumpTarget.get() == null && previousVisibleItem != null && previousVisibleIdx > 0) {
+        var emittedPreservedAnchor = false
+        if (pendingJumpTarget.get() == null && previousVisibleItem != null && previousPages.isNotEmpty()) {
             val newVisibleIdx = mergedList.indexOfFirst {
                 it.chapterIndex == previousVisibleItem.chapterIndex &&
                     it.pageIndex == previousVisibleItem.pageIndex
             }
             if (newVisibleIdx >= 0 && newVisibleIdx != previousVisibleIdx) {
-                val newChapterSet = mergedList.asSequence()
-                    .take(newVisibleIdx + 1)
-                    .map { it.chapterIndex }
-                    .toHashSet()
-                val removedChapterBefore = previousPages.asSequence()
-                    .take(previousVisibleIdx)
-                    .any { it.chapterIndex < previousVisibleItem.chapterIndex && it.chapterIndex !in newChapterSet }
-                if (removedChapterBefore) {
-                    pendingJumpTarget.set(
-                        Pair(previousVisibleItem.chapterIndex, previousVisibleItem.pageIndex)
-                    )
-                }
+                // Atomic index-offset compensation for BOTH prepending (ch N-1 inserted at head)
+                // and removing preceding chapters — prevents LazyColumn landing on ch N-1 and
+                // triggering a feedback loop back into loadChaptersForScroll.
+                pendingJumpTarget.set(
+                    Pair(previousVisibleItem.chapterIndex, previousVisibleItem.pageIndex)
+                )
+                currentScrollGlobalIndex = newVisibleIdx
+                _scrollTarget.value = ScrollTarget(
+                    seq = scrollSeq.incrementAndGet(),
+                    globalIndex = newVisibleIdx,
+                    preserveOffset = true,
+                )
+                emittedPreservedAnchor = true
+                Logger.d(
+                    "ContinuousPageProvider: compensated index shift $previousVisibleIdx -> $newVisibleIdx " +
+                        "(ch=${previousVisibleItem.chapterIndex}, p=${previousVisibleItem.pageIndex})"
+                )
             }
         }
 
         // 若本次重建由外部章节跳转触发，在 mergedPages 中查找目标位置并发出滚动请求
-        pendingJumpTarget.get()?.let { (chapterIndex, pageIndex) ->
-            val globalIndex = mergedList.indexOfFirst {
-                it.chapterIndex == chapterIndex && it.pageIndex == pageIndex
-            }
-            if (globalIndex >= 0) {
-                _scrollTarget.value = ScrollTarget(scrollSeq.incrementAndGet(), globalIndex)
-                Logger.i("ContinuousPageProvider: 章节跳转滚动请求 rebuildMergedPages: scroll to $globalIndex")
-            } else {
-                Logger.w("ContinuousPageProvider: 章节跳转滚动请求(chapterIndex=$chapterIndex, pageIndex=$pageIndex) rebuildMergedPages: target not found")
-                // 目标不在当前列表中，清除以避免阻塞
-                pendingJumpTarget.set(null)
+        if (!emittedPreservedAnchor) {
+            pendingJumpTarget.get()?.let { (chapterIndex, pageIndex) ->
+                val globalIndex = mergedList.indexOfFirst {
+                    it.chapterIndex == chapterIndex && it.pageIndex == pageIndex
+                }
+                if (globalIndex >= 0) {
+                    _scrollTarget.value = ScrollTarget(scrollSeq.incrementAndGet(), globalIndex)
+                    Logger.i("ContinuousPageProvider: 章节跳转滚动请求 rebuildMergedPages: scroll to $globalIndex")
+                } else {
+                    Logger.w("ContinuousPageProvider: 章节跳转滚动请求(chapterIndex=$chapterIndex, pageIndex=$pageIndex) rebuildMergedPages: target not found")
+                    // 目标不在当前列表中，清除以避免阻塞
+                    pendingJumpTarget.set(null)
+                }
             }
         }
 

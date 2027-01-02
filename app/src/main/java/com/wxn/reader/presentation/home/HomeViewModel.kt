@@ -65,6 +65,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
@@ -444,9 +445,25 @@ class HomeViewModel
     private val _searchQuery = MutableStateFlow("")
     val searchQuery: StateFlow<String> = _searchQuery.asStateFlow()
 
-    private val _activeQuickFilter = MutableStateFlow(com.wxn.reader.presentation.sharedComponents.LibraryQuickFilter.ALL)
-    val activeQuickFilter: StateFlow<com.wxn.reader.presentation.sharedComponents.LibraryQuickFilter> =
-        _activeQuickFilter.asStateFlow()
+    private val smartShelfPrefs by lazy {
+        context.getSharedPreferences("library_smart_shelves", Context.MODE_PRIVATE)
+    }
+    private val _dismissedAutoShelfIds = MutableStateFlow<Set<String>>(
+        runCatching {
+            smartShelfPrefs.getStringSet("dismissed_ids", emptySet()).orEmpty().toSet()
+        }.getOrDefault(emptySet())
+    )
+    private val _filterState = MutableStateFlow(LibraryFilterState())
+    val filterState: StateFlow<LibraryFilterState> = _filterState.asStateFlow()
+
+    private val _filterOptions = MutableStateFlow(LibraryFilterOptions())
+    val filterOptions: StateFlow<LibraryFilterOptions> = _filterOptions.asStateFlow()
+
+    private val _smartAutoShelves = MutableStateFlow<List<SmartAutoShelf>>(emptyList())
+    val smartAutoShelves: StateFlow<List<SmartAutoShelf>> = _smartAutoShelves.asStateFlow()
+
+    private val _selectedAutoShelfId = MutableStateFlow<String?>(null)
+    val selectedAutoShelfId: StateFlow<String?> = _selectedAutoShelfId.asStateFlow()
 
     private val _downloadedBookIds = MutableStateFlow<Set<Long>>(emptySet())
 
@@ -757,6 +774,14 @@ class HomeViewModel
                 handleExternalFile(uri)
             }
         }
+        viewModelScope.launch {
+            com.wxn.reader.MainActivity.pendingSharedUrisFlow.collect { uris ->
+                if (uris.isNotEmpty()) {
+                    com.wxn.reader.MainActivity.pendingSharedUrisFlow.value = emptyList()
+                    importMultipleFiles(uris)
+                }
+            }
+        }
     }
 
     private fun observeThemePreferences() {
@@ -827,37 +852,53 @@ class HomeViewModel
                         _selectedTabRow.value = if (lastOpenBookId > 0) 0 else 1
                     }
 
-                    val quickFilterFlow = combine(_activeQuickFilter, _downloadedBookIds) { filter, ids ->
-                        filter to ids
+                    val smartStateFlow = combine(
+                        _filterState,
+                        _downloadedBookIds,
+                        _dismissedAutoShelfIds,
+                        _selectedAutoShelfId,
+                    ) { filterState, downloadedIds, dismissedIds, activeAutoId ->
+                        arrayOf<Any?>(filterState, downloadedIds, dismissedIds, activeAutoId)
                     }
                     combine(
                         getBooksUseCase.getSortedBooks(sortBy, isAscending, readingStatus, fileType),
                         searchQuery,
                         currentShelf,
                         booksInShelfSet,
-                        quickFilterFlow,
-                    ) { books, query, shelf, shelfBookIds, (quickFilter, downloadedIds) ->
+                        smartStateFlow,
+                    ) { books, query, shelf, shelfBookIds, smartArr ->
+                        @Suppress("UNCHECKED_CAST")
+                        val filterState = smartArr[0] as LibraryFilterState
+                        @Suppress("UNCHECKED_CAST")
+                        val downloadedIds = smartArr[1] as Set<Long>
+                        @Suppress("UNCHECKED_CAST")
+                        val dismissedIds = smartArr[2] as Set<String>
+                        val activeAutoId = smartArr[3] as String?
+
+                        val options = LibrarySmartShelfClassifier.computeFilterOptions(books, downloadedIds)
+                        val autoShelves = LibrarySmartShelfClassifier.computeSmartAutoShelves(books, dismissedIds)
+                        _filterOptions.value = options
+                        _smartAutoShelves.value = autoShelves
+
+                        val activeAutoBookIds = if (activeAutoId != null) {
+                            autoShelves.firstOrNull { it.id == activeAutoId }?.bookIds
+                        } else {
+                            null
+                        }
+
                         books.filter { book ->
                             val matchesSearch =
                                 query.isBlank() || book.title.contains(query, ignoreCase = true)
                             val matchesShelf = shelf == null || book.id in shelfBookIds
-                            val matchesQuickFilter = when (quickFilter) {
-                                com.wxn.reader.presentation.sharedComponents.LibraryQuickFilter.ALL -> true
-                                com.wxn.reader.presentation.sharedComponents.LibraryQuickFilter.EPUB ->
-                                    FileType.stringToFileType(book.fileType) == FileType.EPUB
-                                com.wxn.reader.presentation.sharedComponents.LibraryQuickFilter.PDF ->
-                                    FileType.stringToFileType(book.fileType) == FileType.PDF
-                                com.wxn.reader.presentation.sharedComponents.LibraryQuickFilter.MD -> {
-                                    val ft = book.fileType.trim().lowercase()
-                                    val ext = book.filePath.substringAfterLast('.', "").substringBefore('?').lowercase()
-                                    ft == "md" || ft == "markdown" || ext == "md" || ext == "markdown"
-                                }
-                                com.wxn.reader.presentation.sharedComponents.LibraryQuickFilter.DOWNLOADED ->
-                                    book.id in downloadedIds
-                            }
-                            matchesSearch && matchesShelf && matchesQuickFilter
+                            val matchesAuto = activeAutoBookIds == null || book.id in activeAutoBookIds
+                            val matchesFormat = filterState.formats.isEmpty() ||
+                                LibrarySmartShelfClassifier.classifyFormat(book) in filterState.formats
+                            val matchesOrigin = filterState.origins.isEmpty() ||
+                                LibrarySmartShelfClassifier.classifyOrigin(book) in filterState.origins
+                            val matchesAudio = !filterState.offlineAudioOnly || book.id in downloadedIds
+                            matchesSearch && matchesShelf && matchesAuto && matchesFormat && matchesOrigin && matchesAudio
                         }
-                    }
+                    }.flowOn(Dispatchers.Default)
                 }
                 .collect { data ->
                     _books.value = data
@@ -866,13 +907,75 @@ class HomeViewModel
         }
     }
 
-    fun selectFormatFilter(filter: com.wxn.reader.presentation.sharedComponents.LibraryQuickFilter) {
-        _activeQuickFilter.value = filter
+    fun selectAllTab() {
+        _selectedAutoShelfId.value = null
         updateCurrentShelf(null, 0, storeIndex = true)
+    }
+
+    fun selectAutoShelf(autoShelf: SmartAutoShelf) {
+        if (_selectedAutoShelfId.value == autoShelf.id) {
+            _selectedAutoShelfId.value = null
+        } else {
+            _selectedAutoShelfId.value = autoShelf.id
+            updateCurrentShelf(null, 0, storeIndex = true)
+        }
+    }
+
+    fun dismissAutoShelf(autoShelf: SmartAutoShelf) {
+        val next = _dismissedAutoShelfIds.value + autoShelf.id
+        _dismissedAutoShelfIds.value = next
+        if (_selectedAutoShelfId.value == autoShelf.id) {
+            _selectedAutoShelfId.value = null
+        }
+        smartShelfPrefs.edit().putStringSet("dismissed_ids", next).apply()
+    }
+
+    fun saveAutoShelfAsShelf(autoShelf: SmartAutoShelf) {
+        viewModelScope.launchIO {
+            try {
+                val cleanName = autoShelf.label.removePrefix("✦").trim()
+                if (cleanName.isEmpty()) return@launchIO
+                val newOrder = _shelves.value.size
+                val newShelfId = addShelfUseCase(cleanName, newOrder)
+                for (bookId in autoShelf.bookIds) {
+                    addBookToShelfUseCase(bookId, newShelfId)
+                }
+                dismissAutoShelf(autoShelf)
+                showSnackbar("Saved shelf \"$cleanName\"")
+            } catch (e: Exception) {
+                showSnackbar(stringResource(R.string.failed_to_add_shelf, e.message.orEmpty()))
+            }
+        }
+    }
+
+    fun toggleFormatFilter(format: String) {
+        val cur = _filterState.value
+        val next = if (format in cur.formats) cur.formats - format else cur.formats + format
+        _filterState.value = cur.copy(formats = next)
+    }
+
+    fun toggleOriginFilter(origin: String) {
+        val cur = _filterState.value
+        val next = if (origin in cur.origins) cur.origins - origin else cur.origins + origin
+        _filterState.value = cur.copy(origins = next)
+    }
+
+    fun toggleOfflineAudioFilter() {
+        val cur = _filterState.value
+        _filterState.value = cur.copy(offlineAudioOnly = !cur.offlineAudioOnly)
+    }
+
+    fun clearLibraryFilters() {
+        _filterState.value = LibraryFilterState()
         viewModelScope.launch {
             val currentPrefs = _appPreferences.value ?: return@launch
-            if (currentPrefs.fileTypes.isNotEmpty()) {
-                updateAppPreferences(currentPrefs.copy(fileTypes = emptySet()))
+            if (currentPrefs.fileTypes.isNotEmpty() || currentPrefs.readingStatus.isNotEmpty()) {
+                updateAppPreferences(
+                    currentPrefs.copy(
+                        fileTypes = emptySet(),
+                        readingStatus = emptySet(),
+                    )
+                )
             }
         }
     }
@@ -904,7 +1007,7 @@ class HomeViewModel
         _currentShelf.value = shelf
         selectedTab.value = index
         if (shelf != null) {
-            _activeQuickFilter.value = com.wxn.reader.presentation.sharedComponents.LibraryQuickFilter.ALL
+            _selectedAutoShelfId.value = null
         }
 
         if (storeIndex) {
@@ -1637,6 +1740,91 @@ class HomeViewModel
                     1 -> showSnackbar(stringResource(R.string.import_file_success, documentFile.name ?: ""))
                     -2 -> showSnackbar(stringResource(R.string.import_file_already_exists))
                     else -> showSnackbar(stringResource(R.string.import_file_failed, documentFile.name ?: ""))
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                showSnackbar(stringResource(R.string.import_file_failed, e.message.orEmpty()))
+            } finally {
+                _isAddingBooks.value = false
+                _isImportingFile.value = false
+                if (_importProgressState.value is ImportProgressState.InProgress) {
+                    _importProgressState.value = ImportProgressState.Idle
+                }
+            }
+        }
+    }
+
+    fun importMultipleFiles(uris: List<Uri>) {
+        if (uris.isEmpty()) return
+        if (uris.size == 1) {
+            importSingleFile(uris.first())
+            return
+        }
+        viewModelScope.launch {
+            silentScanJob?.cancel()
+            if (_isImportingFile.value) return@launch
+            _isImportingFile.value = true
+            _isAddingBooks.value = true
+            var addedCount = 0
+            var skippedCount = 0
+            try {
+                showSnackbar(stringResource(R.string.adding_new_book_to_library))
+                for (uri in uris.distinct()) {
+                    val (documentFile, extension) = withContext(Dispatchers.IO) {
+                        val df = DocumentFile.fromSingleUri(context, uri)
+                        val name = df?.name ?: externalFileResolver.extractFileName(uri).orEmpty()
+                        val ext = name.substringAfterLast(".", "").lowercase()
+                        df to ext
+                    }
+                    if (extension !in supportedExtensions()) {
+                        skippedCount++
+                        continue
+                    }
+                    val persisted = runCatching {
+                        permissionRepository.grantPersistableUriPermission(uri)
+                        true
+                    }.getOrDefault(false)
+                    val docId = extractDocumentIdSafely(uri)
+                    clearDeletedWhitelist(uri, docId)
+                    val isWhatsApp = uri.toString().contains("whatsapp", ignoreCase = true)
+                    val originSource = if (isWhatsApp) "whatsapp" else "import"
+
+                    val result = if (documentFile != null && persisted && withContext(Dispatchers.IO) { documentFile.exists() }) {
+                        withTimeoutOrNull(90_000L) {
+                            addNewBook(documentFile, source = originSource, documentId = docId)
+                        } ?: -1
+                    } else {
+                        // Copy temporary content:// stream into app-managed storage so it survives permission expiry
+                        val copied = withContext(Dispatchers.IO) {
+                            val rawName = (documentFile?.name ?: externalFileResolver.extractFileName(uri) ?: "book.$extension")
+                            val safeBase = rawName.substringBeforeLast(".")
+                                .replace("[^a-zA-Z0-9._\\u4e00-\\u9fff]".toRegex(), "_")
+                                .takeLast(72)
+                            val destName = "${safeBase}_${java.util.UUID.randomUUID()}.$extension"
+                            val localPath = externalFileResolver.importToStorage(uri, destName)
+                            if (localPath != null) {
+                                val fileUri = Uri.parse(localPath)
+                                val localFile = java.io.File(fileUri.path ?: "")
+                                if (localFile.exists()) DocumentFile.fromFile(localFile) else null
+                            } else {
+                                null
+                            }
+                        }
+                        if (copied != null) {
+                            withTimeoutOrNull(90_000L) {
+                                addNewBook(copied, source = if (isWhatsApp) "whatsapp_import" else "external_import", documentId = docId)
+                            } ?: -1
+                        } else {
+                            -1
+                        }
+                    }
+                    if (result == 1) addedCount++ else skippedCount++
+                }
+                if (skippedCount > 0) {
+                    showSnackbar(context.getString(R.string.lib_import_multi_done_skipped, addedCount, skippedCount))
+                } else {
+                    showSnackbar(context.getString(R.string.lib_import_multi_done, addedCount))
                 }
             } catch (e: CancellationException) {
                 throw e

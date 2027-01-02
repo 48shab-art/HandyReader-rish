@@ -318,8 +318,10 @@ fun CustomTopAppBar(
                                 },
                             )
                         }
+                        val smartFilterState by viewModel.filterState.collectAsStateWithLifecycle()
                         val hasActiveFilters = appPreferences.readingStatus.isNotEmpty() ||
-                            appPreferences.fileTypes.isNotEmpty()
+                            appPreferences.fileTypes.isNotEmpty() ||
+                            !smartFilterState.isEmpty
                         Box(contentAlignment = Alignment.Center) {
                             BadgedBox(
                                 badge = {

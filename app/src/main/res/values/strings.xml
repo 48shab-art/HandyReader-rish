@@ -1258,4 +1258,21 @@
     <string name="notif_soft_not_now">Not Now</string>
     <string name="notif_enable_lockscreen_pill">Enable lock-screen controls</string>
     <string name="minibar_swipe_left_hint">Swipe left to close</string>
+    <string name="fab_add_books">Add Books</string>
+    <string name="fab_add_books_desc">Pick one or multiple files</string>
+    <string name="fab_add_folder">Add Folder</string>
+    <string name="fab_add_folder_desc">Import all books in a folder</string>
+    <string name="fab_new_note">New Note</string>
+    <string name="fab_new_note_desc">Create an editable note</string>
+    <string name="lib_filter_title">Filter Library</string>
+    <string name="lib_filter_format">Format</string>
+    <string name="lib_filter_origin">Imported From</string>
+    <string name="lib_filter_audio">Audio</string>
+    <string name="lib_filter_offline_audio">Offline Audio Ready</string>
+    <string name="lib_filter_clear">Clear filters</string>
+    <string name="lib_smart_dismiss">Dismiss</string>
+    <string name="lib_smart_save_shelf">Save as Shelf</string>
+    <string name="lib_add_shelf_pill">+ Shelf</string>
+    <string name="lib_import_multi_done">Added %1$d books</string>
+    <string name="lib_import_multi_done_skipped">Added %1$d books (%2$d skipped)</string>
 </resources>

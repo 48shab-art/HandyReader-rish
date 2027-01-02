@@ -845,7 +845,12 @@ fun ContinuousScrollContent(
                         if (isTtsPlaying) {
                             isProgrammaticAutoScroll = true
                         }
-                        lazyListState.scrollToItem(target.globalIndex)
+                        val keepOffset = if (target.preserveOffset) {
+                            lazyListState.firstVisibleItemScrollOffset
+                        } else {
+                            0
+                        }
+                        lazyListState.scrollToItem(target.globalIndex, keepOffset)
                         pageProvider.currentScrollGlobalIndex = target.globalIndex
                     }
                 } finally {
@@ -993,6 +998,10 @@ fun ContinuousScrollContent(
                 if (mergedPages.isEmpty()) return@collect
 
                 val firstVisibleIndex = (packed and 0x00FFFFFFL).toInt()
+                val expectedPageCount = ((packed ushr 24) and 0x00FFFFFFL).toInt()
+                // Stale-snapshot guard: if mergedPages grew/shrank (e.g. ch N-1 prepended) during
+                // debounce, skip this stale firstVisibleIndex until LazyColumn re-anchors cleanly.
+                if (expectedPageCount != mergedPages.size) return@collect
                 val inPageStep = ((packed ushr 48) and 0x0FL).toInt()
                 val inPageFraction = (inPageStep.toDouble() / 16.0).coerceIn(0.0, 0.99)
                 val canScrollForward = (packed and (1L shl 52)) != 0L
@@ -1002,7 +1011,9 @@ fun ContinuousScrollContent(
                 val currentPageItem = mergedPages.getOrNull(firstVisibleIndex)
                 val newChapterIndex = currentPageItem?.chapterIndex ?: -1
                 val newPageIndex = currentPageItem?.pageIndex ?: -1
-                pageProvider.currentScrollGlobalIndex = firstVisibleIndex
+                if (!pageProvider.hasPendingJump() && !pageProvider.isRebuilding) {
+                    pageProvider.currentScrollGlobalIndex = firstVisibleIndex
+                }
                 Logger.d("ContinuousScrollContent: firstVisibleIndex=$firstVisibleIndex, chapter=$newChapterIndex, page=$newPageIndex")
 
                 // F3 R2 写回门控：初始定位未完成期间，列表可见位置不代表真实阅读位置——
@@ -1015,6 +1026,9 @@ fun ContinuousScrollContent(
                         canScrollForward = canScrollForward,
                         canScrollBackward = canScrollBackward
                     )
+                    return@collect
+                }
+                if (pageProvider.hasPendingJump() || pageProvider.isRebuilding) {
                     return@collect
                 }
 

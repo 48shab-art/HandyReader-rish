@@ -6,6 +6,7 @@ import android.text.TextDirectionHeuristics
 import android.text.TextPaint
 import com.wxn.base.bean.CssTextAlign
 import com.wxn.base.bean.InlineStyle
+import com.wxn.base.util.launchIO
 import com.wxn.base.bean.LayoutItem
 import com.wxn.base.bean.ReaderText
 import com.wxn.base.bean.RunLayout
@@ -230,8 +231,11 @@ object TextLayoutProvider {
                     val line0MidWord = line0End < runText.length &&
                             runText[line0End - 1].isWordChar() &&
                             runText[line0End].isWordChar()
+                    val effectiveFirstLineWidth = (firstLineWidth - paraFirstIndent).coerceAtLeast(1)
+                    val tooNarrowForShared = effectiveFirstLineWidth < (paint.textSize * 2.2f).roundToInt()
                     if (sharedLine && layout.lineCount > 0 &&
-                        (layout.getLineWidth(0) > firstLineWidth + 1f ||
+                        (tooNarrowForShared ||
+                                layout.getLineWidth(0) > effectiveFirstLineWidth + 0.5f ||
                                 line0MidWord)) {
                         sharedLine = false //不共享行了，重新排版，重启一行
                         layout = StaticLayout.Builder.obtain(runText, 0,
@@ -1146,14 +1150,107 @@ object TextLayoutProvider {
 
         val pairs = imgTag.paramsPairs()
         val imgSrc = pairs.firstOrNull { it.first == "src" }?.second.orEmpty()
-        val imgWidth = pairs.firstOrNull { it.first == "width" }?.second?.toIntOrNull() ?: 0
-        val imgHeight = pairs.firstOrNull { it.first == "height" }?.second?.toIntOrNull() ?: 0
+        var imgWidth = pairs.firstOrNull { it.first == "width" }?.second?.toIntOrNull() ?: 0
+        var imgHeight = pairs.firstOrNull { it.first == "height" }?.second?.toIntOrNull() ?: 0
 
-        if (imgSrc.isEmpty() || imgWidth <= 0 || imgHeight <= 0) {
+        if (imgSrc.isEmpty()) {
+            return ImageLayoutResult(currentBounds, durY, cursor)
+        }
+        if (imgWidth <= 0 || imgHeight <= 0) {
+            runCatching {
+                val opts = android.graphics.BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                android.graphics.BitmapFactory.decodeFile(imgSrc, opts)
+                if (opts.outWidth > 0 && opts.outHeight > 0) {
+                    imgWidth = opts.outWidth
+                    imgHeight = opts.outHeight
+                }
+            }
+        }
+        if (imgWidth <= 0 || imgHeight <= 0) {
             return ImageLayoutResult(currentBounds, durY, cursor)   // 无效图：不处理
         }
 
         val targetImgHeight = (paint.textHeight * lineSpacingExtra).toInt()
+        val actualLineHeight = paint.textHeight * lineSpacingExtra * lineHeightParam
+        val actualDescent = paint.descent() * lineSpacingExtra * lineHeightParam
+        val altText = pairs.firstOrNull { it.first == "alt" }?.second.orEmpty()
+        val isStandaloneArtwork = imgWidth >= 140 || imgHeight >= 140 ||
+            (altText.length > 3 && (imgWidth >= 96 || imgHeight >= 96))
+
+        if (isStandaloneArtwork) {
+            val availWidth = (currentBounds.width - marginLeft - marginRight).toInt().coerceAtLeast(targetImgHeight * 2)
+            val usablePageHeight = (visibleBottom - paddingVertical).toFloat().coerceAtLeast(targetImgHeight * 6f)
+            val maxArtworkHeight = (usablePageHeight * 0.42f).toInt().coerceAtLeast(targetImgHeight * 4)
+            val (scaledW, scaledH) = ImageLayoutProvider.fillImageSize(
+                imgWidth, imgHeight, imgSrc, availWidth, maxArtworkHeight
+            )
+            val padV = (paint.textHeight * 0.42f).coerceAtLeast(10f)
+            var targetBounds = currentBounds
+            var targetY = durY
+
+            val edgeStart = if (lineIsRtl) currentBounds.endX - marginRight else currentBounds.startX + marginLeft
+            val hasPrecedingContentOnLine = kotlin.math.abs(cursor - edgeStart) > 0.5f
+            if (hasPrecedingContentOnLine) {
+                targetY += actualLineHeight
+            }
+            if (targetY + padV + scaledH + padV > visibleBottom && targetY > paddingVertical + 1f) {
+                val isStartColumn = when {
+                    !dualColumnEnabled -> targetBounds.role == ColumnRole.FULL
+                    chapterIsRtl -> targetBounds.isRightColumn
+                    else -> targetBounds.isLeftColumn
+                }
+                if (isStartColumn && dualColumnEnabled) {
+                    targetBounds = if (chapterIsRtl) layoutBoundsLeftColumn() else layoutBoundsRightColumn()
+                    targetY = paddingVertical.toFloat()
+                } else {
+                    val lastPage = textPages.last()
+                    lastPage.text = stringBuilder.toString()
+                    pageLines.add(lastPage.textLines.size)
+                    pageLengths.add(lastPage.text.length)
+                    lastPage.height = targetY
+
+                    textPages.add(TextPage())
+                    stringBuilder.clear()
+                    targetBounds = if (!dualColumnEnabled) layoutBoundsPage()
+                    else {
+                        if (chapterIsRtl) layoutBoundsRightColumn()
+                        else layoutBoundsLeftColumn()
+                    }
+                    targetY = paddingVertical.toFloat()
+                }
+            }
+
+            val availFinalW = (targetBounds.width - marginLeft - marginRight).coerceAtLeast(scaledW.toFloat())
+            val blockLeft = targetBounds.startX + marginLeft + (availFinalW - scaledW) / 2f
+            val blockRight = blockLeft + scaledW
+            val imgLine = TextLine(
+                isTitle = false,
+                isImage = true,
+                paragraphIndex = paragraphIndex,
+                charStartOffset = imgTag.start,
+                charEndOffset = imgTag.start,
+                isRtl = lineIsRtl,
+            )
+            imgLine.lineTop = targetY + padV
+            imgLine.lineBottom = imgLine.lineTop + scaledH
+            imgLine.textChars.add(TextChar(imgSrc, blockLeft, blockRight, isImage = true))
+            textPages.last().textLines.add(imgLine)
+
+            com.wxn.base.util.Coroutines.scope().launchIO {
+                ImageProvider.preload(imgSrc, scaledW, scaledH)
+            }
+
+            val nextEdgeCursor = if (lineIsRtl) targetBounds.endX.toFloat() - marginRight
+            else targetBounds.startX.toFloat() + marginLeft
+            return ImageLayoutResult(
+                bounds = targetBounds,
+                durY = imgLine.lineBottom + padV,
+                cursor = nextEdgeCursor,
+            )
+        }
+
+        // Tiny inline icon/glyph: preserve inline flow with a clean horizontal gap so letters never clip or crowd
+        val inlineGapPx = (paint.textSize * 0.28f).coerceIn(6f, 16f)
         val (imgW, _) = ImageLayoutProvider.fillImageSize(
             imgWidth, imgHeight, imgSrc, 2 * targetImgHeight, targetImgHeight
         )
@@ -1166,9 +1263,9 @@ object TextLayoutProvider {
 
         //是否在行剩余空间的范围内
         val fits = if (lineIsRtl) {
-            imgLeft >= currentBounds.startX + marginLeft
+            imgLeft - inlineGapPx >= currentBounds.startX + marginLeft
         } else {
-            imgRight <= currentBounds.endX  - marginRight
+            imgRight + inlineGapPx <= currentBounds.endX - marginRight
         }
         //当前图片所在行
         val lastLine = paragraphLines.lastOrNull()?.line
@@ -1176,12 +1273,13 @@ object TextLayoutProvider {
             lastLine.textChars.add(
                 TextChar(imgSrc, imgLeft, imgRight, isImage = true)
             )
-            return ImageLayoutResult(currentBounds, durY, cursor = if (lineIsRtl) imgLeft else imgRight)
+            return ImageLayoutResult(
+                currentBounds,
+                durY,
+                cursor = if (lineIsRtl) imgLeft - inlineGapPx else imgRight + inlineGapPx,
+            )
         }
 
-        // 用 paint 指标算行高/descent（对齐 processMixedLine:303-304）
-        val actualLineHeight = paint.textHeight * lineSpacingExtra * lineHeightParam
-        val actualDescent = paint.descent() * lineSpacingExtra * lineHeightParam
         var targetBounds = currentBounds
         var targetY = durY
 
@@ -1234,7 +1332,7 @@ object TextLayoutProvider {
         newLine.upTopBottom(targetY, actualLineHeight, actualDescent)
         paragraphLines.add(LineRecord(newLine, targetBounds, isFirstLineOfParagraph))
         return ImageLayoutResult(targetBounds, targetY + actualLineHeight,
-            if (lineIsRtl) newImgLeft else newImgRight)
+            if (lineIsRtl) newImgLeft - inlineGapPx else newImgRight + inlineGapPx)
     }
 
 

@@ -87,7 +87,9 @@ fun HomeShelfsPanel(
     var selectedTab by viewModel.selectedTab
     val shelves by viewModel.shelves.collectAsStateWithLifecycle()
     val selectionMode by viewModel.selectionMode.collectAsStateWithLifecycle()
-    val activeQuickFilter by viewModel.activeQuickFilter.collectAsStateWithLifecycle()
+    val autoShelves by viewModel.smartAutoShelves.collectAsStateWithLifecycle()
+    val selectedAutoShelfId by viewModel.selectedAutoShelfId.collectAsStateWithLifecycle()
+    val filterState by viewModel.filterState.collectAsStateWithLifecycle()
 
     val selectedBooks by viewModel.selectedBooks.collectAsStateWithLifecycle()
     val appPreferences by viewModel.appPreferences.collectAsStateWithLifecycle()
@@ -120,7 +122,10 @@ fun HomeShelfsPanel(
         } else {
             headerTop
         }
-        val shelvesHeightDp = if (shelvesHeightPx > 0) {
+        val hasVisibleShelfChips = shelves.isNotEmpty() || autoShelves.isNotEmpty() || !filterState.isEmpty
+        val shelvesHeightDp = if (!hasVisibleShelfChips) {
+            0.dp
+        } else if (shelvesHeightPx > 0) {
             with(density) { shelvesHeightPx.toDp() }
         } else {
             50.dp
@@ -128,7 +133,7 @@ fun HomeShelfsPanel(
         val restHeaderHeight = if (selectionMode) {
             headerTop
         } else {
-            headerRowHeightDp + shelvesHeightDp + 2.dp
+            headerRowHeightDp + shelvesHeightDp + (if (hasVisibleShelfChips) 2.dp else 0.dp)
         }
 
         Box(
@@ -211,7 +216,7 @@ fun HomeShelfsPanel(
                     }
 
                     androidx.compose.animation.AnimatedVisibility(
-                        visible = !selectionMode,
+                        visible = !selectionMode && hasVisibleShelfChips,
                         enter = fadeIn(tween(180)) + expandVertically(tween(200)),
                         exit = fadeOut(tween(140)) + shrinkVertically(tween(160)),
                         modifier = Modifier
@@ -222,12 +227,32 @@ fun HomeShelfsPanel(
                             appPreferences = appPreferences!!,
                             shelves = shelves,
                             selectedTab = selectedTab,
-                            activeQuickFilter = activeQuickFilter,
-                            onQuickFilterSelected = { filter ->
-                                viewModel.selectFormatFilter(filter)
+                            autoShelves = autoShelves,
+                            selectedAutoShelfId = selectedAutoShelfId,
+                            filterState = filterState,
+                            onAllSelected = {
+                                viewModel.selectAllTab()
                             },
                             onTabSelected = { index ->
                                 selectedTab = index
+                            },
+                            onAutoShelfSelected = { autoShelf ->
+                                viewModel.selectAutoShelf(autoShelf)
+                            },
+                            onDismissAutoShelf = { autoShelf ->
+                                viewModel.dismissAutoShelf(autoShelf)
+                            },
+                            onSaveAutoShelfAsShelf = { autoShelf ->
+                                viewModel.saveAutoShelfAsShelf(autoShelf)
+                            },
+                            onRemoveFormatFilter = { fmt ->
+                                viewModel.toggleFormatFilter(fmt)
+                            },
+                            onRemoveOriginFilter = { origin ->
+                                viewModel.toggleOriginFilter(origin)
+                            },
+                            onRemoveOfflineAudioFilter = {
+                                viewModel.toggleOfflineAudioFilter()
                             },
                             onShowAddShelfDialog = {
                                 viewModel.clearBookSelection()

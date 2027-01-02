@@ -86,7 +86,8 @@ fun FloatingMenuCard(
     horizontalMargin: Dp = 16.dp,
     showScrim: Boolean = true,
     containerColor: Color = MaterialTheme.colorScheme.surfaceContainerLow,
-    tonalElevation: Dp = 4.dp,
+    tonalElevation: Dp = 0.dp,
+    shadowElevation: Dp = 0.dp,
     onExited: (() -> Unit)? = null,
     header: (@Composable ColumnScope.() -> Unit)? = null,
     content: @Composable ColumnScope.() -> Unit,
@@ -346,7 +347,7 @@ fun FloatingMenuCard(
                 shape = cardShape,
                 color = containerColor,
                 tonalElevation = tonalElevation,
-                shadowElevation = 6.dp,
+                shadowElevation = shadowElevation,
                 modifier = Modifier
                     .widthIn(max = 560.dp)
                     .fillMaxWidth()

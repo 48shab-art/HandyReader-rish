@@ -26,6 +26,7 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.Spacer
@@ -44,7 +45,10 @@ import androidx.compose.foundation.layout.union
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.wrapContentHeight
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.ErrorOutline
@@ -556,11 +560,15 @@ fun HomeScreen(
         }
 
     val importFileLauncher =
-        rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri: Uri? ->
-            if (uri != null) {
-                viewModel.importSingleFile(uri)
+        rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris: List<Uri> ->
+            if (uris.isNotEmpty()) {
+                viewModel.importMultipleFiles(uris)
             }
         }
+    var showSmartFilterSheet by remember { mutableStateOf(false) }
+    BackHandler(enabled = isActiveRoute && showSmartFilterSheet) {
+        showSmartFilterSheet = false
+    }
 
     LaunchedEffect(selectedTab, isActiveRoute) {
         if (!isActiveRoute) return@LaunchedEffect
@@ -754,7 +762,7 @@ fun HomeScreen(
                                     viewModel.openLibraryOptions(LibraryOptionsTab.LAYOUT)
                                 },
                                 onOpenFilterOptions = {
-                                    viewModel.openLibraryOptions(LibraryOptionsTab.FILTER)
+                                    showSmartFilterSheet = true
                                 },
                                 totalBooks = books.size,
                                 currentShelfBookCount = booksInShelf.size,
@@ -1131,6 +1139,8 @@ fun HomeScreen(
                                     "application/pdf",
                                     "application/x-mobipocket-ebook",
                                     "application/vnd.amazon.mobi8-ebook",
+                                    "text/markdown",
+                                    "text/x-markdown",
                                     "text/plain",
                                     "text/html",
                                     "application/xhtml+xml",
@@ -1176,6 +1186,164 @@ fun HomeScreen(
                     viewModel.dismissLibraryOptions()
                 },
             )
+
+            val smartFilterState by viewModel.filterState.collectAsStateWithLifecycle()
+            val smartFilterOptions by viewModel.filterOptions.collectAsStateWithLifecycle()
+            var showAddShelfFromFilter by remember { mutableStateOf(false) }
+            var newShelfNameFromFilter by remember { mutableStateOf("") }
+
+            if (showAddShelfFromFilter) {
+                com.wxn.reader.presentation.sharedComponents.dialogs.AddShelfDialog(
+                    newShelfName = newShelfNameFromFilter,
+                    onShelfNameChange = { newShelfNameFromFilter = it },
+                    shelves = shelves.map { it.name },
+                    onAddShelf = { trimmedName ->
+                        val trimmed = trimmedName.trim()
+                        if (trimmed.isNotEmpty()) {
+                            viewModel.addShelf(trimmed)
+                        }
+                        showAddShelfFromFilter = false
+                        newShelfNameFromFilter = ""
+                    },
+                    onDismiss = {
+                        showAddShelfFromFilter = false
+                        newShelfNameFromFilter = ""
+                    },
+                )
+            }
+
+            com.wxn.reader.presentation.sharedComponents.FloatingMenuCard(
+                visible = showSmartFilterSheet,
+                onDismiss = { showSmartFilterSheet = false },
+                bottomClearance = floatingBottomClearance,
+                tonalElevation = 0.dp,
+                shadowElevation = 0.dp,
+                compactHeightFraction = 0.45f,
+                maxHeightFraction = 0.72f,
+                header = {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 20.dp, vertical = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                    ) {
+                        Text(
+                            text = stringResource(R.string.lib_filter_title),
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.Bold,
+                        )
+                        if (!smartFilterState.isEmpty) {
+                            androidx.compose.material3.TextButton(
+                                onClick = { viewModel.clearLibraryFilters() },
+                            ) {
+                                Text(text = stringResource(R.string.lib_filter_clear))
+                            }
+                        }
+                    }
+                },
+            ) {
+                val showFormatSection = smartFilterOptions.availableFormats.size > 1
+                val showOriginSection = smartFilterOptions.availableOrigins.size >= 2
+                val showAudioSection = smartFilterOptions.hasOfflineAudioBooks
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .verticalScroll(rememberScrollState())
+                        .padding(horizontal = 20.dp, vertical = 8.dp),
+                    verticalArrangement = Arrangement.spacedBy(14.dp),
+                ) {
+                    if (showFormatSection) {
+                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Text(
+                                text = stringResource(R.string.lib_filter_format),
+                                style = MaterialTheme.typography.labelLarge,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                fontWeight = FontWeight.SemiBold,
+                            )
+                            androidx.compose.foundation.layout.FlowRow(
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalArrangement = Arrangement.spacedBy(4.dp),
+                            ) {
+                                smartFilterOptions.availableFormats.forEach { fmt ->
+                                    val selected = fmt in smartFilterState.formats
+                                    androidx.compose.material3.FilterChip(
+                                        selected = selected,
+                                        onClick = { viewModel.toggleFormatFilter(fmt) },
+                                        label = { Text(fmt) },
+                                    )
+                                }
+                            }
+                        }
+                    }
+                    if (showOriginSection) {
+                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Text(
+                                text = stringResource(R.string.lib_filter_origin),
+                                style = MaterialTheme.typography.labelLarge,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                fontWeight = FontWeight.SemiBold,
+                            )
+                            androidx.compose.foundation.layout.FlowRow(
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalArrangement = Arrangement.spacedBy(4.dp),
+                            ) {
+                                smartFilterOptions.availableOrigins.forEach { origin ->
+                                    val selected = origin in smartFilterState.origins
+                                    androidx.compose.material3.FilterChip(
+                                        selected = selected,
+                                        onClick = { viewModel.toggleOriginFilter(origin) },
+                                        label = { Text(origin) },
+                                    )
+                                }
+                            }
+                        }
+                    }
+                    if (showAudioSection) {
+                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Text(
+                                text = stringResource(R.string.lib_filter_audio),
+                                style = MaterialTheme.typography.labelLarge,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                fontWeight = FontWeight.SemiBold,
+                            )
+                            androidx.compose.material3.FilterChip(
+                                selected = smartFilterState.offlineAudioOnly,
+                                onClick = { viewModel.toggleOfflineAudioFilter() },
+                                label = { Text(stringResource(R.string.lib_filter_offline_audio)) },
+                            )
+                        }
+                    }
+                    if (!showFormatSection && !showOriginSection && !showAudioSection) {
+                        Text(
+                            text = "Add a few more books to filter by format, source, or offline audio.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        androidx.compose.material3.OutlinedButton(
+                            onClick = {
+                                showSmartFilterSheet = false
+                                showAddShelfFromFilter = true
+                            },
+                            shape = CircleShape,
+                        ) {
+                            Text(text = stringResource(R.string.lib_add_shelf_pill))
+                        }
+                        Button(
+                            onClick = { showSmartFilterSheet = false },
+                            shape = CircleShape,
+                        ) {
+                            Text(text = "Done")
+                        }
+                    }
+                }
+            }
 
             // Docked Now Playing Mini-Bar pill & Pill-to-Sheet morphing container (Home, Library & Mine)
             val uiLabState by com.wxn.reader.data.source.local.UiLabPreferences.state.collectAsStateWithLifecycle()

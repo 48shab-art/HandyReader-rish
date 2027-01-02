@@ -155,7 +155,8 @@ fun ReaderTranslateBottomSheet(
         maxHeightFraction = 0.75f,
         showScrim = true,
         containerColor = cardBg,
-        tonalElevation = if (isAmoled) 0.dp else 4.dp,
+        tonalElevation = 0.dp,
+        shadowElevation = 0.dp,
         header = {
             // Shared pinned header (icon + title + concise subtitle + Saved offline badge + close)
             Row(

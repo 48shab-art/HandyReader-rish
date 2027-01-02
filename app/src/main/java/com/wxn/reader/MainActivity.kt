@@ -213,10 +213,47 @@ class MainActivity : BaseActivity() {
             intent.removeExtra(TtsDownloadPriorityCoordinator.EXTRA_OPEN_OFFLINE_DOWNLOADS)
             pendingNavRoute.value = Screens.AudioOfflineManagerScreen.route
         }
-        if (intent?.action == Intent.ACTION_VIEW) {
-            val uri: Uri? = intent.data ?: intent.clipData?.getItemAt(0)?.uri
-            if (uri != null) {
-                externalIntentBridge.submit(uri)
+        when (intent?.action) {
+            Intent.ACTION_VIEW -> {
+                val uri: Uri? = intent.data ?: intent.clipData?.getItemAt(0)?.uri
+                if (uri != null) {
+                    externalIntentBridge.submit(uri)
+                }
+            }
+            Intent.ACTION_SEND -> {
+                val uri: Uri? = if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.TIRAMISU) {
+                    intent.getParcelableExtra(Intent.EXTRA_STREAM, Uri::class.java)
+                } else {
+                    @Suppress("DEPRECATION")
+                    intent.getParcelableExtra(Intent.EXTRA_STREAM)
+                } ?: intent.clipData?.getItemAt(0)?.uri
+                if (uri != null) {
+                    externalIntentBridge.submit(uri)
+                }
+            }
+            Intent.ACTION_SEND_MULTIPLE -> {
+                val uris = ArrayList<Uri>()
+                val extraList: ArrayList<Uri>? = if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.TIRAMISU) {
+                    intent.getParcelableArrayListExtra(Intent.EXTRA_STREAM, Uri::class.java)
+                } else {
+                    @Suppress("DEPRECATION")
+                    intent.getParcelableArrayListExtra(Intent.EXTRA_STREAM)
+                }
+                if (!extraList.isNullOrEmpty()) {
+                    uris.addAll(extraList)
+                } else {
+                    val clip = intent.clipData
+                    if (clip != null) {
+                        for (i in 0 until clip.itemCount) {
+                            clip.getItemAt(i)?.uri?.let { uris.add(it) }
+                        }
+                    }
+                }
+                if (uris.size == 1) {
+                    externalIntentBridge.submit(uris.first())
+                } else if (uris.size > 1) {
+                    pendingSharedUrisFlow.value = uris.toList()
+                }
             }
         }
     }
@@ -247,5 +284,6 @@ class MainActivity : BaseActivity() {
 
     companion object {
         var inReadPage = false
+        val pendingSharedUrisFlow = kotlinx.coroutines.flow.MutableStateFlow<List<Uri>>(emptyList())
     }
 }

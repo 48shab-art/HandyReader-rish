@@ -216,7 +216,8 @@ fun LibraryFabSpeedDialMenu(
         ) {
             LibraryMenuCapsulePill(
                 icon = Icons.Rounded.NoteAdd,
-                label = "New File",
+                label = stringResource(R.string.fab_new_note),
+                subtitle = stringResource(R.string.fab_new_note_desc),
                 onClick = {
                     onDismiss()
                     onCreateNewFileClick()
@@ -224,7 +225,8 @@ fun LibraryFabSpeedDialMenu(
             )
             LibraryMenuCapsulePill(
                 icon = Icons.Rounded.UploadFile,
-                label = stringResource(R.string.import_file),
+                label = stringResource(R.string.fab_add_books),
+                subtitle = stringResource(R.string.fab_add_books_desc),
                 onClick = {
                     onDismiss()
                     onImportFileClick()
@@ -232,7 +234,8 @@ fun LibraryFabSpeedDialMenu(
             )
             LibraryMenuCapsulePill(
                 icon = Icons.Rounded.CreateNewFolder,
-                label = stringResource(R.string.add_scan_directory),
+                label = stringResource(R.string.fab_add_folder),
+                subtitle = stringResource(R.string.fab_add_folder_desc),
                 onClick = {
                     onDismiss()
                     onAddScanDirClick()
@@ -254,6 +257,7 @@ fun LibraryFabSpeedDialMenu(
 private fun LibraryMenuCapsulePill(
     icon: ImageVector,
     label: String,
+    subtitle: String? = null,
     onClick: () -> Unit,
 ) {
     val isAmoled = com.wxn.reader.ui.theme.LocalAmoledBlack.current
@@ -267,7 +271,7 @@ private fun LibraryMenuCapsulePill(
         modifier = Modifier.heightIn(min = 56.dp),
     ) {
         Row(
-            modifier = Modifier.padding(horizontal = 22.dp, vertical = 16.dp),
+            modifier = Modifier.padding(horizontal = 22.dp, vertical = if (subtitle != null) 11.dp else 16.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Icon(
@@ -276,12 +280,22 @@ private fun LibraryMenuCapsulePill(
                 modifier = Modifier.size(24.dp),
             )
             Spacer(modifier = Modifier.width(12.dp))
-            Text(
-                text = label,
-                style = MaterialTheme.typography.titleMedium,
-                fontWeight = FontWeight.SemiBold,
-                maxLines = 1,
-            )
+            Column {
+                Text(
+                    text = label,
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1,
+                )
+                if (!subtitle.isNullOrBlank()) {
+                    Text(
+                        text = subtitle,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.78f),
+                        maxLines = 1,
+                    )
+                }
+            }
         }
     }
 }
