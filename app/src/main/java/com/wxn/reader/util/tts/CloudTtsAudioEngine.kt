@@ -470,7 +470,7 @@ class CloudTtsAudioEngine(
         ) {
             isPlayingFlag = false
             listener?.onError(
-                message = "Add a Gemini API key in Engines & Voices, or continue with Edge.",
+                message = "Add a Gemini API key to use Gemini AI, or continue with Microsoft Voices.",
                 isApiKeyMissing = true,
                 isNetworkIssue = false,
             )
@@ -1210,6 +1210,8 @@ class CloudTtsAudioEngine(
                 player.clearMediaItems()
                 val item = MediaItem.fromUri(Uri.fromFile(wavFile))
                 player.setMediaItem(item, startOffsetMs.coerceAtLeast(0L))
+                // Speaker headroom cap: prevent tiny phone speakers from clipping hot Edge/Gemini peaks
+                player.volume = if (usedEngine == TTSEngineType.EDGE_TTS) 0.90f else 0.95f
                 applySpeedOnMain(player, speed)
                 player.prepare()
                 player.playWhenReady = true

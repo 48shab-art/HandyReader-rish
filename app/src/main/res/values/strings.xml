@@ -516,9 +516,9 @@
     <string name="notification_permission_cancel">Cancel</string>
     
     <!-- Notification Permission Explanation Dialog -->
-    <string name="notification_permission_explanation_title">Enable Notifications for TTS</string>
-    <string name="notification_permission_explanation_message">To use Text-to-Speech functionality, HandyReader needs to display a notification with playback controls. This allows you to control TTS playback even when the app is in the background.</string>
-    <string name="notification_permission_continue">Continue</string>
+    <string name="notification_permission_explanation_title">Show playback controls on your lock screen?</string>
+    <string name="notification_permission_explanation_message">Lets you pause or skip when the app is closed. No promotional alerts, ever.</string>
+    <string name="notification_permission_continue">Turn On Controls</string>
 
     <string name="feedback">Feedback</string>
     <string name="feedback_label_name">Nickname</string>
@@ -543,12 +543,12 @@
     <string name="tts_no_model">No model selected</string>
 
     <!-- TTS Engine Settings -->
-    <string name="tts_engine_system">System Default</string>
-    <string name="tts_engine_system_short">System</string>
-    <string name="tts_engine_gemini">Gemini 3.8</string>
-    <string name="tts_engine_edge">Edge TTS</string>
-    <string name="tts_engine_offline_ai">Offline Voices</string>
-    <string name="tts_error_gemini_api_key_missing">Gemini API key is missing. Add it in TTS Settings to use Gemini 3.8 TTS.</string>
+    <string name="tts_engine_system">Instant Phone Voices</string>
+    <string name="tts_engine_system_short">Offline</string>
+    <string name="tts_engine_gemini">Gemini AI</string>
+    <string name="tts_engine_edge">Microsoft Voices</string>
+    <string name="tts_engine_offline_ai">Offline</string>
+    <string name="tts_error_gemini_api_key_missing">Add a Gemini API key to use Gemini AI, or switch to Microsoft Voices.</string>
     <string name="tts_gemini_api_key_label">Gemini API Key</string>
     <string name="tts_gemini_api_key_placeholder">Paste AIza… API key</string>
     <string name="tts_gemini_model_label">Model</string>
@@ -556,12 +556,12 @@
     <string name="tts_gemini_style_prompt_label">Narrator Style Prompt</string>
     <string name="tts_gemini_style_prompt_placeholder">e.g. Warm, calm audiobook narrator with natural pauses</string>
     <string name="tts_gemini_style_prompt_helper">Guides tone &amp; pacing — never read aloud</string>
-    <string name="tts_edge_voice_label">Neural Voice</string>
-    <string name="tts_edge_free_badge">Free online neural TTS · No API key needed</string>
-    <string name="tts_system_offline_badge">Offline device TTS · Works without internet</string>
+    <string name="tts_edge_voice_label">Microsoft Voice</string>
+    <string name="tts_edge_free_badge">Free · Online · No API key needed</string>
+    <string name="tts_system_offline_badge">Ready now · Basic phone voice · No internet needed</string>
     <string name="tts_fallback_policy_label">Fallback Policy</string>
     <string name="tts_fallback_strict_lock">Strict Lock</string>
-    <string name="tts_fallback_auto_edge">Auto Edge</string>
+    <string name="tts_fallback_auto_edge">Auto Microsoft</string>
     <string name="tts_fallback_offline_only">Offline Only</string>
     <string name="tts_settings_title">Audio Controls</string>
     <string name="tts_open_settings">Settings</string>
@@ -580,10 +580,10 @@
     <string name="tts_chapter_offline_ready">Saved</string>
     <string name="tts_chapter_offline_ready_size">Saved · %1$s</string>
     <string name="tts_download_choose_quality">Download Chapter Audio</string>
-    <string name="tts_download_hq_gemini">High Quality (Gemini)</string>
+    <string name="tts_download_hq_gemini">High Quality (Gemini AI)</string>
     <string name="tts_download_hq_gemini_desc">Natural studio voice · uses Gemini API key</string>
-    <string name="tts_download_fast_edge">Fast (Edge TTS)</string>
-    <string name="tts_download_fast_edge_desc">Free neural voice · fast download</string>
+    <string name="tts_download_fast_edge">Fast (Microsoft Voices)</string>
+    <string name="tts_download_fast_edge_desc">Free online voice · fast download</string>
     <string name="tts_delete_offline_audio">Remove Offline Audio</string>
     <string name="tts_delete_offline_audio_desc">Delete cached audio for this chapter (%1$s)?</string>
     <string name="tts_now_playing_cover">Cover</string>
@@ -892,7 +892,7 @@
     <string name="shelves_failed_to_move">Failed to move shelf: %1$s</string>
     <string name="font_delete_failed">Delete failed: %1$s</string>
     <string name="audiobook_exoplayer_init_error">Error initializing ExoPlayer</string>
-    <string name="speaker_edge_tts">Edge TTS</string>
+    <string name="speaker_edge_tts">Microsoft Voices</string>
     <string name="speaker_select_speaker">Select Speaker</string>
     <string name="speaker_setting">Setting</string>
     <string name="speaker_tts_audio_format">TTS Audio Format</string>
@@ -1174,9 +1174,9 @@
     <string name="home_background_clear">Reset</string>
     <string name="color_schemes_label">Color Schemes</string>
     <string name="download_records_title">Download Records</string>
-    <string name="gemini_voices_count">%1$d Gemini 3.8 voices</string>
-    <string name="edge_voices_count">%1$d neural voices</string>
-    <string name="gemini_voices_picker_hint">All 30 Gemini 3.8 voices · tap to select</string>
+    <string name="gemini_voices_count">%1$d Gemini AI voices</string>
+    <string name="edge_voices_count">%1$d Microsoft voices</string>
+    <string name="gemini_voices_picker_hint">All 30 Gemini AI voices · tap to select</string>
     <string name="gemini_search_voices_placeholder">Filter voices by name or tone…</string>
     <string name="player_layout_classic_desc">Centered morphing Play/Pause flanked by circular Prev/Next</string>
     <string name="player_layout_asymmetric_desc">Wide PLAY capsule on row 1, Next &amp; wavy scrubber on row 2</string>
@@ -1201,7 +1201,7 @@
     <string name="tts_download_notif_progress">Chunk %1$d of %2$d (%3$d%%)</string>
     <string name="tts_download_notif_done">Offline chapter ready (%1$s)</string>
     <string name="tts_download_notif_failed">Download failed: %1$s</string>
-    <string name="tts_download_offline_neural">Offline Neural (On-Device)</string>
+    <string name="tts_download_offline_neural">HD Offline (On-Device)</string>
     <string name="tts_download_offline_neural_desc">Local sherpa-onnx CPU render · zero network or API usage</string>
     <string name="audio_pool_limit_label">Auto-Cache Pool Limit</string>
     <string name="audio_pool_limit_desc">Max storage for unpinned live-cached chapters; downloaded chapters stay pinned</string>
@@ -1231,14 +1231,14 @@
     <string name="tts_rebuild_chapter_done">Chapter audio rebuilt</string>
     <string name="tts_rebuild_chapter_failed">Rebuild failed: %1$s</string>
     <string name="tts_loading">Loading…</string>
-    <string name="tts_continue_on_edge">Continue on Edge</string>
+    <string name="tts_continue_on_edge">Switch to Microsoft</string>
     <string name="tts_playing_saved_switch_pill">Playing saved (%1$s) · Switch to %2$s</string>
     <string name="tts_saved_other_voices">Saved: %1$s</string>
     <string name="tts_preview_from_your_book">From your book</string>
     <string name="tts_preview_no_sample_yet">Hear in chapter (no sample yet)</string>
-    <string name="tts_manage_offline_models">Manage Offline Neural Models</string>
-    <string name="tts_no_offline_model_selected">Select Offline Neural model</string>
-    <string name="tts_no_offline_model_downloaded">No on-device neural model downloaded yet</string>
+    <string name="tts_manage_offline_models">Manage HD Offline Voices</string>
+    <string name="tts_no_offline_model_selected">Select HD Offline voice</string>
+    <string name="tts_no_offline_model_downloaded">No HD offline voice downloaded yet</string>
     <string name="tts_offline_speakers_label">On-device voices</string>
     <string name="tts_gemini_capacity_title">Gemini Capacity</string>
     <string name="tts_gemini_resets_label">Resets 1:30 PM</string>
@@ -1252,4 +1252,10 @@
     <string name="tts_auto_minimize_title">Auto-Minimize on Fixed Pages</string>
     <string name="tts_auto_minimize_desc">Shrink player to corner pill on paginated pages so text stays clear</string>
     <string name="tts_live_captions_label">Live Captions</string>
+    <string name="tts_offline_rescue_msg">You\'re offline — online voices need internet.</string>
+    <string name="tts_play_offline">Play Offline</string>
+    <string name="tts_add_api_key">Add Key</string>
+    <string name="notif_soft_not_now">Not Now</string>
+    <string name="notif_enable_lockscreen_pill">Enable lock-screen controls</string>
+    <string name="minibar_swipe_left_hint">Swipe left to close</string>
 </resources>

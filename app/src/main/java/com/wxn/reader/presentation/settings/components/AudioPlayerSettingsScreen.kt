@@ -251,14 +251,14 @@ fun AudioEnginesVoicesScreen(
                                 val label = when (engine) {
                                     TTSEngineType.GEMINI -> stringResource(R.string.tts_engine_gemini)
                                     TTSEngineType.EDGE_TTS -> stringResource(R.string.tts_engine_edge)
-                                    TTSEngineType.SYSTEM -> stringResource(R.string.tts_engine_system_short)
-                                    TTSEngineType.OFFLINE_NEURAL_AI -> stringResource(R.string.tts_engine_offline_ai)
+                                    TTSEngineType.SYSTEM -> "Phone Voice"
+                                    TTSEngineType.OFFLINE_NEURAL_AI -> "HD Offline"
                                 }
                                 val subtitle = when (engine) {
-                                    TTSEngineType.GEMINI -> "Studio AI"
-                                    TTSEngineType.EDGE_TTS -> "Free cloud"
-                                    TTSEngineType.SYSTEM -> "Device TTS"
-                                    TTSEngineType.OFFLINE_NEURAL_AI -> "On-device"
+                                    TTSEngineType.GEMINI -> "Natural · API key"
+                                    TTSEngineType.EDGE_TTS -> "Free · Online"
+                                    TTSEngineType.SYSTEM -> "Ready now · Basic"
+                                    TTSEngineType.OFFLINE_NEURAL_AI -> "One-time download"
                                 }
                                 val icon = when (engine) {
                                     TTSEngineType.GEMINI -> Icons.Rounded.AutoAwesome
@@ -760,14 +760,17 @@ fun AudioEnginesVoicesScreen(
                                     )
                                     FilledTonalButton(
                                         onClick = {
-                                            val trimmed = apiKeyDraft.trim()
+                                            val trimmed = apiKeyDraft.trim().replace(Regex("\\s+"), "")
                                             if (trimmed.isNotEmpty() && viewModel.addGeminiApiKey(trimmed)) {
                                                 apiKeyDraft = ""
                                             }
                                         },
-                                        enabled = apiKeyDraft.trim().isNotEmpty() &&
-                                            savedApiKeys.size < GeminiTtsCredentialStore.MAX_KEYS &&
-                                            !savedApiKeys.contains(apiKeyDraft.trim()),
+                                        enabled = run {
+                                            val cleaned = apiKeyDraft.trim().replace(Regex("\\s+"), "")
+                                            cleaned.isNotEmpty() &&
+                                                savedApiKeys.size < GeminiTtsCredentialStore.MAX_KEYS &&
+                                                !savedApiKeys.contains(cleaned)
+                                        },
                                         shape = CircleShape,
                                     ) {
                                         Text("Add")
@@ -1129,7 +1132,7 @@ fun AudioEnginesVoicesScreen(
                     TTSEngineType.OFFLINE_NEURAL_AI -> {
                         Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                             AudioSectionHeader(
-                                title = stringResource(R.string.tts_engine_offline_ai),
+                                title = "HD Offline Voices",
                                 modifier = Modifier.padding(bottom = 6.dp),
                             )
                             Surface(
@@ -2595,8 +2598,8 @@ fun AudioOfflineManagerScreen(
                                     if (firstCh != null && !book.fileType.equals("pdf", ignoreCase = true)) {
                                         val displayLabel = when (firstCh.engine) {
                                             TTSEngineType.GEMINI.name -> "Gemini ${firstCh.voice.substringBefore("_")}"
-                                            TTSEngineType.EDGE_TTS.name -> "Edge ${TtsVoiceCatalog.findEdgeVoice(firstCh.voice).displayName}"
-                                            TTSEngineType.OFFLINE_NEURAL_AI.name -> "Offline Neural"
+                                            TTSEngineType.EDGE_TTS.name -> "Microsoft ${TtsVoiceCatalog.findEdgeVoice(firstCh.voice).displayName}"
+                                            TTSEngineType.OFFLINE_NEURAL_AI.name -> "HD Offline"
                                             else -> firstCh.voice
                                         }
                                         com.wxn.reader.presentation.mainReader.MainReadViewModel.requestOfflineOpen(
@@ -2630,8 +2633,8 @@ fun AudioOfflineManagerScreen(
                                     if (!book.fileType.equals("pdf", ignoreCase = true)) {
                                         val displayLabel = when (ch.engine) {
                                             TTSEngineType.GEMINI.name -> "Gemini ${ch.voice.substringBefore("_")}"
-                                            TTSEngineType.EDGE_TTS.name -> "Edge ${TtsVoiceCatalog.findEdgeVoice(ch.voice).displayName}"
-                                            TTSEngineType.OFFLINE_NEURAL_AI.name -> "Offline Neural"
+                                            TTSEngineType.EDGE_TTS.name -> "Microsoft ${TtsVoiceCatalog.findEdgeVoice(ch.voice).displayName}"
+                                            TTSEngineType.OFFLINE_NEURAL_AI.name -> "HD Offline"
                                             else -> ch.voice
                                         }
                                         com.wxn.reader.presentation.mainReader.MainReadViewModel.requestOfflineOpen(

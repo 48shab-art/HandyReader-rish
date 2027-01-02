@@ -14,24 +14,27 @@ import kotlin.math.tanh
  * Fast, zero-quota Kotlin PCM polish pass applied once when saving synthesized Gemini 24 kHz
  * 16-bit PCM chunks to disk:
  * 1. Trims dead-air leading/trailing silence while preserving natural breathing margins.
- * 2. Applies a gentle 5-7 kHz high-frequency de-harshing biquad shelf (-3 dB @ 6 kHz).
- * 3. Matches active-speech RMS loudness (~-16 LUFS / -16 dBFS) with a soft tanh peak limiter.
+ * 2. Gently tames 3.5-6.5 kHz phone-speaker resonance (peaking EQ + light treble shelf).
+ * 3. Matches active-speech RMS loudness (~-18.5 dBFS) with a soft tanh peak limiter (~0.82 ceiling).
  * 4. Applies ~15 ms cosine fade-in / fade-out edge ramps to eliminate boundary clicks.
  */
 object GeminiPcmPolish {
 
-    const val POLISH_VERSION = 2
+    const val POLISH_VERSION = 3
 
     private const val SILENCE_TRIM_THRESHOLD = 0.0025f // ~ -52 dBFS
     private const val ACTIVE_SPEECH_FLOOR = 0.01f     // ~ -40 dBFS
-    private const val TARGET_ACTIVE_RMS = 0.1585f     // ~ -16 LUFS
+    private const val TARGET_ACTIVE_RMS = 0.118f      // ~ -18.5 dBFS (clean phone-speaker headroom)
     private const val MIN_GAIN = 0.55f
-    private const val MAX_GAIN = 1.25f
-    private const val LIMITER_KNEE = 0.80f
-    private const val LIMITER_HEADROOM = 0.18f
-    private const val DEHARSH_FREQ_HZ = 6000.0
-    private const val DEHARSH_GAIN_DB = -3.0
-    private const val DEHARSH_SLOPE = 0.85
+    private const val MAX_GAIN = 1.10f
+    private const val LIMITER_KNEE = 0.68f
+    private const val LIMITER_HEADROOM = 0.14f        // asymptotic ceiling ~0.82 (-1.7 dBFS)
+    private const val DEHARSH_FREQ_HZ = 6200.0
+    private const val DEHARSH_GAIN_DB = -1.8
+    private const val DEHARSH_SLOPE = 0.90
+    private const val SPEAKER_RESONANCE_FREQ_HZ = 4600.0
+    private const val SPEAKER_RESONANCE_GAIN_DB = -2.0
+    private const val SPEAKER_RESONANCE_Q = 1.10
     private const val FADE_MS = 15
     private const val LEAD_PAD_MS = 65
     private const val TRAIL_PAD_MS = 120
@@ -61,12 +64,20 @@ object GeminiPcmPolish {
             samples.copyOfRange(trimmedStartFrame * channels, trimmedEndFrame * channels)
         }
 
-        // 2. Gentle 5-7 kHz high-frequency de-harshing shelf (per channel)
+        // 2. Gently tame harsh 3.5-6.5 kHz phone-speaker resonance + light treble shelf (per channel)
         if (sampleRate >= 16000) {
+            applyPeakingEqPerChannel(
+                samples = trimmed,
+                channels = channels,
+                sampleRate = sampleRate,
+                freqHz = SPEAKER_RESONANCE_FREQ_HZ,
+                gainDb = SPEAKER_RESONANCE_GAIN_DB,
+                q = SPEAKER_RESONANCE_Q,
+            )
             applyHighShelfPerChannel(trimmed, channels, sampleRate)
         }
 
-        // 3. Active-speech RMS normalization (~ -16 LUFS) + soft tanh peak limiter
+        // 3. Active-speech RMS normalization (~ -18.5 dBFS) + soft tanh peak limiter (~0.82 ceiling)
         val activeRms = measureActiveSpeechRms(trimmed, channels, sampleRate)
         val gain = if (activeRms > 0.001f) {
             (TARGET_ACTIVE_RMS / activeRms).coerceIn(MIN_GAIN, MAX_GAIN)
@@ -147,6 +158,115 @@ object GeminiPcmPolish {
             start = (start - remaining).coerceAtLeast(0)
         }
         return start to end
+    }
+
+    /**
+     * Gentle peaking EQ biquad filter (Audio EQ Cookbook) to soften harsh 3.5-6.5 kHz
+     * phone-speaker resonance while keeping speech intelligible and crisp.
+     */
+    private fun applyPeakingEqPerChannel(
+        samples: FloatArray,
+        channels: Int,
+        sampleRate: Int,
+        freqHz: Double,
+        gainDb: Double,
+        q: Double,
+    ) {
+        val fc = freqHz.coerceAtMost(sampleRate * 0.42)
+        val a = 10.0.pow(gainDb / 40.0)
+        val w0 = 2.0 * PI * fc / sampleRate.toDouble()
+        val cosW0 = cos(w0)
+        val alpha = sin(w0) / (2.0 * q.coerceAtLeast(0.1))
+
+        val b0 = 1.0 + alpha * a
+        val b1 = -2.0 * cosW0
+        val b2 = 1.0 - alpha * a
+        val a0 = 1.0 + alpha / a
+        val a1 = -2.0 * cosW0
+        val a2 = 1.0 - alpha / a
+
+        val nb0 = b0 / a0
+        val nb1 = b1 / a0
+        val nb2 = b2 / a0
+        val na1 = a1 / a0
+        val na2 = a2 / a0
+
+        val frames = samples.size / channels
+        for (ch in 0 until channels) {
+            var x1 = 0.0
+            var x2 = 0.0
+            var y1 = 0.0
+            var y2 = 0.0
+            for (f in 0 until frames) {
+                val idx = f * channels + ch
+                val x0 = samples[idx].toDouble()
+                val y0 = nb0 * x0 + nb1 * x1 + nb2 * x2 - na1 * y1 - na2 * y2
+                x2 = x1
+                x1 = x0
+                y2 = y1
+                y1 = y0
+                samples[idx] = y0.toFloat()
+            }
+        }
+    }
+
+    private fun repolishFromV2(audio: PcmAudio): PcmAudio {
+        if (audio.pcmBytes.size < 4) return audio
+        val channels = audio.channelCount.coerceIn(1, 2)
+        val sampleRate = audio.sampleRate.coerceAtLeast(8000)
+        val bytesPerFrame = 2 * channels
+        val frameCount = audio.pcmBytes.size / bytesPerFrame
+        if (frameCount <= 0) return audio
+
+        val totalSamples = frameCount * channels
+        val samples = FloatArray(totalSamples)
+        val inBuf = ByteBuffer.wrap(audio.pcmBytes).order(ByteOrder.LITTLE_ENDIAN)
+        for (i in 0 until totalSamples) {
+            samples[i] = inBuf.getShort(i * 2).toFloat() / 32768f
+        }
+
+        // Cached v2 chunks already received the 6 kHz shelf; apply only the gentle
+        // speaker-resonance peaking dip and re-normalize to v3 headroom without muffling.
+        if (sampleRate >= 16000) {
+            applyPeakingEqPerChannel(
+                samples = samples,
+                channels = channels,
+                sampleRate = sampleRate,
+                freqHz = SPEAKER_RESONANCE_FREQ_HZ,
+                gainDb = -1.5,
+                q = 1.15,
+            )
+        }
+
+        val activeRms = measureActiveSpeechRms(samples, channels, sampleRate)
+        val gain = if (activeRms > 0.001f) {
+            (TARGET_ACTIVE_RMS / activeRms).coerceIn(MIN_GAIN, MAX_GAIN)
+        } else {
+            1.0f
+        }
+        for (i in samples.indices) {
+            samples[i] = softLimitTanh(samples[i] * gain)
+        }
+
+        val fadeFrames = ((sampleRate * FADE_MS) / 1000).coerceIn(1, (frameCount / 4).coerceAtLeast(1))
+        if (frameCount > fadeFrames * 2) {
+            for (f in 0 until fadeFrames) {
+                val fadeGain = (0.5 * (1.0 - cos(PI * f / fadeFrames))).toFloat()
+                val tailFrame = frameCount - 1 - f
+                for (ch in 0 until channels) {
+                    samples[f * channels + ch] *= fadeGain
+                    samples[tailFrame * channels + ch] *= fadeGain
+                }
+            }
+        }
+
+        val outBytes = ByteArray(samples.size * 2)
+        val outBuf = ByteBuffer.wrap(outBytes).order(ByteOrder.LITTLE_ENDIAN)
+        for (i in samples.indices) {
+            val s = (samples[i].coerceIn(-1f, 1f) * 32767f).toInt().coerceIn(-32768, 32767).toShort()
+            outBuf.putShort(i * 2, s)
+        }
+        return PcmAudio(pcmBytes = outBytes, sampleRate = sampleRate, channelCount = channels)
     }
 
     private fun applyHighShelfPerChannel(
@@ -250,10 +370,11 @@ object GeminiPcmPolish {
         if (!enabled) {
             return applyEdgeFades(audio, fadeMs = FADE_MS)
         }
-        if (polishVersion < POLISH_VERSION) {
-            return polish(audio)
+        return when {
+            polishVersion >= POLISH_VERSION -> applyEdgeFades(audio, fadeMs = FADE_MS)
+            polishVersion == 2 -> repolishFromV2(audio)
+            else -> polish(audio)
         }
-        return applyEdgeFades(audio, fadeMs = FADE_MS)
     }
 
     fun ensurePolished(audio: PcmAudio, alreadyPolished: Boolean): PcmAudio {

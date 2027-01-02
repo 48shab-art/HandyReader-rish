@@ -1573,6 +1573,8 @@ class MainReadViewModel @Inject constructor(
                         delay(250L)
                     }
                     ttsPlay()
+                } else {
+                    requestSoftNotifPromptIfNeeded()
                 }
             }
         }
@@ -1598,11 +1600,45 @@ class MainReadViewModel @Inject constructor(
         } else {
             true
         }
-        if (!hasNotifPermission) return
+        if (!hasNotifPermission) {
+            requestSoftNotifPromptIfNeeded()
+            return
+        }
         viewModelScope.launchMain {
             if (_ttsPlayStatus.value == TtsPlaybackStatus.IDLE) {
                 toggleTts()
             }
+        }
+    }
+
+    private fun hasShownSoftNotifPrompt(): Boolean {
+        return context.getSharedPreferences("app_ui_hints", Context.MODE_PRIVATE)
+            .getBoolean("soft_notif_prompt_shown", false)
+    }
+
+    fun markSoftNotifPromptShown() {
+        context.getSharedPreferences("app_ui_hints", Context.MODE_PRIVATE)
+            .edit()
+            .putBoolean("soft_notif_prompt_shown", true)
+            .apply()
+    }
+
+    fun requestSoftNotifPromptIfNeeded(): Boolean {
+        if (android.os.Build.VERSION.SDK_INT < android.os.Build.VERSION_CODES.TIRAMISU) return false
+        val granted = androidx.core.content.ContextCompat.checkSelfPermission(
+            context,
+            android.Manifest.permission.POST_NOTIFICATIONS,
+        ) == android.content.pm.PackageManager.PERMISSION_GRANTED
+        if (granted || hasShownSoftNotifPrompt()) return false
+        _showSoftNotifPrompt.value = true
+        return true
+    }
+
+    fun dismissSoftNotifPrompt(playAfter: Boolean = false) {
+        markSoftNotifPromptShown()
+        _showSoftNotifPrompt.value = false
+        if (playAfter && _ttsPlayStatus.value != TtsPlaybackStatus.PLAYING) {
+            ttsPlay()
         }
     }
 
@@ -5793,6 +5829,21 @@ class MainReadViewModel @Inject constructor(
             }
         }
 
+        val isCloudEngine = currentEngine == TTSEngineType.EDGE_TTS || currentEngine == TTSEngineType.GEMINI
+        if (savedFallbackVoice == null && isCloudEngine && !isDeviceOnline()) {
+            val hasLocalAudio = currentPrefs != null &&
+                isCurrentChapterCachedForEngine(activeBookId, activeChapterIdx, currentPrefs)
+            if (!hasLocalAudio) {
+                _ttsPlayStatus.value = TtsPlaybackStatus.PAUSED
+                _ttsErrorBanner.value = TtsErrorBanner(
+                    message = context.getString(R.string.tts_offline_rescue_msg),
+                    isApiKeyMissing = false,
+                    isOffline = true,
+                )
+                return
+            }
+        }
+
         Logger.i("MainReadViewModel::ttsPlay (savedFallback=${savedFallbackVoice?.displayName})")
         _ttsPlayStatus.value = TtsPlaybackStatus.PENDING_PLAYING
         pageController.startTtsService()
@@ -5849,6 +5900,80 @@ class MainReadViewModel @Inject constructor(
 
     fun dismissTtsErrorBanner() {
         _ttsErrorBanner.value = null
+    }
+
+    fun clearStaleApiKeyBannerIfKeyPresent() {
+        if (_ttsErrorBanner.value?.isApiKeyMissing == true &&
+            geminiTtsCredentialStore.getApiKey().isNotBlank()
+        ) {
+            _ttsErrorBanner.value = null
+        }
+    }
+
+    private fun isDeviceOnline(): Boolean = runCatching {
+        val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as? android.net.ConnectivityManager
+            ?: return@runCatching true
+        val network = cm.activeNetwork ?: return@runCatching false
+        val caps = cm.getNetworkCapabilities(network) ?: return@runCatching false
+        caps.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_INTERNET) &&
+            caps.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_VALIDATED)
+    }.getOrDefault(true)
+
+    private fun isCurrentChapterCachedForEngine(
+        bookId: Long,
+        chapterIndex: Int,
+        prefs: TtsPreferences,
+    ): Boolean {
+        if (bookId <= 0L) return false
+        return runCatching {
+            val status = offlineTtsDownloadManager.getChapterStatus(bookId, chapterIndex, identityFor(prefs))
+            status is OfflineChapterDownloadState.Downloaded || status is OfflineChapterDownloadState.Partial
+        }.getOrDefault(false)
+    }
+
+    fun retryTtsPlay() {
+        _ttsErrorBanner.value = null
+        ttsPlay()
+    }
+
+    fun playOfflineRescue() {
+        _ttsErrorBanner.value = null
+        pageController.ttsStateHolder.setDailyGeminiLimitReached(false)
+        pageController.ttsStateHolder.clearNotice()
+        viewModelScope.launch {
+            val ttsPrefs = _ttsPrefs.value ?: return@launch
+            val hdModels = _localTTSModels.value.ifEmpty {
+                withContext(Dispatchers.IO) {
+                    runCatching {
+                        ttsModelsRepository.getDownloadedModels().firstOrNull().orEmpty()
+                    }.getOrDefault(emptyList())
+                }.also { loaded ->
+                    if (loaded.isNotEmpty()) _localTTSModels.value = loaded
+                }
+            }
+            val targetEngine = if (hdModels.isNotEmpty()) {
+                TTSEngineType.OFFLINE_NEURAL_AI
+            } else {
+                TTSEngineType.SYSTEM
+            }
+            val selectedModel = if (targetEngine == TTSEngineType.OFFLINE_NEURAL_AI) {
+                hdModels.firstOrNull { it.name == ttsPrefs.selectedTTSModel }?.name
+                    ?: hdModels.first().name
+            } else {
+                ttsPrefs.selectedTTSModel
+            }
+            val updated = ttsPrefs.copy(
+                ttsEngineType = targetEngine,
+                selectedTTSModel = selectedModel,
+                isFirstAiTtsSelection = false,
+            )
+            _ttsPrefs.value = updated
+            ttsPreferencesUtil.updatePreferences(updated)
+            persistPerBookVoiceMemory(updated)
+            pageController.ttsStateHolder.updateActiveEngine(targetEngine)
+            pageController.pauseTtsPlaying()
+            ttsPlay(forceActiveVoice = true)
+        }
     }
 
     fun dismissTtsNotice() {
@@ -7636,10 +7761,17 @@ class MainReadViewModel @Inject constructor(
     }
 
     fun updateGeminiApiKey(apiKey: String) {
-        geminiTtsCredentialStore.saveApiKey(apiKey)
-        _ttsErrorBanner.value = null
+        val cleaned = apiKey.trim().replace(Regex("\\s+"), "")
+        geminiTtsCredentialStore.saveApiKey(cleaned)
+        if (cleaned.isNotEmpty()) {
+            _ttsErrorBanner.value = null
+        } else if (_ttsErrorBanner.value?.isApiKeyMissing == false) {
+            _ttsErrorBanner.value = null
+        }
         pageController.ttsStateHolder.updateEngineInitState(TtsEngineStatus.IDLE)
-        refreshGeminiVoices(force = true)
+        if (cleaned.isNotEmpty()) {
+            refreshGeminiVoices(force = true)
+        }
     }
 
     fun refreshGeminiVoices(force: Boolean = false) {

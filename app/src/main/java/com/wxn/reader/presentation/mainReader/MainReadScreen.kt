@@ -604,6 +604,46 @@ fun MainReadScreen(viewModel: MainReadViewModel = hiltViewModel()) {
                     },
             )
         }
+        val showSoftNotifPrompt by viewModel.showSoftNotifPrompt.collectAsStateWithLifecycle()
+        val softNotifPermissionLauncher = androidx.activity.compose.rememberLauncherForActivityResult(
+            contract = androidx.activity.result.contract.ActivityResultContracts.RequestPermission(),
+        ) { _ ->
+            viewModel.dismissSoftNotifPrompt(playAfter = true)
+        }
+        if (showSoftNotifPrompt && android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.TIRAMISU) {
+            androidx.compose.material3.AlertDialog(
+                onDismissRequest = { viewModel.dismissSoftNotifPrompt(playAfter = true) },
+                title = {
+                    Text(
+                        text = stringResource(R.string.notification_permission_explanation_title),
+                        style = MaterialTheme.typography.titleLarge,
+                    )
+                },
+                text = {
+                    Text(
+                        text = stringResource(R.string.notification_permission_explanation_message),
+                        style = MaterialTheme.typography.bodyMedium,
+                    )
+                },
+                confirmButton = {
+                    Button(
+                        onClick = {
+                            viewModel.markSoftNotifPromptShown()
+                            softNotifPermissionLauncher.launch(android.Manifest.permission.POST_NOTIFICATIONS)
+                        },
+                    ) {
+                        Text(text = stringResource(R.string.notification_permission_continue))
+                    }
+                },
+                dismissButton = {
+                    androidx.compose.material3.TextButton(
+                        onClick = { viewModel.dismissSoftNotifPrompt(playAfter = true) },
+                    ) {
+                        Text(text = stringResource(R.string.notif_soft_not_now))
+                    }
+                },
+            )
+        }
         }
     }
 }

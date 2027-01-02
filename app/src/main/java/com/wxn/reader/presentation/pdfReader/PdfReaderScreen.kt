@@ -91,6 +91,7 @@ import androidx.compose.material.icons.rounded.PictureAsPdf
 import androidx.compose.material.icons.rounded.StopCircle
 import androidx.compose.material.icons.rounded.TextFormat
 import androidx.compose.material.icons.rounded.Translate
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ColorScheme
@@ -100,6 +101,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
@@ -306,10 +308,15 @@ fun PdfReaderScreen(
     var offsetX by remember { mutableFloatStateOf(0f) }
     var offsetY by remember { mutableFloatStateOf(0f) }
 
+    val pdfHintPrefs = remember(context) {
+        context.applicationContext.getSharedPreferences("app_ui_hints", android.content.Context.MODE_PRIVATE)
+    }
+    var showPdfSoftNotifPrompt by remember { mutableStateOf(false) }
+
     val notificationPermissionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestPermission()
-    ) { isGranted ->
-        if (isGranted) viewModel.toggleListen()
+    ) { _ ->
+        viewModel.toggleListen()
     }
 
     fun triggerListenWithPermission() {
@@ -320,12 +327,59 @@ fun PdfReaderScreen(
                 ) == PackageManager.PERMISSION_GRANTED
             ) {
                 viewModel.toggleListen()
+            } else if (!pdfHintPrefs.getBoolean("soft_notif_prompt_shown", false)) {
+                showPdfSoftNotifPrompt = true
             } else {
-                notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                // Already asked once — allow in-app listening cleanly without nagging Android's raw prompt
+                viewModel.toggleListen()
             }
         } else {
             viewModel.toggleListen()
         }
+    }
+
+    if (showPdfSoftNotifPrompt && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+        AlertDialog(
+            onDismissRequest = {
+                pdfHintPrefs.edit().putBoolean("soft_notif_prompt_shown", true).apply()
+                showPdfSoftNotifPrompt = false
+                viewModel.toggleListen()
+            },
+            title = {
+                Text(
+                    text = stringResource(R.string.notification_permission_explanation_title),
+                    style = MaterialTheme.typography.titleLarge,
+                )
+            },
+            text = {
+                Text(
+                    text = stringResource(R.string.notification_permission_explanation_message),
+                    style = MaterialTheme.typography.bodyMedium,
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        pdfHintPrefs.edit().putBoolean("soft_notif_prompt_shown", true).apply()
+                        showPdfSoftNotifPrompt = false
+                        notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                    },
+                ) {
+                    Text(text = stringResource(R.string.notification_permission_continue))
+                }
+            },
+            dismissButton = {
+                TextButton(
+                    onClick = {
+                        pdfHintPrefs.edit().putBoolean("soft_notif_prompt_shown", true).apply()
+                        showPdfSoftNotifPrompt = false
+                        viewModel.toggleListen()
+                    },
+                ) {
+                    Text(text = stringResource(R.string.notif_soft_not_now))
+                }
+            },
+        )
     }
 
     val isTtsCardVisible = ttsPanelStatus != TtsPlayerPanelStatus.PanelClose

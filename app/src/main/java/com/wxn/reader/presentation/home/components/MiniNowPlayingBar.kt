@@ -691,9 +691,9 @@ fun MiniNowPlayingBar(
     val liveEngineEnum = TTSEngineType.fromCode(liveEngineCode)
     val shortEngineLabel = when (liveEngineEnum) {
         TTSEngineType.GEMINI -> "Gemini"
-        TTSEngineType.EDGE_TTS -> "Edge"
+        TTSEngineType.EDGE_TTS -> "Microsoft"
         TTSEngineType.OFFLINE_NEURAL_AI -> "Offline"
-        TTSEngineType.SYSTEM -> "System"
+        TTSEngineType.SYSTEM -> "Offline"
     }
     val fullEngineLabel = when (liveEngineEnum) {
         TTSEngineType.GEMINI -> {
@@ -851,6 +851,68 @@ fun MiniNowPlayingBar(
         }
     }
 
+    // One-time subtle first-exit whisper hint ("Swipe left to close") + gentle ~14dp nudge
+    val hintPrefs = remember(context) {
+        context.applicationContext.getSharedPreferences("app_ui_hints", android.content.Context.MODE_PRIVATE)
+    }
+    var showFirstExitSwipeHint by remember { mutableStateOf(false) }
+    val nudgePx = with(density) { 14.dp.toPx() }
+    LaunchedEffect(ttsState.ttsPlayerStatus, isExpandedTarget, dismissedWithUndo) {
+        if (ttsState.ttsPlayerStatus == TtsPlaybackStatus.IDLE || isExpandedTarget || dismissedWithUndo) {
+            return@LaunchedEffect
+        }
+        if (hintPrefs.getBoolean("minibar_swipe_hint_shown", false)) {
+            return@LaunchedEffect
+        }
+        // Delay ~450ms so it never fights the book-to-cover closing animation
+        delay(450L)
+        if (isExpandedTarget || dismissedWithUndo || isActivelyDragging) return@LaunchedEffect
+        hintPrefs.edit().putBoolean("minibar_swipe_hint_shown", true).apply()
+        showFirstExitSwipeHint = true
+        swipeX.animateTo(
+            targetValue = -nudgePx,
+            animationSpec = tween(durationMillis = 260),
+        )
+        swipeX.animateTo(
+            targetValue = 0f,
+            animationSpec = spring(
+                dampingRatio = Spring.DampingRatioMediumBouncy,
+                stiffness = Spring.StiffnessMediumLow,
+            ),
+        )
+        delay(3600L)
+        showFirstExitSwipeHint = false
+    }
+
+    // Track POST_NOTIFICATIONS status on Android 13+ for subtle non-intrusive lock-screen controls pill
+    var hasNotifPermission by remember {
+        mutableStateOf(
+            if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.TIRAMISU) {
+                androidx.core.content.ContextCompat.checkSelfPermission(
+                    context,
+                    android.Manifest.permission.POST_NOTIFICATIONS,
+                ) == android.content.pm.PackageManager.PERMISSION_GRANTED
+            } else {
+                true
+            }
+        )
+    }
+    val miniBarLifecycleOwner = androidx.lifecycle.compose.LocalLifecycleOwner.current
+    androidx.compose.runtime.DisposableEffect(miniBarLifecycleOwner) {
+        val observer = androidx.lifecycle.LifecycleEventObserver { _, event ->
+            if (event == androidx.lifecycle.Lifecycle.Event.ON_RESUME &&
+                android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.TIRAMISU
+            ) {
+                hasNotifPermission = androidx.core.content.ContextCompat.checkSelfPermission(
+                    context,
+                    android.Manifest.permission.POST_NOTIFICATIONS,
+                ) == android.content.pm.PackageManager.PERMISSION_GRANTED
+            }
+        }
+        miniBarLifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { miniBarLifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+
     val appNameFallback = stringResource(R.string.app_name)
     val displayBookTitle = resolveDisplayBookTitle(ttsState.bookTitle, ttsState.chapterTitle, appNameFallback)
     val resolvedMiniChapterTitle = ttsState.chapterTitle.trim().takeUnless {
@@ -975,6 +1037,69 @@ fun MiniNowPlayingBar(
                     .padding(bottom = currentBottomPad),
                 contentAlignment = Alignment.BottomCenter,
             ) {
+                // One-time subtle first-exit whisper pill above Mini-Bar (no X close button)
+                androidx.compose.animation.AnimatedVisibility(
+                    visible = showFirstExitSwipeHint && t <= 0.02f && !dismissedWithUndo,
+                    enter = fadeIn(tween(220)) + slideInVertically(tween(240)) { it / 2 },
+                    exit = fadeOut(tween(180)),
+                    modifier = Modifier
+                        .align(Alignment.BottomCenter)
+                        .padding(bottom = pillHeightDp + 10.dp),
+                ) {
+                    Surface(
+                        onClick = { showFirstExitSwipeHint = false },
+                        shape = CircleShape,
+                        color = if (isAmoled) Color(0xFF1F2028) else cs.inverseSurface,
+                        contentColor = if (isAmoled) Color.White else cs.inverseOnSurface,
+                        shadowElevation = if (isAmoled) 0.dp else 4.dp,
+                    ) {
+                        Text(
+                            text = stringResource(R.string.minibar_swipe_left_hint),
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.Medium,
+                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp),
+                        )
+                    }
+                }
+
+                // Subtle non-intrusive pill if lock-screen controls permission is denied while playing
+                androidx.compose.animation.AnimatedVisibility(
+                    visible = !hasNotifPermission &&
+                        !showFirstExitSwipeHint &&
+                        t <= 0.02f &&
+                        !dismissedWithUndo &&
+                        ttsState.ttsPlayerStatus.isPlaying,
+                    enter = fadeIn(tween(220)),
+                    exit = fadeOut(tween(180)),
+                    modifier = Modifier
+                        .align(Alignment.BottomCenter)
+                        .padding(bottom = pillHeightDp + 10.dp),
+                ) {
+                    Surface(
+                        onClick = {
+                            runCatching {
+                                val intent = android.content.Intent(
+                                    android.provider.Settings.ACTION_APP_NOTIFICATION_SETTINGS,
+                                ).apply {
+                                    putExtra(android.provider.Settings.EXTRA_APP_PACKAGE, context.packageName)
+                                }
+                                context.startActivity(intent)
+                            }
+                        },
+                        shape = CircleShape,
+                        color = if (isAmoled) Color(0xFF1F2028) else cs.secondaryContainer,
+                        contentColor = if (isAmoled) cs.primary else cs.onSecondaryContainer,
+                        shadowElevation = if (isAmoled) 0.dp else 3.dp,
+                    ) {
+                        Text(
+                            text = stringResource(R.string.notif_enable_lockscreen_pill),
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.SemiBold,
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp),
+                        )
+                    }
+                }
+
                 if (dismissedWithUndo && t <= 0.02f) {
                     // 1:1 PixelMusic 2-piece Undo Row (exact 74dp height + live right-to-left draining fill + detached 74dp X)
                     val undoCapsuleBg = if (isAmoled) Color(0xFF1C1C22) else cs.surfaceContainerHigh
