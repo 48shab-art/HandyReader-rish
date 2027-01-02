@@ -1412,10 +1412,14 @@ class MainReadViewModel @Inject constructor(
     data class TtsErrorBanner(
         val message: String,
         val isApiKeyMissing: Boolean = false,
+        val isOffline: Boolean = false,
     )
 
     private val _ttsErrorBanner = MutableStateFlow<TtsErrorBanner?>(null)
     val ttsErrorBanner: StateFlow<TtsErrorBanner?> = _ttsErrorBanner.asStateFlow()
+
+    private val _showSoftNotifPrompt = MutableStateFlow(false)
+    val showSoftNotifPrompt: StateFlow<Boolean> = _showSoftNotifPrompt.asStateFlow()
 
     private val _showClickAreaMode = MutableStateFlow(-1)
     val showClickAreaMode: StateFlow<Int> = _showClickAreaMode.asStateFlow()

@@ -4301,7 +4301,7 @@ internal fun EngineQuickSwitcherPanel(
                         }
 
                         // Dialogue Cast strictly Gemini-only
-                        if (activeEngine == TTSEngineType.GEMINI && showDualVoiceToggle) {
+                        if (selectedTab == QuickSwitcherTab.GEMINI && showDualVoiceToggle) {
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
